@@ -278,6 +278,42 @@ func UpdateChecksum(b []byte, info Info) {
 	binary.BigEndian.PutUint16(b[10:12], ^uint16(checksum(b[:ihl])))
 }
 
+// Checksum returns the RFC 1071 one's-complement checksum of data. Computing
+// it over a block whose checksum field is zero yields the value to store;
+// running it over a valid block (checksum included) returns zero.
+func Checksum(data []byte) uint16 { return ^uint16(checksum(data)) }
+
+// L4Checksum returns the transport checksum for l4 using the IPv4 or IPv6
+// pseudo-header derived from src/dst and proto. As with Checksum, the field
+// must be zero when computing a value to store; a valid packet returns zero.
+func L4Checksum(src, dst netip.Addr, proto uint8, l4 []byte) uint16 {
+	if !src.IsValid() || !dst.IsValid() {
+		return 0
+	}
+	src, dst = src.Unmap(), dst.Unmap()
+	var sum uint32
+	switch {
+	case src.Is4() && dst.Is4():
+		s, d := src.As4(), dst.As4()
+		sum = checksum(s[:]) + checksum(d[:])
+		sum += uint32(proto)
+		sum += uint32(len(l4))
+	case src.Is6() && dst.Is6():
+		s, d := src.As16(), dst.As16()
+		sum = checksum(s[:]) + checksum(d[:])
+		sum += uint32(len(l4) >> 16)
+		sum += uint32(len(l4) & 0xffff)
+		sum += uint32(proto)
+	default:
+		return 0
+	}
+	sum += checksum(l4)
+	for sum>>16 != 0 {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}
+
 // checksum returns the one's-complement sum of data, folded to 16 bits.
 func checksum(data []byte) uint32 {
 	var sum uint32
