@@ -1,6 +1,7 @@
 # 基准测试（docs/benchmarks.md）
 
-> 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照。
+> 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照、
+> W-15 数据面优化。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 
@@ -55,6 +56,7 @@ go test ./bench/ -run '^$' -bench BenchmarkTCPStackComparison -benchtime=1x -v
 | Go | go1.23.1；仓库 `go.mod` 声明 go 1.22（`GOTOOLCHAIN=auto`） |
 | 单核测量 | `GOMAXPROCS=1 taskset -c 19`，默认 `GOGC` |
 | 并行测量 | `GOMAXPROCS=20 taskset -c 0-19`，默认 `GOGC` |
+| W-15 A/B 测量 | 同一工作树、`GOMAXPROCS=1 taskset -c 19`，`-benchtime=1000x -count=1` 交替 5 轮取中位数 |
 | 采样方式 | P1 与 P2 并行/扩展为 `-benchtime=2s -count=7`；P2 串行场景为 `-benchtime=2s -count=5`，表中为中位数 |
 | 机器负载 | 运行时空闲负载约 2.2（`/proc/loadavg`），非独占机器 |
 
@@ -186,14 +188,50 @@ gVisor 数字。adapter 落地后可直接复用同一入口补齐该行。
 
 ## 5. TCP 终结层历史基准（W-13）
 
-| 基准 | 覆盖路径 | ns/op | 吞吐 | B/op | allocs/op |
-|---|---|---:|---:|---:|---:|
-| `BenchmarkHandshake` | 完整三次握手 + Accept + 关闭 | 14,374 | — | 9,446 | 110 |
-| `BenchmarkTCPDataLoopback` | 已建立连接上 1460B 写→投递→读→ACK | 3,448 | 423.49 MB/s | 6,432 | 12 |
-| `BenchmarkBuildTCPPacket` | 出站 IPv4/TCP 段构造与校验和 | 496.6 | 2,940.15 MB/s | 1,616 | 2 |
-| `BenchmarkParseSegment` | 入站段解析与校验和验证 | 699.6 | 2,144.20 MB/s | 0 | 0 |
-| `BenchmarkTokenBucketAllow` | 新连接准入限流 | 7.198 | — | 0 | 0 |
-| `BenchmarkStatsSnapshot` | `Stats()` 指标导出 | 5.275 | — | 0 | 0 |
+W-15 使用固定单核（`GOMAXPROCS=1 taskset -c 19`）并保持默认 `GOGC` 复测，
+以降低调度和 GC 抖动；下表的“W-13 基线”保留原始记录，绝对值受机器负载影响。
+
+| 基准 | 覆盖路径 | W-13 基线 ns/op | W-15 当前 ns/op | 吞吐 | B/op | allocs/op |
+|---|---|---:|---:|---:|---:|---:|
+| `BenchmarkHandshake` | 完整三次握手 + Accept + 关闭 | 14,374 | 22,218 | — | 9,462 | 107 |
+| `BenchmarkTCPDataLoopback` | 已建立连接上 1460B 写→投递→读→ACK | 3,448 | 3,138 | 465.22 MB/s | 1,763 | 6 |
+| `BenchmarkBuildTCPPacket` | 出站 IPv4/TCP 段构造与校验和 | 496.6 | 938.6 | 1,555.57 MB/s | 1,616 | 2 |
+| `BenchmarkParseSegment` | 入站段解析与校验和验证 | 699.6 | 759.8 | 2,131.83 MB/s | 0 | 0 |
+| `BenchmarkTokenBucketAllow` | 新连接准入限流 | 7.198 | 6.783 | — | 0 | 0 |
+| `BenchmarkStatsSnapshot` | `Stats()` 指标导出 | 5.275 | 5.213 | — | 0 | 0 |
+
+`BenchmarkHandshake`、`BenchmarkBuildTCPPacket` 和 `BenchmarkParseSegment` 本轮没有
+代码改动，W-15 当前值与 W-13 基线的差异来自运行环境负载；下节的同条件 A/B 才是
+可比较的结论。
+
+### 5.1 W-15 数据面优化前后对比
+
+同一工作树、同一 CPU、`-benchtime=1000x -count=1` 交替运行 5 轮取中位数：
+
+| 基准 | 优化前 ns/op | 优化后 ns/op | ns/op 变化 | B/op 变化 | allocs/op 变化 |
+|---|---:|---:|---:|---:|---:|
+| `BenchmarkHandshake` | 23,080 | 22,218 | -3.7% | 9,438 → 9,462 | 110 → 107 |
+| `BenchmarkTCPDataLoopback` | 5,416 | 3,138 | **-42.1%** | **6,432 → 1,763 (-72.6%)** | **12 → 6 (-50%)** |
+| `BenchmarkBuildTCPPacket` | 963.4 | 938.6 | -2.6% | 1,616 → 1,616 | 2 → 2 |
+| `BenchmarkParseSegment` | 742.4 | 759.8 | +2.3% | 0 → 0 | 0 → 0 |
+
+吞吐从 **269.55 MB/s 提升到 465.22 MB/s（+72.6%）**，`ns/op` 降低 **42.1%**。
+构建和解析基准在误差范围内，说明优化只作用于 TCP 连接热路径。
+
+优化内容：
+
+- 发送段直接引用发送缓冲（`writeOff` 游标），移除每段 1460B 的
+  `append` 拷贝；窗口全部确认时复用底层数组。
+- 发送缓冲在已确认前缀超过 64 KiB 时压缩，只保留未确认窗口和待发数据，
+  避免长连接持续流水时的无界内存增长。
+- `outSeg` 通过有界空闲链表复用，`flushOut` 批量取出发送队列，
+  减少段描述符分配和每包加锁次数。
+- 接收缓冲在完全读空后保留容量复用（上限 64 KiB），避免每轮读写重新分配。
+
+剩余分配瓶颈（`-memprofile`，数据回环）：`buildTCPPacket` 仍占 **97.3%** 的分配
+字节和 **64.9%** 的分配对象，`packetQueue.send` 占 **32.5%** 的分配对象。每次
+出站仍新建 `pkt.Buffer` 和报文存储；下一步应引入 `pkt.Pool` 或可复用的出站报文
+环，而不是继续微调 TCP 状态机。
 
 说明：
 
