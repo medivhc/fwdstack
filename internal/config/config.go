@@ -19,6 +19,9 @@ type Config struct {
 	PortMap   []PortMapConfig
 	LogLevel  string
 	Trace     bool
+	// TracePath is the NDJSON output path for trace events. Empty means the
+	// tracekit default ./out/trace.ndjson; "-" keeps events in memory only.
+	TracePath string
 }
 
 // IfaceConfig describes one TUN/link interface.
@@ -123,9 +126,10 @@ func Default() Config {
 			PortMin: 1024,
 			PortMax: 65535,
 		},
-		ICMP:     ICMPConfig{Rate: 100, Burst: 100},
-		TCP:      TCPConfig{MaxConns: 1024, RecvBuffer: 1 << 20, SendBuffer: 1 << 20, Congestion: "cubic"},
-		LogLevel: "info",
+		ICMP:      ICMPConfig{Rate: 100, Burst: 100},
+		TCP:       TCPConfig{MaxConns: 1024, RecvBuffer: 1 << 20, SendBuffer: 1 << 20, Congestion: "cubic"},
+		LogLevel:  "info",
+		TracePath: "./out/trace.ndjson",
 	}
 }
 

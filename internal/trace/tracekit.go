@@ -1,0 +1,252 @@
+package trace
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"medivhc/tracekit"
+)
+
+// DefaultPath is the default NDJSON trace location. tracekit writes immutable
+// segment files (tracekit-<start>-<seq>.ndjson) into the parent directory.
+const DefaultPath = "./out/trace.ndjson"
+
+// Span, Level and Field alias tracekit's value types so packages can emit
+// traces without importing tracekit directly.
+type (
+	Span  = tracekit.Span
+	Level = tracekit.Level
+	Field = tracekit.Field
+	Stats = tracekit.Stats
+)
+
+// Levels mirror tracekit.
+const (
+	LevelTrace = tracekit.LevelTrace
+	LevelDebug = tracekit.LevelDebug
+	LevelInfo  = tracekit.LevelInfo
+	LevelWarn  = tracekit.LevelWarn
+	LevelError = tracekit.LevelError
+	LevelFatal = tracekit.LevelFatal
+)
+
+// Field constructors mirror tracekit's allocation-free builders.
+func Str(key, value string) Field         { return tracekit.Str(key, value) }
+func Int(key string, value int64) Field   { return tracekit.Int(key, value) }
+func Uint(key string, value uint64) Field { return tracekit.Uint(key, value) }
+func Bool(key string, value bool) Field   { return tracekit.Bool(key, value) }
+func Float(key string, value float64) Field {
+	return tracekit.Float(key, value)
+}
+func Dur(key string, value time.Duration) Field { return tracekit.Dur(key, value) }
+
+// Config configures the process tracer.
+type Config struct {
+	// Path is the NDJSON output location. Empty means DefaultPath and "-"
+	// disables persistence (memory ring only). A path ending in .ndjson uses
+	// its parent directory because tracekit writes rotating segments.
+	Path string
+	// Component names the root span. Default "fwdstack".
+	Component string
+	Capacity  int
+	// FlushInterval is the background drain period. Default 100ms.
+	FlushInterval time.Duration
+	MinLevel      Level
+}
+
+// Tracer wraps a tracekit tracer with a process root span and nil-safe
+// helpers. A nil *Tracer is a no-op.
+type Tracer struct {
+	tk   *tracekit.Tracer
+	root Span
+	path string
+	dir  string
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// New starts a tracer, installs it as tracekit's process default and creates
+// a root span. The caller must Close the tracer to flush NDJSON segments.
+func New(cfg Config) (*Tracer, error) {
+	path := cfg.Path
+	if path == "" {
+		path = DefaultPath
+	}
+	dir := resolveDir(path)
+	if cfg.Component == "" {
+		cfg.Component = "fwdstack"
+	}
+
+	tk, err := tracekit.Init(tracekit.Config{
+		Capacity:      cfg.Capacity,
+		Dir:           dir,
+		FlushInterval: cfg.FlushInterval,
+		MinLevel:      cfg.MinLevel,
+	})
+	if err != nil {
+		return nil, err
+	}
+	t := &Tracer{
+		tk:   tk,
+		root: tk.StartSpan(tracekit.Span{}, cfg.Component),
+		path: path,
+		dir:  dir,
+	}
+	t.EmitRoot(LevelInfo, "trace.start",
+		Str("path", path),
+		Str("dir", dir),
+		Bool("persist", dir != ""),
+	)
+	return t, nil
+}
+
+// resolveDir maps a configured output path to tracekit's segment directory.
+func resolveDir(path string) string {
+	if path == "-" {
+		return ""
+	}
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return path
+	}
+	if filepath.Ext(path) == "" {
+		return path
+	}
+	return filepath.Dir(path)
+}
+
+// Root returns the process root span.
+func (t *Tracer) Root() Span {
+	if t == nil {
+		return Span{}
+	}
+	return t.root
+}
+
+// Child starts a child span. A zero parent uses the process root span, so
+// every emitted event carries a non-zero trace id.
+func (t *Tracer) Child(parent Span, name string) Span {
+	if t == nil || t.tk == nil {
+		return Span{}
+	}
+	if parent.IsZero() {
+		parent = t.root
+	}
+	return t.tk.StartSpan(parent, name)
+}
+
+// Start starts a context-carried child span for cross-package propagation.
+func (t *Tracer) Start(ctx context.Context, name string) (context.Context, Span) {
+	if t == nil || t.tk == nil {
+		return ctx, Span{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return t.tk.StartSpanContext(ctx, name)
+}
+
+// End finishes a span and emits span.end.
+func (t *Tracer) End(span Span) {
+	if t == nil || t.tk == nil || span.IsZero() {
+		return
+	}
+	t.tk.End(span)
+}
+
+// EndContext finishes the span carried by ctx.
+func (t *Tracer) EndContext(ctx context.Context) {
+	if t == nil || t.tk == nil {
+		return
+	}
+	t.tk.EndSpanContext(ctx)
+}
+
+// Emit records an event under span. A zero span falls back to the root span.
+func (t *Tracer) Emit(span Span, level Level, event string, kv ...Field) {
+	if t == nil || t.tk == nil {
+		return
+	}
+	if span.IsZero() {
+		span = t.root
+	}
+	t.tk.EmitSpan(span, level, event, kv...)
+}
+
+// EmitRoot records an event under the process root span.
+func (t *Tracer) EmitRoot(level Level, event string, kv ...Field) {
+	t.Emit(t.Root(), level, event, kv...)
+}
+
+// Observe implements Observer by mapping diagnostic events onto the root span.
+func (t *Tracer) Observe(ev Event) {
+	if t == nil || t.tk == nil || ev.Name == "" {
+		return
+	}
+	keys := make([]string, 0, len(ev.Fields))
+	for k := range ev.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fields := make([]Field, 0, len(keys))
+	for _, k := range keys {
+		fields = append(fields, Str(k, ev.Fields[k]))
+	}
+	t.Emit(t.root, LevelInfo, ev.Name, fields...)
+}
+
+// Flush drains the ring into NDJSON. It is a no-op without persistence.
+func (t *Tracer) Flush() error {
+	if t == nil || t.tk == nil {
+		return nil
+	}
+	return t.tk.Flush()
+}
+
+// Close stops the writer, drains pending events and closes the segment.
+func (t *Tracer) Close() error {
+	if t == nil || t.tk == nil {
+		return nil
+	}
+	t.closeOnce.Do(func() {
+		t.EmitRoot(LevelInfo, "trace.stop")
+		t.closeErr = t.tk.Close()
+	})
+	return t.closeErr
+}
+
+// Path returns the configured NDJSON path ("-" means memory only).
+func (t *Tracer) Path() string {
+	if t == nil {
+		return ""
+	}
+	return t.path
+}
+
+// Dir returns tracekit's segment directory. Empty means memory only.
+func (t *Tracer) Dir() string {
+	if t == nil {
+		return ""
+	}
+	return t.dir
+}
+
+// Snapshot returns the events currently resident in the ring.
+func (t *Tracer) Snapshot() []tracekit.Event {
+	if t == nil || t.tk == nil {
+		return nil
+	}
+	return t.tk.Snapshot()
+}
+
+// Stats returns tracekit counters.
+func (t *Tracer) Stats() Stats {
+	if t == nil || t.tk == nil {
+		return Stats{}
+	}
+	return t.tk.Stats()
+}

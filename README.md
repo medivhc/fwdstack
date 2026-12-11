@@ -22,6 +22,11 @@
 - TCP 栈路线二选一（W-01 裁决）：自研状态机 vs 嵌入 gvisor-netstack
 - 性能基线：单核 50k pps 小包不丢（非 AQM 丢弃）
 
+## 可观测
+
+关键事件埋在 UDP/ICMP/路由等路径，异步写 NDJSON；接入与查询见
+[docs/TRACE.md](docs/TRACE.md)。
+
 ## 工作包
 
 见 docs/coordinator/00-overview.md 与 issues。
