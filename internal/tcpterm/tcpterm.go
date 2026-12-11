@@ -1,5 +1,6 @@
-// Package tcpterm defines the TCP termination plane abstraction. gVisor is
-// the first implementation; the forwarder only depends on this package.
+// Package tcpterm defines the TCP termination plane abstraction so the
+// forwarder depends only on this interface. The in-tree state machine in
+// internal/tcpterm/native implements it; alternative adapters may coexist.
 package tcpterm
 
 import (
