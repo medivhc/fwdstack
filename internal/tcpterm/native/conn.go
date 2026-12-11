@@ -86,6 +86,8 @@ type conn struct {
 	lastWin       uint16
 
 	// Lifecycle.
+	createdAt     int64
+	lastActive    int64
 	accepted      bool
 	dialSignaled  bool
 	dialDone      chan struct{}
@@ -104,21 +106,24 @@ type conn struct {
 }
 
 func newConn(stack *Engine, key flowKey, local, remote netip.AddrPort, state State, iss uint32) *conn {
+	now := stack.cfg.Now()
 	c := &conn{
-		stack:     stack,
-		key:       key,
-		local:     local,
-		remote:    remote,
-		state:     state,
-		iss:       iss,
-		sndUna:    iss,
-		sndNxt:    iss,
-		recvCap:   stack.cfg.RecvBuffer,
-		ourWScale: stack.cfg.WindowScale,
-		advMSS:    stack.cfg.MSS,
-		sndMSS:    stack.cfg.MSS,
-		rto:       int64(stack.cfg.InitialRTO),
-		dialDone:  make(chan struct{}),
+		stack:      stack,
+		key:        key,
+		local:      local,
+		remote:     remote,
+		state:      state,
+		createdAt:  now,
+		lastActive: now,
+		iss:        iss,
+		sndUna:     iss,
+		sndNxt:     iss,
+		recvCap:    stack.cfg.RecvBuffer,
+		ourWScale:  stack.cfg.WindowScale,
+		advMSS:     stack.cfg.MSS,
+		sndMSS:     stack.cfg.MSS,
+		rto:        int64(stack.cfg.InitialRTO),
+		dialDone:   make(chan struct{}),
 	}
 	if c.local.Addr().Is6() {
 		if c.advMSS > 1440 {
@@ -147,6 +152,13 @@ func initialCwnd(mss int) int {
 }
 
 func (c *conn) now() int64 { return c.stack.cfg.Now() }
+
+// touchLocked records inbound or application activity for the idle timer.
+func (c *conn) touchLocked(now int64) {
+	if now > c.lastActive {
+		c.lastActive = now
+	}
+}
 
 // unlockAndFlush releases the connection lock and sends queued packets. The
 // sink is never called with the connection lock held so synchronous loopback
@@ -302,6 +314,12 @@ func (c *conn) retransmitLocked(seg *outSeg, now int64) {
 	seg.retries++
 	seg.sentAt = now
 	c.stack.stats.Retransmits.Add(1)
+	c.emit(traceLevelInfo, "tcp.conn.retransmit",
+		traceStr("local", c.local.String()),
+		traceStr("remote", c.remote.String()),
+		traceInt("seq", int64(seg.seq)),
+		traceInt("retries", int64(seg.retries)),
+	)
 	c.queueSegmentLocked(seg.flags, seg.seq, c.rcvNxt, seg.data)
 }
 
@@ -316,6 +334,17 @@ func (c *conn) tick(now int64) {
 		if now >= c.timeWaitUntil {
 			c.finishLocked(nil, false)
 		}
+		return
+	}
+	if c.stack.cfg.IdleTimeout > 0 && now-c.lastActive >= int64(c.stack.cfg.IdleTimeout) {
+		c.stack.stats.IdleTimeouts.Add(1)
+		c.emit(traceLevelWarn, "tcp.conn.idle_timeout",
+			traceStr("local", c.local.String()),
+			traceStr("remote", c.remote.String()),
+			traceStr("state", c.state.String()),
+			traceDur("idle", time.Duration(now-c.lastActive)),
+		)
+		c.abortLocked(ErrIdleTimeout, true)
 		return
 	}
 	if len(c.unacked) > 0 {
@@ -350,6 +379,14 @@ func (c *conn) tick(now int64) {
 				c.stack.stats.Retransmits.Add(1)
 				c.queueSegmentLocked(s.flags, s.seq, c.rcvNxt, s.data)
 			}
+			c.stack.stats.Recovered.Add(1)
+			c.emit(traceLevelInfo, "tcp.conn.recover",
+				traceStr("reason", "rto"),
+				traceStr("local", c.local.String()),
+				traceStr("remote", c.remote.String()),
+				traceInt("resend", int64(resend)),
+				traceInt("rto_ns", c.rto),
+			)
 			c.rto = minInt64(c.rto*2, int64(c.stack.cfg.MaxRTO))
 		}
 		return
@@ -374,6 +411,7 @@ func (c *conn) inject(seg tcpSegment, now int64) {
 	if c.state == StateClosed {
 		return
 	}
+	c.touchLocked(now)
 	if seg.has(flagRST) {
 		c.abortLocked(ErrReset, false)
 		return
@@ -460,6 +498,12 @@ func (c *conn) handleSynSentLocked(seg tcpSegment, now int64) bool {
 	c.signalDialLocked(nil)
 	c.stack.stats.Dialed.Add(1)
 	c.queueAckLocked()
+	c.emit(traceLevelInfo, "tcp.conn.open",
+		traceStr("role", "active"),
+		traceStr("local", c.local.String()),
+		traceStr("remote", c.remote.String()),
+		traceInt("mss", int64(c.sndMSS)),
+	)
 	return true
 }
 
@@ -516,6 +560,12 @@ func (c *conn) acceptLocked() bool {
 	c.accepted = true
 	if c.ln != nil && c.ln.enqueue(c) {
 		c.stack.stats.Accepted.Add(1)
+		c.emit(traceLevelInfo, "tcp.conn.open",
+			traceStr("role", "passive"),
+			traceStr("local", c.local.String()),
+			traceStr("remote", c.remote.String()),
+			traceInt("mss", int64(c.sndMSS)),
+		)
 		return true
 	}
 	c.abortLocked(ErrBacklogFull, true)
@@ -554,6 +604,13 @@ func (c *conn) handleAckLocked(seg tcpSegment, now int64) {
 			if segToSend == nil {
 				segToSend = c.unacked[0]
 			}
+			c.stack.stats.Recovered.Add(1)
+			c.emit(traceLevelInfo, "tcp.conn.recover",
+				traceStr("reason", "fast_retransmit"),
+				traceStr("local", c.local.String()),
+				traceStr("remote", c.remote.String()),
+				traceInt("dup_acks", int64(c.dupAcks)),
+			)
 			c.retransmitLocked(segToSend, now)
 		}
 	}
@@ -868,6 +925,7 @@ func (c *conn) abortLocked(err error, sendRST bool) {
 	}
 	handshake := c.state == StateSynSent || c.state == StateSynRecv
 	if sendRST {
+		c.stack.stats.Resets.Add(1)
 		c.queueSegmentLocked(flagRST|flagACK, c.sndNxt, c.rcvNxt, nil)
 	}
 	c.finishLocked(err, false)
@@ -880,6 +938,7 @@ func (c *conn) finishLocked(err error, _ bool) {
 	if c.state == StateClosed {
 		return
 	}
+	prev := c.state
 	c.reset = true
 	c.state = StateClosed
 	if c.err == nil && err != nil {
@@ -895,6 +954,16 @@ func (c *conn) finishLocked(err error, _ bool) {
 	c.cond.Broadcast()
 	c.signalDialLocked(err)
 	c.stack.removeConn(c)
+	reason := "normal"
+	if err != nil {
+		reason = err.Error()
+	}
+	c.emit(traceLevelInfo, "tcp.conn.close",
+		traceStr("local", c.local.String()),
+		traceStr("remote", c.remote.String()),
+		traceStr("state", prev.String()),
+		traceStr("reason", reason),
+	)
 }
 
 func (c *conn) errLocked() error {
@@ -910,6 +979,7 @@ func (c *conn) errLocked() error {
 func (c *conn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.unlockAndFlush()
+	c.touchLocked(c.now())
 
 	if len(p) == 0 {
 		return 0, nil
@@ -955,6 +1025,7 @@ func (c *conn) windowUpdateLocked() {
 func (c *conn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.unlockAndFlush()
+	c.touchLocked(c.now())
 
 	total := 0
 	for len(p) > 0 {
@@ -979,6 +1050,49 @@ func (c *conn) Write(p []byte) (int, error) {
 		c.flushLocked(c.now())
 	}
 	return total, nil
+}
+
+// beginShutdown starts a graceful close driven by Engine.Close. It returns
+// true when the connection was established (or half-closed) and a FIN was
+// queued, so the caller can count it as gracefully drained. Handshakes are
+// aborted immediately because there is no peer-visible stream to drain.
+func (c *conn) beginShutdown(now int64) bool {
+	c.mu.Lock()
+	defer c.unlockAndFlush()
+
+	switch c.state {
+	case StateClosed:
+		return false
+	case StateTimeWait:
+		// TIME_WAIT protects the peer from stale segments; on shutdown there
+		// is nothing left to drain, so reap it without a RST.
+		c.finishLocked(nil, false)
+		return false
+	case StateSynSent, StateSynRecv:
+		c.abortLocked(ErrClosed, true)
+		return false
+	case StateFinWait1, StateFinWait2, StateClosing, StateLastAck:
+		// A FIN is already outstanding and only a peer ACK/FIN can advance
+		// the state machine. Do not delay shutdown for a peer that may be gone.
+		c.finishLocked(nil, false)
+		return false
+	}
+	c.readClosed = true
+	c.writeClosed = true
+	switch c.state {
+	case StateEstablished:
+		c.finQueued = true
+		c.state = StateFinWait1
+	case StateCloseWait:
+		c.finQueued = true
+		c.state = StateLastAck
+	default:
+		// Already closing; make sure the FIN is on the wire.
+		c.finQueued = true
+	}
+	c.flushLocked(now)
+	c.cond.Broadcast()
+	return true
 }
 
 func (c *conn) Close() error {

@@ -100,6 +100,7 @@ func newTestStack(t testing.TB, tweak func(*Config)) *testStack {
 	cfg.MinRTO = 10 * time.Millisecond
 	cfg.MaxRTO = 10 * time.Second
 	cfg.TimeWait = 100 * time.Millisecond
+	cfg.ShutdownGrace = 10 * time.Millisecond
 	cfg.WindowScale = 0
 	cfg.Backlog = 8
 	cfg.MSS = 1460

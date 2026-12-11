@@ -33,9 +33,10 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 
 | 类别 | 事件 |
 | --- | --- |
-| 会话/生命周期 | `trace.start`、`trace.stop`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close` |
+| 会话/生命周期 | `trace.start`、`trace.stop`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close`、`tcp.listen`、`tcp.listener.close`、`tcp.conn.open`、`tcp.conn.close`、`tcp.shutdown.begin`、`tcp.shutdown.done` |
 | 错误 | `udp.deliver.error`、`udp.write.error`、`icmp.handle.error`、`icmp.tx_error`、`route.invalid` |
-| 状态转换 | `route.add`、`route.remove`、`route.replace`、`icmp.error`、`icmp.error_suppressed`、`icmp.rate_limited` |
+| 状态转换 | `route.add`、`route.remove`、`route.replace`、`icmp.error`、`icmp.error_suppressed`、`icmp.rate_limited`、`tcp.conn.idle_timeout`、`tcp.conn.recover`、`tcp.conn.retransmit`、`tcp.conn.reset_sent`、`tcp.shutdown.force` |
+| 准入/背压 | `tcp.conn.rate_limited`、`tcp.conn.listener_full`、`tcp.conn.limit_reached` |
 | 外部 I/O | `udp.deliver`、`udp.write`、`icmp.echo` |
 
 所有事件都挂在进程根 span 或其后代 span 上。tracekit 的线格式中：

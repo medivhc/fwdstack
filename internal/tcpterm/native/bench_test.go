@@ -21,6 +21,7 @@ func newBenchStack(b *testing.B) (*Engine, *packetQueue) {
 	cfg.MinRTO = 10 * time.Millisecond
 	cfg.MaxRTO = 10 * time.Second
 	cfg.TimeWait = 100 * time.Millisecond
+	cfg.ShutdownGrace = 10 * time.Millisecond
 	cfg.WindowScale = 0
 	cfg.Backlog = 8
 	cfg.ISN = func() uint32 { return 1000 }
@@ -118,6 +119,29 @@ func BenchmarkBuildTCPPacket(b *testing.B) {
 			b.Fatalf("buildTCPPacket: %v", err)
 		}
 		_ = p
+	}
+}
+
+// BenchmarkTokenBucketAllow measures connection admission rate-limiting cost.
+func BenchmarkTokenBucketAllow(b *testing.B) {
+	var bucket tokenBucket
+	bucket.configure(1_000_000, 1_000_000)
+	now := int64(time.Second)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		bucket.allow(now + int64(i))
+	}
+}
+
+// BenchmarkStatsSnapshot measures exporting the metrics snapshot that a
+// monitoring loop scrapes.
+func BenchmarkStatsSnapshot(b *testing.B) {
+	e := newTestStack(b, nil)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = e.e.Stats()
 	}
 }
 

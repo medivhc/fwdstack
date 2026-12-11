@@ -90,6 +90,20 @@ type TCPConfig struct {
 	RecvBuffer int
 	SendBuffer int
 	Congestion string // "cubic" | "reno"
+
+	// IdleTimeout closes connections with no inbound traffic and no
+	// application I/O for this long.
+	IdleTimeout time.Duration
+	// ShutdownGrace bounds how long shutdown waits for graceful FIN
+	// completion before resetting the remaining connections.
+	ShutdownGrace time.Duration
+	// MaxConnsPerListener caps live connections per listener. Zero uses only
+	// the global MaxConns limit.
+	MaxConnsPerListener int
+	// ConnRate is the maximum number of new inbound connections per second.
+	// Zero disables rate limiting.
+	ConnRate  int
+	ConnBurst int
 }
 
 // QueueConfig selects and configures an egress queue.
@@ -126,8 +140,18 @@ func Default() Config {
 			PortMin: 1024,
 			PortMax: 65535,
 		},
-		ICMP:      ICMPConfig{Rate: 100, Burst: 100},
-		TCP:       TCPConfig{MaxConns: 1024, RecvBuffer: 1 << 20, SendBuffer: 1 << 20, Congestion: "cubic"},
+		ICMP: ICMPConfig{Rate: 100, Burst: 100},
+		TCP: TCPConfig{
+			MaxConns:            1024,
+			RecvBuffer:          1 << 20,
+			SendBuffer:          1 << 20,
+			Congestion:          "cubic",
+			IdleTimeout:         10 * time.Minute,
+			ShutdownGrace:       5 * time.Second,
+			MaxConnsPerListener: 0,
+			ConnRate:            0,
+			ConnBurst:           0,
+		},
 		LogLevel:  "info",
 		TracePath: "./out/trace.ndjson",
 	}

@@ -38,13 +38,36 @@ type Listener interface {
 
 // Stats is a TCP termination snapshot.
 type Stats struct {
-	Conns        int64
-	Accepted     uint64
-	Dialed       uint64
-	Injected     uint64
-	InjectDrops  uint64
-	Outbound     uint64
+	// Conns is the number of live connections, including handshakes and
+	// connections in TIME_WAIT.
+	Conns int64
+	// Accepted and Dialed count completed passive and active opens.
+	Accepted uint64
+	Dialed   uint64
+	// Injected counts accepted inbound segments; InjectDrops counts inbound
+	// segments rejected before reaching a connection.
+	Injected    uint64
+	InjectDrops uint64
+	Outbound    uint64
+	// HandshakeErr counts failed handshakes.
 	HandshakeErr uint64
+
+	// Retransmits counts retransmitted segments. Recovered counts loss
+	// recovery episodes (RTO retransmission rounds and fast retransmits).
+	Retransmits uint64
+	Recovered   uint64
+	// Dropped counts every inbound segment rejected by the termination plane,
+	// including malformed input, unknown flows, limits and rate limiting.
+	Dropped uint64
+	// RateLimited counts inbound SYNs rejected by the connection rate limiter.
+	RateLimited uint64
+	// IdleTimeouts counts connections closed by the idle timer.
+	IdleTimeouts uint64
+	// Resets counts RST segments sent by the stack.
+	Resets uint64
+	// GracefulClosed counts connections for which graceful shutdown was
+	// initiated by Engine.Close.
+	GracefulClosed uint64
 }
 
 // Stack is the TCP termination engine.

@@ -1,8 +1,8 @@
 # TCP 终结层（internal/tcpterm/native）
 
-> 状态：W-13 交付。本文描述自研 TCP 终结层的状态机、序号/确认、重传与丢包恢复、
-> 配置、测试和基准。它与 `docs/DESIGN.md` §6/D2 的 gVisor 裁决不同：按协调者
-> 要求，阶段 1 的 TCP 终结改为自研实现，`tcpterm.Stack` 抽象保持不变，gVisor
+> 状态：W-13/W-14 交付。本文描述自研 TCP 终结层的状态机、序号/确认、重传与丢包恢复、
+> 连接管理、可观测性、配置、测试和基准。它与 `docs/DESIGN.md` §6/D2 的 gVisor 裁决不同：
+> 按协调者要求，阶段 1 的 TCP 终结改为自研实现，`tcpterm.Stack` 抽象保持不变，gVisor
 > adapter 仍保留在 `internal/tcpterm/gvisor`。
 
 ## 1. 范围
@@ -21,11 +21,14 @@
 | `conn.go` | 单连接状态机、发送/接收序号、窗口、重传、SACK scoreboard、读写阻塞 |
 | `packet.go` | TCP 报文解析/构造、选项、校验和、IPv4/IPv6 封装 |
 | `listener.go` | Accept 队列和 listener 生命周期 |
+| `limit.go` | 新连接准入的令牌桶限流 |
+| `events.go` | tracekit 事件封装（未配置时零开销） |
 | `config.go` | 配置与默认值归一化 |
 | `state.go` | 连接状态与名称 |
 | `errors.go` | 稳定错误值 |
 | `native_test.go` | 状态迁移、握手、数据、重传、SACK、IPv6、异常路径测试 |
-| `bench_test.go` | 握手、数据回环、构造/解析基准 |
+| `mgmt_test.go` | 空闲超时、限流、连接上限、优雅关闭、指标与追踪测试 |
+| `bench_test.go` | 握手、数据回环、构造/解析、准入与指标基准 |
 
 ## 3. 接口与所有权
 
@@ -108,10 +111,80 @@ SACK 实现是基础版：不支持 DSACK、时间戳、RACK/PRR，也不对 SAC
 | `TimeWait` | 60s | 2MSL |
 | `TickInterval` | 50ms | 协议定时器周期 |
 | `MaxCwnd` | 4 MiB | cwnd 上限 |
+| `IdleTimeout` | 10m | 无入站流量且无应用读写后的空闲关闭 |
+| `ShutdownGrace` | 5s | `Close` 等待优雅 FIN 的上限，超时强制 RST |
+| `ConnRate` / `ConnBurst` | 0 / 0 | 每秒新入站连接上限与突发；0 关闭限流 |
+| `MaxConnsPerListener` | 0 | 单 listener 连接上限；0 仅受全局 `MaxConns` 限制 |
 
-`Now` 和 `ISN` 可注入，便于确定性测试。
+`Now` 和 `ISN` 可注入，便于确定性测试；`Trace` 可注入 tracekit 封装。
 
-## 8. 测试
+## 8. 连接管理与可观测性
+
+### 8.1 准入与上限
+
+- **全局上限**：`MaxConns` 同时约束握手中、已建立和 `TIME_WAIT` 连接。
+- **单 listener 上限**：`MaxConnsPerListener` 在 SYN 到达时检查，按 listener 的活跃连接计数。
+- **限流**：`ConnRate`/`ConnBurst` 使用单调时钟令牌桶，只作用于新的入站 SYN；超限直接丢弃并回 RST。
+- **backlog**：listener 的 `Backlog` 约束已完成握手但尚未 `Accept` 的连接。
+- 所有拒绝路径都会递增 `Dropped`，并分别计入 `RateLimited`、`InjectDrops` 等细分计数。
+
+### 8.2 空闲超时
+
+`lastActive` 在收到入站段、应用 `Read`/`Write`、握手完成时刷新。协议定时器发现
+`now-lastActive >= IdleTimeout` 时发送 RST、关闭连接并递增 `IdleTimeouts`。
+`TIME_WAIT` 和已关闭状态不参与空闲判定。
+
+### 8.3 优雅关闭
+
+`Engine.Close(ctx)`：
+
+1. 设置 `closing`，拒绝新的 `Listen`、`Dial` 和入站 SYN；
+2. 关闭所有 listener；
+3. 对 `ESTABLISHED` / `CLOSE_WAIT` 连接发送 FIN，把连接推进到
+   `FIN_WAIT_1` / `LAST_ACK`；
+4. 等待连接表清空，最长 `ShutdownGrace` 或 `ctx` 截止时间；
+5. 对仍未关闭的连接发 RST，停止协议定时器并等待后台 goroutine 退出。
+
+已经在 FIN 交换中的连接（`FIN_WAIT_1/2`、`CLOSING`、`LAST_ACK`）和 `TIME_WAIT`
+不会阻塞关闭；握手未完成的连接直接 RST。`Close` 通过 `sync.Once` 幂等。
+
+### 8.4 指标
+
+`Stats()` 导出以下与产品运维相关的计数（其余字段见 `tcpterm.Stats`）：
+
+| 指标 | 含义 |
+|---|---|
+| `Conns` | 当前连接数（含握手和 TIME_WAIT） |
+| `Dropped` | 所有被终结层拒绝的入站段（畸形、未知流、上限、限流） |
+| `RateLimited` | 被令牌桶拒绝的 SYN |
+| `IdleTimeouts` | 被空闲定时器关闭的连接 |
+| `Retransmits` | 重传段数（含 SYN 与数据） |
+| `Recovered` | 丢包恢复轮次（快速重传 + RTO 轮次） |
+| `Resets` | 本端发送的 RST 数 |
+| `GracefulClosed` | 由 `Close` 发起优雅关闭的连接数 |
+
+`Conns` 是 `int64`，其余为单调递增 `uint64`。指标读取无锁阻塞，可直接被
+`stats.Collector` 或监控循环周期性抓取。
+
+### 8.5 tracekit 事件
+
+配置 `Config.Trace` 后，终结层通过根 span 发出结构化事件：
+
+| 事件 | 级别 | 主要字段 |
+|---|---|---|
+| `tcp.listen` / `tcp.listener.close` | info | `local`, `backlog`, `max_conns_per_listener` |
+| `tcp.conn.open` | info | `role`(active/passive), `local`, `remote`, `mss` |
+| `tcp.conn.close` | info | `state`, `reason` |
+| `tcp.conn.idle_timeout` | warn | `state`, `idle` |
+| `tcp.conn.rate_limited` / `listener_full` / `limit_reached` | warn | `local`, `remote`, `limit`/`rate` |
+| `tcp.conn.retransmit` | info | `seq`, `retries` |
+| `tcp.conn.recover` | info | `reason`(rto/fast_retransmit), `resend`/`dup_acks` |
+| `tcp.conn.reset_sent` | info | `reason` |
+| `tcp.shutdown.begin` / `force` / `done` | info/warn | `conns`, `listeners`, `remaining`, `forced` |
+
+未配置 `Trace` 时 `emit` 直接返回，不构造字段切片，热路径无额外分配。
+
+## 9. 测试
 
 ```sh
 go test ./internal/tcpterm/native/ -count=1
@@ -127,25 +200,32 @@ go test -race ./internal/tcpterm/native/ -count=1
 - 乱序重组、重复段去重
 - RST 拒绝握手、连接数超限发 RST
 - 坏校验和、非 TCP、未知流、非法 Listen/Dial 参数
+- 空闲超时与读写活跃刷新
+- 全局/单 listener 连接上限、令牌桶限流与令牌补充
+- 优雅关闭 FIN 交换、TIME_WAIT 回收和指标导出
+- tracekit 生命周期事件
 
-## 9. 基准
+## 10. 基准
 
 ```sh
 go test ./internal/tcpterm/native/ -run '^$' -bench . -benchmem
 ```
 
-参考结果（i7-12700，`-benchtime=50x`，仅用于回归对比）：
+参考结果（i7-12700，`-benchtime=1000x`，仅用于回归对比；完整说明见
+`docs/benchmarks.md`）：
 
 ```
-BenchmarkHandshake-20        17590 ns/op    8925 B/op   105 allocs/op
-BenchmarkTCPDataLoopback-20   3838 ns/op  380.36 MB/s  6478 B/op    12 allocs/op
-BenchmarkBuildTCPPacket-20     580 ns/op  2517 MB/s    1616 B/op     2 allocs/op
-BenchmarkParseSegment-20       462 ns/op  3248 MB/s       0 B/op     0 allocs/op
+BenchmarkHandshake-20           14374 ns/op    9446 B/op   110 allocs/op
+BenchmarkTCPDataLoopback-20      3448 ns/op  423.49 MB/s  6432 B/op   12 allocs/op
+BenchmarkBuildTCPPacket-20      496.6 ns/op  2940.15 MB/s  1616 B/op    2 allocs/op
+BenchmarkParseSegment-20        699.6 ns/op  2144.20 MB/s     0 B/op    0 allocs/op
+BenchmarkTokenBucketAllow-20     7.198 ns/op         0 B/op    0 allocs/op
+BenchmarkStatsSnapshot-20        5.275 ns/op         0 B/op    0 allocs/op
 ```
 
 基准中的 sink 是内存队列，不包含 TUN 系统调用、路由、队列和真实网卡开销。
 
-## 10. 已知限制与后续工作
+## 11. 已知限制与后续工作
 
 - 尚未接入 `forward`/`hostpath`/`portmap` 的完整数据面。
 - 不支持 TCP 时间戳、PAWS、ECN、TFO、keepalive、PMTU 发现和 pacing。
@@ -153,3 +233,6 @@ BenchmarkParseSegment-20       462 ns/op  3248 MB/s       0 B/op     0 allocs/op
 - 每连接一把互斥锁，未做 per-CPU shard；高并发下需基准验证。
 - `TIME_WAIT` 固定按配置值回收，未实现端口重用策略。
 - 出站包当前每次分配；后续可接入 `pkt.Pool` 降低分配和拷贝。
+- 空闲定时器和限流粒度都依赖 `TickInterval`，高连接数下应观察定时器扫描开销。
+- 限流是单 Engine 的令牌桶；多 worker 部署需要按实例配额或共享限流器。
+- 优雅关闭只保证发出 FIN 并等待有限时间，不保证对端一定完成四次挥手。
