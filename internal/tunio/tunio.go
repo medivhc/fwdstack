@@ -2,8 +2,6 @@
 // batch-oriented interface.
 package tunio
 
-import "github.com/medivhc/fwdstack/internal/errs"
-
 // Event reports link state changes.
 type Event int
 
@@ -36,10 +34,10 @@ type Config struct {
 
 // Open opens a TUN device with the given configuration.
 func Open(cfg Config) (Device, error) {
-	return nil, errs.ErrNotImplemented
+	return openDevice(cfg)
 }
 
 // FromFD wraps an existing TUN file descriptor (Android VpnService or tests).
 func FromFD(fd int, name string) (Device, error) {
-	return nil, errs.ErrNotImplemented
+	return openFromFD(fd, name)
 }
