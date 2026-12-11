@@ -12,6 +12,7 @@ import (
 
 	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/pkt"
+	"github.com/medivhc/fwdstack/internal/trace"
 )
 
 // ErrorKind selects the ICMP error to generate.
@@ -62,6 +63,24 @@ type Config struct {
 	// Now is an optional clock (monotonic nanoseconds) for deterministic
 	// tests. A nil Now uses time.Now.
 	Now func() int64
+	// Trace is optional; nil disables event emission.
+	Trace *trace.Tracer
+}
+
+// String returns the wire name of an error kind.
+func (k ErrorKind) String() string {
+	switch k {
+	case ErrDestUnreach:
+		return "dest_unreach"
+	case ErrTimeExceeded:
+		return "time_exceeded"
+	case ErrFragNeeded:
+		return "frag_needed"
+	case ErrParamProblem:
+		return "param_problem"
+	default:
+		return "unknown"
+	}
 }
 
 // Tx delivers locally generated packets to the egress path.
@@ -146,6 +165,7 @@ func (l *Limiter) Allow(dst netip.Addr, kind ErrorKind, now int64) bool {
 // handler is the default ICMP handler.
 type handler struct {
 	tx      Tx
+	trace   *trace.Tracer
 	limiter *Limiter
 	now     func() int64
 }
@@ -156,7 +176,7 @@ func NewHandler(cfg Config, tx Tx) Handler {
 	if now == nil {
 		now = func() int64 { return time.Now().UnixNano() }
 	}
-	return &handler{tx: tx, limiter: NewLimiter(cfg), now: now}
+	return &handler{tx: tx, trace: cfg.Trace, limiter: NewLimiter(cfg), now: now}
 }
 
 // Handle processes an ICMP packet destined to the local stack.
@@ -174,30 +194,97 @@ func (h *handler) Handle(b *pkt.Buffer, info ip.Info, now int64) (bool, error) {
 func (h *handler) handleV4(b *pkt.Buffer, info ip.Info) (bool, error) {
 	msg, ok := l4(b, info)
 	if !ok || len(msg) < 8 {
+		if h.trace != nil {
+			h.observe(trace.LevelWarn, "icmp.handle.error",
+				trace.Str("reason", "malformed"),
+				trace.Str("family", "ipv4"),
+				trace.Str("src", info.Src.String()),
+				trace.Str("dst", info.Dst.String()),
+			)
+		}
 		return true, ErrMalformed
 	}
 	if ip.Checksum(msg) != 0 {
+		if h.trace != nil {
+			h.observe(trace.LevelWarn, "icmp.handle.error",
+				trace.Str("reason", "checksum"),
+				trace.Str("family", "ipv4"),
+				trace.Str("src", info.Src.String()),
+				trace.Str("dst", info.Dst.String()),
+			)
+		}
 		return true, ErrChecksum
 	}
 	if msg[0] != icmpv4EchoRequest {
 		// Echo replies, errors and unsupported types are consumed locally.
 		return true, nil
 	}
-	return true, h.send(h.replyV4(msg, info))
+	err := h.send(h.replyV4(msg, info))
+	h.traceEcho("ipv4", msg, info, err)
+	return true, err
 }
 
 func (h *handler) handleV6(b *pkt.Buffer, info ip.Info) (bool, error) {
 	msg, ok := l4(b, info)
 	if !ok || len(msg) < 8 {
+		if h.trace != nil {
+			h.observe(trace.LevelWarn, "icmp.handle.error",
+				trace.Str("reason", "malformed"),
+				trace.Str("family", "ipv6"),
+				trace.Str("src", info.Src.String()),
+				trace.Str("dst", info.Dst.String()),
+			)
+		}
 		return true, ErrMalformed
 	}
 	if ip.L4Checksum(info.Src, info.Dst, protoICMPv6, msg) != 0 {
+		if h.trace != nil {
+			h.observe(trace.LevelWarn, "icmp.handle.error",
+				trace.Str("reason", "checksum"),
+				trace.Str("family", "ipv6"),
+				trace.Str("src", info.Src.String()),
+				trace.Str("dst", info.Dst.String()),
+			)
+		}
 		return true, ErrChecksum
 	}
 	if msg[0] != icmpv6EchoRequest {
 		return true, nil
 	}
-	return true, h.send(h.replyV6(msg, info))
+	err := h.send(h.replyV6(msg, info))
+	h.traceEcho("ipv6", msg, info, err)
+	return true, err
+}
+
+func (h *handler) observe(level trace.Level, event string, kv ...trace.Field) {
+	if h.trace == nil {
+		return
+	}
+	h.trace.EmitRoot(level, event, kv...)
+}
+
+func (h *handler) traceEcho(family string, msg []byte, info ip.Info, err error) {
+	if h.trace == nil {
+		return
+	}
+	level := trace.LevelInfo
+	if err != nil {
+		level = trace.LevelError
+	}
+	h.trace.EmitRoot(level, "icmp.echo",
+		trace.Str("family", family),
+		trace.Str("src", info.Src.String()),
+		trace.Str("dst", info.Dst.String()),
+		trace.Int("bytes", int64(len(msg))),
+		trace.Bool("ok", err == nil),
+	)
+	if err != nil {
+		h.trace.EmitRoot(trace.LevelError, "icmp.tx_error",
+			trace.Str("event", "icmp.echo"),
+			trace.Str("dst", info.Src.String()),
+			trace.Str("err", err.Error()),
+		)
+	}
 }
 
 func (h *handler) send(b *pkt.Buffer) error {
@@ -251,27 +338,74 @@ func (h *handler) replyV6(msg []byte, info ip.Info) *pkt.Buffer {
 
 // SendError generates an ICMP error and hands it to egress.
 func (h *handler) SendError(kind ErrorKind, orig *pkt.Buffer, info ip.Info, mtu int) error {
+	var span trace.Span
+	if h.trace != nil {
+		span = h.trace.Child(h.trace.Root(), "icmp.error")
+		defer h.trace.End(span)
+	}
+
 	if orig == nil {
+		h.emitSpan(span, trace.LevelWarn, "icmp.error.invalid",
+			trace.Str("reason", "nil_packet"),
+			trace.Str("kind", kind.String()),
+		)
 		return ErrMalformed
 	}
 	if kind > ErrParamProblem {
+		h.emitSpan(span, trace.LevelWarn, "icmp.error.invalid",
+			trace.Str("reason", "kind"),
+			trace.Str("kind", kind.String()),
+		)
 		return ErrInvalidKind
 	}
 	if h.suppressed(orig, info) {
+		h.emitSpan(span, trace.LevelWarn, "icmp.error_suppressed",
+			trace.Str("kind", kind.String()),
+			trace.Str("src", info.Src.String()),
+			trace.Str("dst", info.Dst.String()),
+		)
 		return ErrSuppressed
 	}
 	if !h.limiter.Allow(info.Src, kind, h.now()) {
+		h.emitSpan(span, trace.LevelWarn, "icmp.rate_limited",
+			trace.Str("kind", kind.String()),
+			trace.Str("dst", info.Src.String()),
+		)
 		return ErrRateLimited
 	}
 
+	var err error
 	switch info.Version {
 	case ip.V4:
-		return h.sendErrorV4(kind, orig, info, mtu)
+		err = h.sendErrorV4(kind, orig, info, mtu)
 	case ip.V6:
-		return h.sendErrorV6(kind, orig, info, mtu)
+		err = h.sendErrorV6(kind, orig, info, mtu)
 	default:
-		return ErrMalformed
+		err = ErrMalformed
 	}
+	if err != nil {
+		h.emitSpan(span, trace.LevelError, "icmp.tx_error",
+			trace.Str("event", "icmp.error"),
+			trace.Str("kind", kind.String()),
+			trace.Str("dst", info.Src.String()),
+			trace.Str("err", err.Error()),
+		)
+		return err
+	}
+	h.emitSpan(span, trace.LevelInfo, "icmp.error",
+		trace.Str("kind", kind.String()),
+		trace.Str("src", info.Dst.String()),
+		trace.Str("dst", info.Src.String()),
+		trace.Int("mtu", int64(mtu)),
+	)
+	return nil
+}
+
+func (h *handler) emitSpan(span trace.Span, level trace.Level, event string, kv ...trace.Field) {
+	if h.trace == nil {
+		return
+	}
+	h.trace.Emit(span, level, event, kv...)
 }
 
 // suppressed implements the RFC 792/4443 rules that forbid generating an ICMP
