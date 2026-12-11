@@ -1,6 +1,10 @@
 package native
 
-import "time"
+import (
+	"time"
+
+	"github.com/medivhc/fwdstack/internal/trace"
+)
 
 // Config configures the native TCP termination engine.
 type Config struct {
@@ -33,10 +37,28 @@ type Config struct {
 	// MaxCwnd caps the congestion window in bytes. Default 4 MiB.
 	MaxCwnd int
 
+	// IdleTimeout closes a connection that has seen no inbound segment and no
+	// application read/write for this duration. Default 10 minutes.
+	IdleTimeout time.Duration
+	// ShutdownGrace bounds how long Close waits for graceful FIN shutdown
+	// before forcing RST. Default 5 seconds.
+	ShutdownGrace time.Duration
+
+	// ConnRate is the maximum number of new inbound connections accepted per
+	// second. Zero disables connection rate limiting.
+	ConnRate int
+	// ConnBurst is the token bucket burst size. Zero uses ConnRate.
+	ConnBurst int
+	// MaxConnsPerListener caps live connections per listener. Zero means the
+	// global MaxConns limit only.
+	MaxConnsPerListener int
+
 	// Now is the injectable nanosecond clock (monotonic). nil uses time.Now.
 	Now func() int64
 	// ISN returns initial sequence numbers. nil uses a seeded counter.
 	ISN func() uint32
+	// Trace is optional; nil disables event emission.
+	Trace *trace.Tracer
 }
 
 // DefaultConfig returns production defaults.
@@ -55,6 +77,8 @@ func DefaultConfig() Config {
 		TimeWait:       60 * time.Second,
 		TickInterval:   50 * time.Millisecond,
 		MaxCwnd:        4 << 20,
+		IdleTimeout:    10 * time.Minute,
+		ShutdownGrace:  5 * time.Second,
 	}
 }
 
@@ -101,6 +125,24 @@ func (c Config) normalize() Config {
 	}
 	if c.MaxCwnd <= 0 {
 		c.MaxCwnd = d.MaxCwnd
+	}
+	if c.IdleTimeout <= 0 {
+		c.IdleTimeout = d.IdleTimeout
+	}
+	if c.ShutdownGrace <= 0 {
+		c.ShutdownGrace = d.ShutdownGrace
+	}
+	if c.ConnRate < 0 {
+		c.ConnRate = 0
+	}
+	if c.ConnBurst < 0 {
+		c.ConnBurst = 0
+	}
+	if c.ConnRate > 0 && c.ConnBurst == 0 {
+		c.ConnBurst = c.ConnRate
+	}
+	if c.MaxConnsPerListener < 0 {
+		c.MaxConnsPerListener = 0
 	}
 	if c.Now == nil {
 		c.Now = func() int64 { return time.Now().UnixNano() }

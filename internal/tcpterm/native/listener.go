@@ -10,11 +10,12 @@ import (
 
 // listener is one passive-open endpoint.
 type listener struct {
-	stack *Engine
-	addr  netip.AddrPort
-	ch    chan *conn
-	done  chan struct{}
-	once  sync.Once
+	stack  *Engine
+	addr   netip.AddrPort
+	ch     chan *conn
+	done   chan struct{}
+	once   sync.Once
+	active int // live connections created by this listener; guarded by stack.mu
 }
 
 var _ tcpterm.Listener = (*listener)(nil)
@@ -44,6 +45,9 @@ func (l *listener) Close() error {
 	l.once.Do(func() {
 		close(l.done)
 		l.stack.removeListener(l)
+		l.stack.emit(traceLevelInfo, "tcp.listener.close",
+			traceStr("local", l.addr.String()),
+		)
 	})
 	return nil
 }
