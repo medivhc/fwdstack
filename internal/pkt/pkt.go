@@ -2,7 +2,10 @@
 // by the forwarding pipeline.
 package pkt
 
-import "github.com/medivhc/fwdstack/internal/errs"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // Direction marks whether a packet came from or goes to a link.
 type Direction uint8
@@ -64,22 +67,89 @@ func (b *Buffer) Reset() {
 // Clone copies the packet body and metadata. The caller owns the result and
 // must return it to pool.
 func (b *Buffer) Clone(pool *Pool) *Buffer {
-	panic(errs.ErrNotImplemented)
+	if b == nil {
+		return nil
+	}
+	var out *Buffer
+	if pool != nil {
+		out = pool.Get()
+	} else {
+		out = &Buffer{}
+	}
+	if cap(out.B) < b.Len {
+		out.B = make([]byte, b.Len)
+	} else {
+		out.B = out.B[:b.Len]
+	}
+	out.Off = 0
+	out.Len = b.Len
+	out.Meta = b.Meta
+	copy(out.B[:out.Len], b.Bytes())
+	return out
 }
 
-// Pool recycles buffers by size class.
+// Pool recycles buffers by size class. The zero value is not usable; call
+// NewPool.
 type Pool struct {
 	maxPacket int
+	free      sync.Pool
+	out       atomic.Int64
 }
 
 // NewPool returns a pool that can hold packets up to maxPacket bytes.
-func NewPool(maxPacket int) *Pool { return &Pool{maxPacket: maxPacket} }
+func NewPool(maxPacket int) *Pool {
+	if maxPacket <= 0 {
+		maxPacket = 65535
+	}
+	p := &Pool{maxPacket: maxPacket}
+	p.free.New = func() any {
+		return make([]byte, maxPacket)
+	}
+	return p
+}
 
 // Get returns a buffer from the pool.
-func (p *Pool) Get() *Buffer { panic(errs.ErrNotImplemented) }
+func (p *Pool) Get() *Buffer {
+	if p == nil {
+		return nil
+	}
+	buf, _ := p.free.Get().([]byte)
+	if cap(buf) < p.maxPacket {
+		buf = make([]byte, p.maxPacket)
+	} else {
+		buf = buf[:p.maxPacket]
+	}
+	p.out.Add(1)
+	return &Buffer{B: buf}
+}
 
 // Put returns a buffer to the pool.
-func (p *Pool) Put(b *Buffer) { panic(errs.ErrNotImplemented) }
+func (p *Pool) Put(b *Buffer) {
+	if p == nil || b == nil {
+		return
+	}
+	b.Reset()
+	if cap(b.B) < p.maxPacket {
+		b.B = make([]byte, p.maxPacket)
+	} else {
+		b.B = b.B[:p.maxPacket]
+	}
+	for {
+		n := p.out.Load()
+		if n <= 0 {
+			break
+		}
+		if p.out.CompareAndSwap(n, n-1) {
+			break
+		}
+	}
+	p.free.Put(b.B)
+}
 
 // Outstanding reports the number of buffers not yet returned.
-func (p *Pool) Outstanding() int64 { return 0 }
+func (p *Pool) Outstanding() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.out.Load()
+}
