@@ -204,6 +204,16 @@ go test -race ./internal/tcpterm/native/ -count=1
 - 全局/单 listener 连接上限、令牌桶限流与令牌补充
 - 优雅关闭 FIN 交换、TIME_WAIT 回收和指标导出
 - tracekit 生命周期事件
+- 多段 RTO 后部分 ACK，仅重传剩余窗口
+- 数据重传耗尽后 `ErrTimeout` 传播与 RST 计数
+- 丢弃首个 SYN/FIN 后的重传恢复
+- 两个重复 ACK 不触发快速重传、第三个才触发
+- SACK reneging 时回退重传最老段
+- 零窗口 persist 探测与窗口重开后的数据排空
+- 已建立连接收到 RST 后 `ErrReset` 传播
+- 空写、恰好 MSS、MSS+1 的分段边界
+- 双向序号回绕后的连续数据传输
+- 同时关闭进入 CLOSING 并最终回收 TIME_WAIT
 
 ## 10. 基准
 
