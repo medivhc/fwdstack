@@ -46,6 +46,17 @@ type Engine struct {
 	stop chan struct{}
 	wg   sync.WaitGroup
 
+	// closing is set while Close drains connections; closed is set once the
+	// engine stops accepting any input.
+	closing   atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+
+	// connChange is closed and replaced whenever the connection map changes,
+	// so Close can wait without polling.
+	connChange chan struct{}
+	bucket     tokenBucket
+
 	stats engineStats
 }
 
@@ -59,6 +70,12 @@ type engineStats struct {
 	OutboundErrors atomic.Int64
 	Retransmits    atomic.Int64
 	HandshakeErr   atomic.Int64
+	Recovered      atomic.Int64
+	Dropped        atomic.Int64
+	RateLimited    atomic.Int64
+	IdleTimeouts   atomic.Int64
+	Resets         atomic.Int64
+	GracefulClosed atomic.Int64
 }
 
 var _ tcpterm.Stack = (*Engine)(nil)
@@ -68,12 +85,14 @@ var _ tcpterm.Stack = (*Engine)(nil)
 func New(cfg Config) (*Engine, error) {
 	cfg = cfg.normalize()
 	e := &Engine{
-		cfg:      cfg,
-		conns:    make(map[flowKey]*conn),
-		nextPort: 32768,
-		isnBase:  uint32(time.Now().UnixNano()),
-		stop:     make(chan struct{}),
+		cfg:        cfg,
+		conns:      make(map[flowKey]*conn),
+		nextPort:   32768,
+		isnBase:    uint32(time.Now().UnixNano()),
+		stop:       make(chan struct{}),
+		connChange: make(chan struct{}),
 	}
+	e.bucket.configure(cfg.ConnRate, cfg.ConnBurst)
 	e.wg.Add(1)
 	go e.timerLoop()
 	return e, nil
@@ -135,6 +154,12 @@ func (e *Engine) send(b *pkt.Buffer) error {
 
 func (e *Engine) nextIPID() uint16 { return uint16(e.ipID.Add(1)) }
 
+// drop records one inbound segment rejected before reaching a connection.
+func (e *Engine) drop() {
+	e.stats.InjectDrops.Add(1)
+	e.stats.Dropped.Add(1)
+}
+
 // Listen binds a passive-open endpoint.
 func (e *Engine) Listen(addr netip.AddrPort) (tcpterm.Listener, error) {
 	if !addr.IsValid() || !addr.Addr().IsValid() {
@@ -144,7 +169,7 @@ func (e *Engine) Listen(addr netip.AddrPort) (tcpterm.Listener, error) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.closed {
+	if e.closed || e.closing.Load() {
 		return nil, ErrClosed
 	}
 	if addr.Port() == 0 {
@@ -165,6 +190,11 @@ func (e *Engine) Listen(addr netip.AddrPort) (tcpterm.Listener, error) {
 		done:  make(chan struct{}),
 	}
 	e.listeners = append(e.listeners, l)
+	e.emit(traceLevelInfo, "tcp.listen",
+		traceStr("local", addr.String()),
+		traceInt("backlog", int64(e.cfg.Backlog)),
+		traceInt("max_conns_per_listener", int64(e.cfg.MaxConnsPerListener)),
+	)
 	return l, nil
 }
 
@@ -184,7 +214,7 @@ func (e *Engine) Dial(ctx context.Context, local, remote netip.AddrPort) (tcpter
 	}
 
 	e.mu.Lock()
-	if e.closed {
+	if e.closed || e.closing.Load() {
 		e.mu.Unlock()
 		return nil, ErrClosed
 	}
@@ -261,30 +291,30 @@ func (e *Engine) Match(t tcpterm.Tuple) bool {
 // Inject parses one inbound IPv4/IPv6 TCP packet. The buffer is not retained.
 func (e *Engine) Inject(b *pkt.Buffer) error {
 	if b == nil {
-		e.stats.InjectDrops.Add(1)
+		e.drop()
 		return ErrMalformed
 	}
 	raw := b.Bytes()
 	info, err := ip.Parse(raw)
 	if err != nil {
-		e.stats.InjectDrops.Add(1)
+		e.drop()
 		return err
 	}
 	if info.Proto != protoTCP {
-		e.stats.InjectDrops.Add(1)
+		e.drop()
 		return ErrNotTCP
 	}
 	if info.Version == ip.V4 && !ip.ValidateChecksum(raw, info) {
-		e.stats.InjectDrops.Add(1)
+		e.drop()
 		return ErrChecksum
 	}
 	if info.IsFrag {
-		e.stats.InjectDrops.Add(1)
+		e.drop()
 		return ErrFragment
 	}
 	seg, err := parseSegment(raw, info)
 	if err != nil {
-		e.stats.InjectDrops.Add(1)
+		e.drop()
 		return err
 	}
 	src := netip.AddrPortFrom(info.Src.Unmap(), seg.srcPort)
@@ -294,19 +324,46 @@ func (e *Engine) Inject(b *pkt.Buffer) error {
 
 	e.mu.Lock()
 	c := e.conns[key]
-	if c == nil && seg.has(flagSYN) && !seg.has(flagACK) && !e.closed {
+	if c == nil && seg.has(flagSYN) && !seg.has(flagACK) && !e.closed && !e.closing.Load() {
 		if l := e.listenerForLocked(dst); l != nil {
+			if !e.bucket.allow(now) {
+				e.stats.RateLimited.Add(1)
+				e.drop()
+				e.mu.Unlock()
+				e.emit(traceLevelWarn, "tcp.conn.rate_limited",
+					traceStr("remote", src.String()),
+					traceStr("local", dst.String()),
+					traceInt("rate", int64(e.cfg.ConnRate)),
+				)
+				e.sendReset(dst, src, seg)
+				return ErrRateLimited
+			}
+			if cap := e.cfg.MaxConnsPerListener; cap > 0 && l.active >= cap {
+				e.mu.Unlock()
+				e.drop()
+				e.emit(traceLevelWarn, "tcp.conn.listener_full",
+					traceStr("remote", src.String()),
+					traceStr("local", dst.String()),
+					traceInt("limit", int64(cap)),
+				)
+				e.sendReset(dst, src, seg)
+				return ErrListenerFull
+			}
 			if len(e.conns) >= e.cfg.MaxConns {
 				e.mu.Unlock()
-				e.stats.InjectDrops.Add(1)
-				if !seg.has(flagRST) {
-					e.sendReset(dst, src, seg)
-				}
+				e.drop()
+				e.emit(traceLevelWarn, "tcp.conn.limit_reached",
+					traceStr("remote", src.String()),
+					traceStr("local", dst.String()),
+					traceInt("limit", int64(e.cfg.MaxConns)),
+				)
+				e.sendReset(dst, src, seg)
 				return ErrMaxConns
 			}
 			iss := e.nextISNLocked()
 			nc := newConn(e, key, dst, src, StateSynRecv, iss)
 			nc.ln = l
+			l.active++
 			nc.rcvNxt = seg.seq + 1
 			nc.applyPeerOptionsLocked(seg)
 			nc.sackOK = seg.sackOK
@@ -323,7 +380,7 @@ func (e *Engine) Inject(b *pkt.Buffer) error {
 			return nil
 		}
 	}
-	closed := e.closed
+	closed := e.closed || e.closing.Load()
 	reset := c == nil && !closed && !seg.has(flagRST) && e.localInUseLocked(dst)
 	e.mu.Unlock()
 
@@ -335,7 +392,7 @@ func (e *Engine) Inject(b *pkt.Buffer) error {
 	if reset {
 		e.sendReset(dst, src, seg)
 	}
-	e.stats.InjectDrops.Add(1)
+	e.drop()
 	if closed {
 		return ErrClosed
 	}
@@ -365,31 +422,54 @@ func (e *Engine) sendReset(local, remote netip.AddrPort, seg tcpSegment) {
 	if err != nil {
 		return
 	}
+	e.stats.Resets.Add(1)
+	e.emit(traceLevelInfo, "tcp.conn.reset_sent",
+		traceStr("local", local.String()),
+		traceStr("remote", remote.String()),
+		traceStr("reason", "no_connection"),
+	)
 	_ = e.send(b)
 }
 
 // Stats returns a point-in-time snapshot.
 func (e *Engine) Stats() tcpterm.Stats {
 	return tcpterm.Stats{
-		Conns:        e.stats.Conns.Load(),
-		Accepted:     uint64(e.stats.Accepted.Load()),
-		Dialed:       uint64(e.stats.Dialed.Load()),
-		Injected:     uint64(e.stats.Injected.Load()),
-		InjectDrops:  uint64(e.stats.InjectDrops.Load()),
-		Outbound:     uint64(e.stats.Outbound.Load()),
-		HandshakeErr: uint64(e.stats.HandshakeErr.Load()),
+		Conns:          e.stats.Conns.Load(),
+		Accepted:       uint64(e.stats.Accepted.Load()),
+		Dialed:         uint64(e.stats.Dialed.Load()),
+		Injected:       uint64(e.stats.Injected.Load()),
+		InjectDrops:    uint64(e.stats.InjectDrops.Load()),
+		Outbound:       uint64(e.stats.Outbound.Load()),
+		HandshakeErr:   uint64(e.stats.HandshakeErr.Load()),
+		Retransmits:    uint64(e.stats.Retransmits.Load()),
+		Recovered:      uint64(e.stats.Recovered.Load()),
+		Dropped:        uint64(e.stats.Dropped.Load()),
+		RateLimited:    uint64(e.stats.RateLimited.Load()),
+		IdleTimeouts:   uint64(e.stats.IdleTimeouts.Load()),
+		Resets:         uint64(e.stats.Resets.Load()),
+		GracefulClosed: uint64(e.stats.GracefulClosed.Load()),
 	}
 }
 
-// Close stops timers, closes listeners and aborts connections.
+// Close gracefully shuts the engine down. It stops accepting new connections,
+// closes listeners, sends FIN on established connections and waits up to
+// Config.ShutdownGrace (or the context deadline, whichever is first) for peers
+// to finish. Remaining connections are then reset and timers stop.
 func (e *Engine) Close(ctx context.Context) error {
-	e.mu.Lock()
-	if e.closed {
-		e.mu.Unlock()
-		return nil
+	e.closeOnce.Do(func() {
+		e.closeErr = e.shutdown(ctx)
+	})
+	return e.closeErr
+}
+
+func (e *Engine) shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	e.closed = true
-	close(e.stop)
+	started := e.cfg.Now()
+	e.closing.Store(true)
+
+	e.mu.Lock()
 	listeners := append([]*listener(nil), e.listeners...)
 	e.listeners = nil
 	conns := make([]*conn, 0, len(e.conns))
@@ -398,30 +478,84 @@ func (e *Engine) Close(ctx context.Context) error {
 	}
 	e.mu.Unlock()
 
+	e.emit(traceLevelInfo, "tcp.shutdown.begin",
+		traceInt("conns", int64(len(conns))),
+		traceInt("listeners", int64(len(listeners))),
+	)
 	for _, l := range listeners {
 		_ = l.Close()
 	}
+
+	initiated := 0
 	for _, c := range conns {
-		c.mu.Lock()
-		c.abortLocked(ErrClosed, true)
-		c.mu.Unlock()
-		c.flushOut()
+		if c.beginShutdown(started) {
+			initiated++
+		}
+	}
+	if initiated > 0 {
+		e.stats.GracefulClosed.Add(int64(initiated))
 	}
 
-	done := make(chan struct{})
-	go func() {
-		e.wg.Wait()
-		close(done)
-	}()
-	if ctx == nil {
-		ctx = context.Background()
+	graceTimer := time.NewTimer(e.cfg.ShutdownGrace)
+	defer graceTimer.Stop()
+	forced := false
+	for {
+		e.mu.Lock()
+		remaining := len(e.conns)
+		wait := e.connChange
+		e.mu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			forced = true
+		case <-graceTimer.C:
+			forced = true
+		}
+		if forced {
+			break
+		}
 	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
+
+	e.mu.Lock()
+	e.closed = true
+	remaining := make([]*conn, 0, len(e.conns))
+	for _, c := range e.conns {
+		remaining = append(remaining, c)
+	}
+	e.mu.Unlock()
+
+	if len(remaining) > 0 {
+		e.emit(traceLevelWarn, "tcp.shutdown.force",
+			traceInt("remaining", int64(len(remaining))),
+		)
+		for _, c := range remaining {
+			c.mu.Lock()
+			c.abortLocked(ErrClosed, true)
+			c.mu.Unlock()
+			c.flushOut()
+		}
+	}
+
+	close(e.stop)
+	e.wg.Wait()
+	e.emit(traceLevelInfo, "tcp.shutdown.done",
+		traceInt("forced", boolToInt64(forced)),
+		traceInt("connections", int64(initiated)),
+	)
+	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	return nil
+}
+
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func (e *Engine) nextISNLocked() uint32 {
@@ -487,8 +621,21 @@ func (e *Engine) removeConn(c *conn) {
 	if cur, ok := e.conns[c.key]; ok && cur == c {
 		delete(e.conns, c.key)
 		e.stats.Conns.Add(-1)
+		if c.ln != nil && c.ln.active > 0 {
+			c.ln.active--
+		}
+		e.notifyLocked()
 	}
 	e.mu.Unlock()
+}
+
+// notifyLocked wakes Close waiters after a connection map change. The channel
+// is replaced so the next change has a fresh edge.
+func (e *Engine) notifyLocked() {
+	if e.connChange != nil {
+		close(e.connChange)
+		e.connChange = make(chan struct{})
+	}
 }
 
 func (e *Engine) removeListener(l *listener) {

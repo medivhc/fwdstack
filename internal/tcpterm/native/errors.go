@@ -30,6 +30,13 @@ var (
 	ErrHandshake = errors.New("tcp: handshake failed")
 	// ErrBacklogFull reports a listener accept queue overflow.
 	ErrBacklogFull = errors.New("tcp: accept backlog full")
+	// ErrListenerFull reports that a listener reached its connection limit.
+	ErrListenerFull = errors.New("tcp: listener connection limit reached")
+	// ErrRateLimited reports that a new connection was shed by the rate
+	// limiter before reaching a listener.
+	ErrRateLimited = errors.New("tcp: connection rate limited")
+	// ErrIdleTimeout reports a connection closed by the idle timer.
+	ErrIdleTimeout = errors.New("tcp: idle timeout")
 )
 
 func minInt(a, b int) int {
