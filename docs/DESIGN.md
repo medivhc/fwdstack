@@ -1,0 +1,2098 @@
+# fwdstack 总体设计（W-01）
+
+> 状态：设计评审稿，待协调者验收。
+> 日期：2026-12-11。
+> 对应 issue：medivhc/fwdstack#1（W-01 设计评审）。
+> 本文是阶段 0 的设计基线；W-02 骨架、W-10..W-15 实现以本文的接口与不变量为准。
+> 若实现中发现本文与 Linux/gVisor 的真实语义冲突，以源码语义为准，并在进度中提出修订。
+
+---
+
+## 0. 结论摘要
+
+1. **总体形态**：单进程、多接口、TUN 收发的用户态 L3/L4 转发栈。数据面分成两条平面：
+   - **转发快路径**：IP 解析/校验/分片重组 → conntrack → NAT44 → 路由 → 出口队列 → TUN。
+     这条路径不创建 per-flow goroutine，不把每个包交给通用 socket 栈。
+   - **本地终结慢路径**：目的地址属于本机的 ICMP/UDP/TCP。TCP 终结使用嵌入的
+     gVisor netstack，但**只接管被明确判定为“本地 TCP 终结”的四元组**，不参与转发快路径。
+2. **TCP 路线裁决（D2）**：**MVP 嵌入 gVisor netstack 作为 TCP 终结引擎，不自研 TCP 状态机。**
+   但“嵌入”被限定为“TCP termination plane”，不是把整个转发数据面交给 gVisor。
+   `internal/tcpterm` 定义抽象接口，gVisor 只是第一个实现；自研 TCP 不在阶段 1 的范围内，
+   在 G1 之后用明确指标重新评估。详见 §6。
+3. **模块划分**：`pkt / tunio / ip / route / conntrack / nat / icmp / udp / tcpterm /
+   portmap / queue / forward / hostpath / stats / config / clock`。依赖方向单向，
+   `forward` 是唯一把模块串起来的总装层；详见 §3。
+4. **连接跟踪**：采用 Linux netfilter conntrack 的原始/回复双向 tuple 语义；
+   每个 entry 在哈希表中登记两个方向 key；TCP 使用 `SYN_SENT..TIME_WAIT` 状态机
+   与窗口跟踪；超时值默认对齐 Linux（TCP established 5 天），但可配置；
+   表按 shard 分片，热路径只读锁 + 原子计数，GC 独立 goroutine。详见 §4。
+5. **NAT44**：SNAT/DNAT 都落在 conntrack entry 上；端口分配优先保留原端口，
+   冲突时在配置范围内探测；校验和增量更新；IPv4 分片在 conntrack 前重组。
+   MVP 不做 ALG/expectation，不做 NAT66；IPv6 按 D3 透传。详见 §5。
+6. **端口映射**：`-L` 在 fwdstack 本地地址上监听，`-R` 通过 nexus/远端 listener
+   建立反向通道；两者都通过 `portmap.Manager` 的声明式 spec 管理，并通过
+   `Publisher` 发布到 nexus 网络。详见 §7。
+7. **队列插件**：出口队列是一个“拉模型”接口（`Enqueue / Dequeue / NextDeadline`），
+   与 tun-cake 的 `Engine` 形态一致；tun-cake 作为 `queue.Discipline` 的一个实现挂载。
+   但 tun-cake 当前是 `internal/...`，W-15 前必须导出一个公共 facade（见 §8.5），
+   否则只能做进程内桥接或复制算法，不能作为真正插件。
+8. **性能基线**：以“单核 50k pps、64B IPv4 UDP、1000 流、60s、非 AQM 丢弃为 0”
+   为 G1 硬门槛；同时给出微基准、pcap 回放、TUN e2e、TCP 终结、队列开销、
+   长稳六层测试方案与通过标准。详见 §9。
+9. **D1-D3 复核**：D1 维持（Go + wireguard/tun，补充 Android fd 与批量/GSO 约束）；
+   D2 修订为“嵌入但仅 TCP 终结”；D3 维持（MVP 仅 IPv4 NAT、IPv6 透传），
+   但补充 IPv6 转发/ICMPv6 的正确性要求与 IPv6-only 场景限制。详见 §10。
+
+---
+
+## 1. 范围、部署模型与假设
+
+### 1.1 范围
+
+MVP（阶段 1，W-10..W-15）：
+
+- Linux TUN（`IFF_TUN | IFF_NO_PI`，可选 `IFF_VNET_HDR`），多接口（至少 2 个 TUN）。
+- IPv4/IPv6 解析与校验；IPv4 分片重组；IPv6 基本扩展头与转发。
+- 路由表（最长前缀匹配、metric、直连/网关、MTU）。
+- IPv4 conntrack + NAT44（SNAT、DNAT、端口分配、超时回收）。
+- ICMPv4 本地应答/错误生成/错误转发；ICMPv6 最小集合。
+- UDP 转发与本地终结（最小 socket 复用器）。
+- TCP 终结：为 `-L/-R` 端口映射提供 TCP listener/dialer；嵌入 gVisor netstack。
+- 端口映射 `-L/-R` 与 nexus 发布接口。
+- 可插拔出口队列；FIFO 默认实现；tun-cake 挂载点。
+- 统计、trace 钩子、确定性测试工具、性能基线。
+
+非目标（阶段 1 明确不做）：
+
+- 自研完整 TCP 状态机（D2）。
+- NAT66/NAT64/DNS64；IPv6 只做透传。
+- ALG（FTP/SIP/H.323）、conntrack expectation、SIP/RTP 端口预测。
+- 内核 netfilter/iptables/nftables 兼容层；不追求 `iptables` 规则语义完整兼容。
+- 用户态 IPsec/WireGuard 加密本身；fwdstack 只处理 TUN 内层 IP 包。
+- Windows/macOS 数据面；iOS 仅保留接口评估。
+- 多核 lock-free 数据面；MVP 先做单 worker/接口，多队列作为优化项。
+- GSO/TSO 的完整软件实现；由 `wireguard/tun` 在 `IFF_VNET_HDR` 下拆分/聚合。
+
+### 1.2 部署模型
+
+目标部署是 nexus 手机 VPN 的数据面：手机上的 VPN 应用创建 TUN（Android 为
+`VpnService` 返回的 fd），fwdstack 从 TUN 读包、做转发/NAT/端口映射，再把包写回
+TUN 或另一个接口。
+
+典型拓扑：
+
+```
+             手机内应用
+                 │  (默认路由指向 TUN)
+                 ▼
+        ┌─────────────────┐
+        │  TUN (tun0)     │
+        └────────┬────────┘
+                 │ read/write
+                 ▼
+   ┌──────────────────────────────┐
+   │ fwdstack                     │
+   │  ip → conntrack → nat → route│
+   │      → egress queue → tun1   │
+   └────────┬─────────────────────┘
+            │
+            ▼
+      nexus 隧道/物理网络
+```
+
+服务器/路由器形态同理：多个 TUN 或 TUN + raw/UDP 链路，fwdstack 在它们之间转发。
+MVP 至少支持两个逻辑接口：一个“内网侧”和一个“外网侧”。
+
+### 1.3 关键假设
+
+1. **TUN 读到的是完整 IP 包**（`IFF_NO_PI`），没有以太网头。若启用 `IFF_VNET_HDR`，
+   `wireguard/tun` 会在 `Read` 内处理 virtio net header，并把 GSO 大包拆成多个
+   segment；fwdstack 看到的是单个 IP 包。fwdstack 不自行解析 virtio header。
+2. **TUN 的对端是内核路由/应用**，不是二层网络。因此没有 ARP/ND 解析；路由的
+   gateway 必须是直连或由上层提供，MVP 不做邻居发现。
+3. **时间是单调时钟**。所有超时、队列 deadline 使用 `int64` 纳秒的 monotonic
+   timestamp；测试注入 `VirtualClock`，不读墙钟、不 `Sleep`。
+4. **包缓冲区单所有者**。一个 `pkt.Buffer` 在任一时刻只属于一个阶段；入队成功后
+   所有权归队列，写出/丢弃后归还 pool。需要复制时显式 `Clone`，不做共享引用计数。
+5. **热路径零分配**。解析、conntrack 查找、NAT 改写、队列入队不得产生每包堆分配；
+   允许在冷路径（新建 entry、端口分配失败、日志）分配。
+6. **失败开放/失败关闭由策略决定**：conntrack 表满、NAT 端口耗尽、队列满时默认
+   “丢弃新包并计数”，不允许阻塞 TUN 读循环；是否发送 ICMP 错误由配置决定。
+7. **MVP 单进程、单 worker/接口**。多队列、per-CPU shard、无锁队列是阶段 2 优化，
+   接口预留 `FlowHash` 与 `QueueID`，但不在 G1 承诺。
+
+### 1.4 与 tun-cake 的边界
+
+tun-cake 是“TUN 层用户态 CAKE qdisc”，它的 `Engine` 是单 goroutine、非并发安全的
+`Enqueue/Dequeue/NextDeadline` 状态机。fwdstack 的队列接口按同样形态设计，但：
+
+- fwdstack 负责 TUN 读写、IP 解析、conntrack/NAT、路由；
+- tun-cake 只负责出口方向的分类、AQM、DRR、整形；
+- 反向（网络→TUN）可再挂一个独立 queue 实例，状态互不共享；
+- 两个仓库之间通过 `queue.Discipline` 适配，不共享内部包（见 §8.5）。
+
+---
+
+## 2. 总体架构
+
+### 2.1 两条平面
+
+```
+                         ┌────────────────────────────────────────────┐
+                         │              forward.Engine                │
+                         │                                            │
+ TUN read ──► pkt.Buffer ──► ip.Parse/Validate ──► [IPv4 defrag]      │
+                         │            │                               │
+                         │            ├──► hostpath.Match? ──► local   │
+                         │            │       │                       │
+                         │            │       ├─ ICMP local            │
+                         │            │       ├─ UDP mux               │
+                         │            │       └─ tcpterm (gVisor)      │
+                         │            │                               │
+                         │            └──► conntrack.Lookup/Create     │
+                         │                     │                       │
+                         │                     ├─► nat.Translate       │
+                         │                     └─► route.Lookup        │
+                         │                              │              │
+                         │                              ▼              │
+                         │                       egress queue          │
+                         │                     (FIFO / tun-cake)       │
+                         └──────────────────────────────┬─────────────┘
+                                                        │
+                                                        ▼
+                                               TUN write / link write
+```
+
+**快路径**不经过 gVisor，也不经过 Go `net` socket。它只做：
+解析 → 连接跟踪 → 地址/端口改写 → 路由 → 队列 → 写出。
+
+**慢路径**只在目的地址属于本机时进入：
+
+- ICMP echo/错误：`internal/icmp` 直接构造回复；
+- UDP 本地服务：`internal/udp` 的最小 mux；
+- TCP 本地终结：`internal/tcpterm`，由 gVisor netstack 处理。
+
+### 2.2 包流水线顺序（必须固定）
+
+对每个入站 IP 包：
+
+1. **链路读取**：`tunio.Device.Read` 批量读；记录 `IngressTS`、`IfIndex`。
+2. **基本校验**：版本、首部长度、总长度、IPv4 首部校验和；截断包丢弃。
+3. **IPv4 分片重组**：非首片/分片进入重组表；完整后继续。IPv6 分片按 D3
+   透传（不重组），除非目的是本机 TCP（见 §5.4）。
+4. **本地 TCP 判定**：`hostpath.MatchTCP(tuple)`。命中则交给 `tcpterm`，
+   **不再进入 conntrack/NAT**（理由见 §6.4）。这是唯一的“先于 conntrack”分支。
+5. **conntrack 查找/创建**：按原始方向 tuple 查找；未命中时按协议创建 entry
+   （TCP SYN、UDP、ICMP、其他协议按策略）。无效包按 `INVALID` 处理。
+6. **NAT 决策与改写**：为新 entry 分配 SNAT/DNAT 映射；已有 entry 直接复用。
+7. **本地/转发判定**：目的地址属于本机 → 本地 ICMP/UDP；否则转发。
+8. **路由**：最长前缀匹配；TTL/hop limit 递减；检查出口 MTU。
+9. **出口队列**：按 `FlowHash` 入队；队列满则丢弃新包并计数。
+10. **写出**：队列 `Dequeue` → `tunio.Device.Write` 批量写；失败计数/重试策略。
+
+> 顺序的理由：IPv4 分片必须先重组才能可靠地做 L4 NAT；TCP 本地终结必须先于
+> conntrack，避免“gVisor 已经终结、conntrack 又在跟踪同一 TCP”造成双状态机；
+> 转发流量先 conntrack 再路由，保证回复方向能命中同一 entry。
+
+### 2.3 并发模型
+
+MVP：
+
+- **每接口一个 RX goroutine**：循环 `Read`，把 `*pkt.Buffer` 放入有界 channel；
+  channel 满时丢弃新包（`ingress_drops`），绝不阻塞 TUN。
+- **每接口一个 pipeline worker**：从 RX channel 取包，串行执行 §2.2 的 2..8；
+  同一接口的包保持顺序。跨接口的顺序不承诺。
+- **每接口一个 egress owner goroutine**：它是出口队列的**唯一 owner**。所有
+  需要出站的包（pipeline worker、tcpterm sink、本地 UDP/ICMP 回复）都通过
+  有界 `egressCh` 交给它；它串行调用 `queue.Enqueue`，并负责 `Dequeue`/
+  `NextDeadline`/批量写设备。这样 `queue.Discipline` 可以保持非并发安全，
+  也避免多个生产者直接竞争队列。
+- **conntrack GC**：独立 goroutine，默认 1s 一次；不持有 pipeline 锁。
+- **tcpterm injector**：独立 goroutine + 有界 channel，避免 gVisor 注入阻塞快路径。
+- **tcpterm outbound**：gVisor channel reader 把包投递到对应接口的 `egressCh`；
+  不直接调用 `queue.Enqueue`，不持有队列所有权。
+
+阶段 2 可扩展为多 RX/TX 队列：按 `FlowHash % N` 绑定 worker 与 queue，保证同流
+有序；conntrack shard 按 tuple hash 分片，减少锁竞争。MVP 的接口不暴露
+“单 goroutine”假设，`queue.Discipline` 明确声明非并发安全，由 owner 串行调用。
+
+### 2.4 包所有权与生命周期
+
+```
+pool.Get
+  → read into buffer
+  → pipeline (single owner)
+     ├─ drop: pool.Put
+     ├─ local: handler owns; handler must Put when done
+     ├─ egressCh send: egress owner owns; it calls queue.Enqueue,
+     │                queue puts on drop/dequeue-write
+     └─ tcpterm.Inject: tcpterm copies into gVisor PacketBuffer, then Put
+```
+
+规则：
+
+1. `pkt.Buffer` **没有引用计数**；禁止两个 goroutine 同时持有同一个 buffer。
+2. 需要异步/跨 goroutine 时，必须 `Clone()` 复制；或使用有界 channel 转移所有权。
+3. `queue.Enqueue` **无论返回 queued 还是 dropped，都消费 buffer**；调用方不得再访问。
+4. `tcpterm.Inject` 只读 buffer，复制到 gVisor 后由调用方 `Put`；接口注释必须写清。
+5. pool 按 size class 管理（例如 256/512/1024/2048/4096/65536），避免每个包 `make`。
+6. 所有 buffer 在 `Close` 时 drain 并归还 pool；统计 `outstanding` 检测泄漏。
+
+---
+
+## 3. 模块划分与 Go 接口草案
+
+### 3.1 目录划分
+
+```
+cmd/fwdstack/              main、flag/config 加载、信号处理、daemon
+internal/config/           Config、默认值、校验、热更新
+internal/clock/            Clock/Timer；SystemClock；VirtualClock
+internal/pkt/              Buffer、Pool、Meta、Batch、侵入式链表节点
+internal/tunio/            wireguard/tun 适配；Device 接口；批量读写
+internal/ip/               IPv4/IPv6 解析、校验和、分片重组、TTL/MTU
+internal/route/            路由表、最长前缀匹配
+internal/hostpath/         本机地址集合、TCP 终结匹配
+internal/conntrack/        tuple、entry、hash table、TCP 状态机、GC
+internal/nat/              NAT44、端口分配、校验和改写
+internal/icmp/             ICMPv4/ICMPv6、错误生成、限速
+internal/udp/              UDP 本地 mux（最小 socket 语义）
+internal/tcpterm/          TCP 终结抽象接口
+internal/tcpterm/gvisor/   gVisor netstack 适配实现
+internal/portmap/          -L/-R、listener/dialer、nexus Publisher
+internal/queue/            Queue 接口、FIFO、注册表
+internal/queue/tuncake/    tun-cake 适配器（W-15）
+internal/forward/          总装：pipeline、接口管理、worker/runner
+internal/stats/            原子计数器、快照
+internal/trace/            可选事件记录（测试/诊断）
+internal/testutil/         packet builder、pcap replay、fake clock/device
+```
+
+### 3.2 依赖方向
+
+`A → B` 表示 A 依赖 B；禁止反向依赖。
+
+```
+pkt        → stdlib
+clock      → stdlib
+config     → stdlib
+stats      → clock, conntrack, nat, queue, tcpterm
+ip         → pkt
+route      → pkt
+hostpath   → pkt
+conntrack  → pkt, clock
+nat        → pkt, ip, conntrack, clock
+icmp       → pkt, ip
+udp        → pkt, ip
+tcpterm    → pkt
+queue      → pkt, clock
+portmap    → tcpterm, config
+forward    → pkt, ip, route, hostpath, conntrack, nat, icmp, udp,
+             tcpterm, queue, stats, config, clock, tunio
+tunio      → pkt
+cmd        → forward, config, tunio, queue, tcpterm
+```
+
+关键约束：
+
+- `conntrack` 不 import `nat`；NAT 的翻译信息用 `conntrack.NATInfo` 纯数据结构表达。
+- `queue` 不 import `forward`；`forward` 拥有 queue，并调用其拉模型接口。
+- `tcpterm` 不 import `forward`；gVisor 适配器通过 `Sink` 回调把出站包送回。
+- `portmap` 只依赖 `tcpterm` 和 `config`，不直接依赖 gVisor。
+
+### 3.3 `internal/pkt`
+
+```go
+package pkt
+
+type Direction uint8
+
+const (
+    DirIngress Direction = iota
+    DirEgress
+)
+
+type Origin uint8
+
+const (
+    OriginForwarded Origin = iota
+    OriginLocal
+    OriginTerminated
+)
+
+type Meta struct {
+    IfIndex   int
+    FlowHash  uint32 // conntrack/五元组哈希；队列用它保序/分流
+    Mark      uint32 // 策略标记（可为 fwmark）
+    DSCP      uint8
+    ECN       uint8
+    Direction Direction
+    Origin    Origin
+    IngressTS int64 // monotonic ns
+}
+
+type Buffer struct {
+    B    []byte // backing storage；包体是 B[Off : Off+Len]
+    Off  int
+    Len  int
+    Meta Meta
+
+    next *Buffer // 侵入式队列节点，仅 queue/flowset 使用
+}
+
+func (b *Buffer) Bytes() []byte { return b.B[b.Off : b.Off+b.Len] }
+func (b *Buffer) WriteArea() []byte { return b.B[b.Off:] }
+func (b *Buffer) Cap() int      { return cap(b.B) - b.Off }
+func (b *Buffer) Reset()        { b.Off, b.Len = 0, 0; b.Meta = Meta{}; b.next = nil }
+
+type Pool struct {
+    // 内部按 size class 维护自由链表/sync.Pool
+}
+
+func NewPool(maxPacket int) *Pool
+func (p *Pool) Get() *Buffer
+func (p *Pool) Put(*Buffer)
+func (p *Pool) Outstanding() int64
+
+// Clone 复制包体与 Meta，用于必须跨 goroutine 的场景；调用方负责 Put。
+func (b *Buffer) Clone(pool *Pool) *Buffer
+```
+
+设计要点：
+
+- `Off` 预留头部空间，便于未来封装（UDP/IPsec）而不搬移包体；MVP 通常 `Off=0`。
+- `next` 只给队列/flowset 使用；外部模块不得依赖，避免把调度结构泄漏到解析层。
+- `Meta.FlowHash` 在 conntrack 查找后填入；队列按它做流亲和。未命中时为 0。
+- 不在 `pkt` 里放 IPv4/IPv6 头结构；头解析在 `internal/ip`，避免包模型膨胀。
+
+### 3.4 `internal/tunio`
+
+```go
+package tunio
+
+type Event int
+
+const (
+    EventUp Event = 1 << iota
+    EventDown
+    EventMTUUpdate
+)
+
+type Device interface {
+    // Read 读取一批包；len(sizes) >= len(bufs)。offset 为每个 buf 的起始偏移。
+    Read(bufs [][]byte, sizes []int, offset int) (n int, err error)
+    // Write 写入一批包；bufs[i][offset:] 是一个完整 IP 包。
+    Write(bufs [][]byte, offset int) (n int, err error)
+    MTU() (int, error)
+    Name() (string, error)
+    Events() <-chan Event
+    BatchSize() int
+    Close() error
+}
+
+type Config struct {
+    Name       string
+    MTU        int
+    MultiQueue bool // MVP false
+    VnetHdr    bool // 是否请求 IFF_VNET_HDR；默认 true（若内核支持）
+}
+
+func Open(cfg Config) (Device, error)
+func FromFD(fd int, name string) (Device, error) // Android VpnService / 测试
+```
+
+实现说明：
+
+- 适配 `golang.zx2c4.com/wireguard/tun`；不把其具体类型泄漏到 `forward`。
+- Linux 下 `wireguard/tun` 在没有 `IFF_VNET_HDR` 时 `BatchSize()==1`，
+  `Read` 一次只返回一个包；启用 vnet hdr 后 `Read` 可因 GSO 拆出多个 segment，
+  `Write` 可批量/GRO。性能方案必须区分这两种模式（§9）。
+- Android 用 `CreateUnmonitoredTUNFromFD` 的等价能力；iOS/macOS 只保留接口，
+  阶段 2 评估。
+- `Events()` 用于 MTU 变化和 up/down；MTU 变化必须刷新路由缓存和队列的 MTU 时间。
+
+### 3.5 `internal/ip`
+
+```go
+package ip
+
+type Version uint8
+
+const (
+    V4 Version = 4
+    V6 Version = 6
+)
+
+type Info struct {
+    Version  Version
+    Src      netip.Addr
+    Dst      netip.Addr
+    Proto    uint8 // 传输层协议号；IPv6 扩展头解析后得到
+    TTL      uint8
+    DSCP     uint8
+    ECN      uint8
+    IHL      int // IPv4 首部长度；IPv6 固定 40 + 已解析扩展头
+    L4Off    int
+    L4Len    int
+    FragOff  int
+    MoreFrag bool
+    FragID   uint32
+    IsFrag   bool
+}
+
+func Parse(b []byte) (Info, error)
+func ValidateChecksum(b []byte, info Info) bool
+func SetTTL(b []byte, info *Info, ttl uint8)
+func UpdateChecksum(b []byte, info Info) // IPv4 首部
+
+// Reassembler 只处理 IPv4；IPv6 分片按 D3 透传。
+type Reassembler interface {
+    // Feed 返回完整包（可能是新 buffer）与 complete；未完成时返回 nil,false。
+    // 无论是否 complete，输入 b 的所有权都归 Reassembler；complete=true 时
+    // 返回的 out 是一个新的、完整所有权的 buffer。
+    Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer, complete bool, err error)
+    GC(now int64) int
+    Stats() FragStats
+}
+```
+
+语义：
+
+- IPv4：校验 version/IHL/total length；首部校验和必须验证。分片偏移以 8 字节为单位；
+  首片包含 L4 头；重组完成后再交给 conntrack。
+- IPv6：解析固定头 + 常见扩展头（Hop-by-Hop、Routing、Fragment、Destination Options）；
+  MVP 只要求能正确跳过扩展头并转发；分片不重组（D3）。
+- 截断/畸形包返回 `ErrMalformed`，由 pipeline 计数并丢弃，不 panic。
+- 分片重组表有界：默认 1024 个 key / 4 MiB，30s 超时；超限丢弃最旧/新包并计数。
+- `Info` 是值类型，不分配；`Parse` 不修改包体。
+- L4 校验和：本地交付的 UDP/TCP/ICMP 必须验证；纯转发默认不验证（性能），
+  但 NAT 改写后必须重算。配置可开启 `strict_l4_checksum`。
+
+### 3.6 `internal/route`
+
+```go
+package route
+
+type Route struct {
+    Dst     netip.Prefix
+    Gateway netip.Addr // 无效表示直连
+    IfIndex int
+    Src     netip.Addr // 源地址提示；无效表示由接口选择
+    MTU     int        // 0 表示用接口 MTU
+    Metric  int
+}
+
+type Table interface {
+    Lookup(dst netip.Addr) (Route, bool)
+    Add(r Route) error
+    Remove(dst netip.Prefix, ifIndex int) bool
+    Replace(r Route) error
+    Routes() []Route
+}
+
+func New() Table
+```
+
+- 最长前缀优先；同前缀按 metric、ifIndex 稳定排序。
+- MVP 用排序切片 + 二分查找（路由数量小）；阶段 2 可换 trie。
+- `Lookup` 返回 `Route` 值，不分配；`Dst` 已 mask。
+- 没有路由 → 丢弃并计数；可按策略生成 ICMP unreachable（默认关闭，避免放大）。
+- 网关不在直连子网 → 视为不可达；MVP 不做递归解析。
+- 路由变更由 config/control plane 调用；与数据面读用 `atomic.Pointer` 快照或
+  `RWMutex`，读路径无锁优先。
+
+### 3.7 `internal/forward`
+
+```go
+package forward
+
+type Verdict uint8
+
+const (
+    // Verdict 只描述 Ingest 返回时 buffer 的归属，不描述队列内部状态。
+    VerdictDrop       Verdict = iota // buffer 已归还 pool
+    VerdictLocal                     // 交给本地 ICMP/UDP handler；handler 负责 Put
+    VerdictForward                   // 已交给目标接口的 egressCh/直写路径
+    VerdictTerminated                // 已交给 tcpterm；tcpterm 已复制，Ingest 已 Put
+)
+
+type DropReason uint8
+
+const (
+    DropMalformed DropReason = iota
+    DropChecksum
+    DropNoRoute
+    DropTTL
+    DropFragTimeout
+    DropCTInvalid
+    DropCTLimit
+    DropNATExhausted
+    DropQueueFull
+    DropAQM
+    DropHostpathFull
+    DropTCPTermFull
+    DropPolicy
+)
+
+type Interface struct {
+    ID      int
+    Name    string
+    Device  tunio.Device
+    MTU     int
+    Addrs   []netip.Prefix
+    Queue   queue.Discipline // 出口队列；nil 表示直写
+    Forward bool             // 是否允许转发
+
+    // egressCh 由 forward 创建；所有出站生产者投递到这里，
+    // 只有 egressLoop 消费并调用 Queue。容量默认 1024。
+    egressCh chan *pkt.Buffer
+}
+
+type Engine struct {
+    // routes, conntrack, nat, icmp, udp, tcpterm, hostpath, stats, config
+}
+
+func New(cfg config.Config, deps Dependencies) (*Engine, error)
+func (e *Engine) Run(ctx context.Context) error
+func (e *Engine) Ingest(ifIndex int, b *pkt.Buffer, now int64) Verdict
+func (e *Engine) AddInterface(iface Interface) error
+func (e *Engine) RemoveInterface(id int) error
+func (e *Engine) Snapshot() stats.Snapshot
+func (e *Engine) Close(ctx context.Context) error
+```
+
+`Ingest` 是数据面唯一入口；`Run` 负责启动每接口 reader、pipeline worker 与
+egress owner。`Ingest` 在 `VerdictForward` 时只负责把 buffer 交给目标接口的
+`egressCh`（非阻塞，满则丢弃并返回 `VerdictDrop`），**不**直接调用 `queue.Enqueue`；
+因此它可以从任意单个 goroutine 调用，但同一接口的 pipeline 仍由 worker 串行化。
+测试可以直接调用 `Ingest` 做确定性断言，不启动 goroutine；需要断言队列输出时，
+显式运行 egress owner 或直接调用队列。
+
+### 3.8 `internal/icmp`
+
+```go
+package icmp
+
+type ErrorKind uint8
+
+const (
+    ErrDestUnreach ErrorKind = iota
+    ErrTimeExceeded
+    ErrFragNeeded
+    ErrParamProblem
+)
+
+type Handler interface {
+    // Handle 处理目的地址为本机的 ICMP；返回 handled=false 表示不归它管。
+    Handle(b *pkt.Buffer, info ip.Info, now int64) (handled bool, err error)
+    // SendError 以 orig 为引用包，生成 ICMP 错误并交给出口路径。
+    SendError(kind ErrorKind, orig *pkt.Buffer, info ip.Info, mtu int) error
+}
+
+type Limiter struct {
+    // token bucket；默认 100 包/秒，burst 100；按目的地址/类型限速
+}
+
+func NewHandler(cfg Config, tx Tx) Handler
+```
+
+- IPv4：echo reply、dest unreachable、time exceeded、frag needed；错误包必须引用
+  原始 IP 头 + 至少 8 字节，且总长不超过 576 字节（RFC 792）。
+- IPv6：echo reply、packet too big、dest unreachable、time exceeded（RFC 4443）；
+  MVP 只做最小集合，不做 ND/RA。
+- 错误生成必须限速，防止被用作放大器；`SendError` 失败只计数，不回递归。
+- 收到的 ICMP 错误（目的不是本机）由 conntrack 的 `RELATED` 逻辑处理（§4.6）。
+
+### 3.9 `internal/udp`
+
+```go
+package udp
+
+type Endpoint interface {
+    ReadFrom(p []byte) (n int, addr netip.AddrPort, err error)
+    WriteTo(p []byte, addr netip.AddrPort) (int, error)
+    LocalAddr() netip.AddrPort
+    Close() error
+}
+
+type Tx interface {
+    // Send 把本地 endpoint 生成的 UDP 包交给 forward 的出口路径。
+    // 实现负责分配/复用 pkt.Buffer，并设置 src/dst；调用后所有权归 forward。
+    Send(payload []byte, src, dst netip.AddrPort) error
+}
+
+type Mux interface {
+    Bind(addr netip.AddrPort) (Endpoint, error)
+    // Deliver 把目的为本机的 UDP 包交给匹配的 endpoint；
+    // 返回 false 表示没有监听者，由调用方决定是否发 ICMP port unreachable。
+    Deliver(b *pkt.Buffer, info ip.Info) (handled bool, err error)
+    Close() error
+}
+
+func NewMux(cfg Config, tx Tx) Mux
+```
+
+- MVP 只需要一个最小 mux：按 `(local addr, port)` 精确匹配；不做 `SO_REUSEPORT`
+  负载均衡、不做通配绑定冲突的完整 Linux 语义。
+- UDP 转发不经过 mux：conntrack/NAT 后直接路由。
+- 本地 UDP 校验和必须验证；回复时计算校验和。UDP 校验和为 0 表示未计算，
+  发送时计算为 0 要写成 `0xFFFF`。
+- 后续 DNS/DoH 等本地服务可以复用该接口。
+
+### 3.10 `internal/clock`
+
+```go
+package clock
+
+// Timestamp 是 monotonic 纳秒；既表示绝对时刻，也表示时长。
+type Timestamp = int64
+
+type Timer interface {
+    C() <-chan struct{}
+    Stop() bool
+    Reset(deadline Timestamp) bool
+}
+
+type Clock interface {
+    Now() Timestamp
+    WaitUntil(ctx context.Context, deadline Timestamp) error
+    NewTimer(deadline Timestamp) Timer
+}
+
+// SystemClock 用 time.Timer/timerfd；VirtualClock 只用于测试，支持精确推进。
+type VirtualClock struct{ /* ... */ }
+func (c *VirtualClock) Advance(d time.Duration)
+```
+
+### 3.11 `internal/stats` 与 `internal/config`
+
+```go
+package stats
+
+type Counters struct {
+    Packets, Bytes, Drops, ECNMarks uint64
+    // 按 DropReason 的数组；原子递增
+}
+
+type Snapshot struct {
+    Global   Counters
+    Ifaces   map[int]IfaceSnapshot
+    CT       conntrack.Stats
+    NAT      nat.Stats
+    Queues   map[int]queue.Stats
+    TCPTerm  tcpterm.Stats
+    Uptime   time.Duration
+}
+
+type Collector struct{ /* ... */ }
+func (c *Collector) Snapshot() Snapshot
+```
+
+```go
+package config
+
+type Config struct {
+    Ifaces    []IfaceConfig
+    Routes    []RouteConfig
+    Conntrack ConntrackConfig
+    NAT       NATConfig
+    ICMP      ICMPConfig
+    TCP       TCPConfig
+    Queues    []QueueConfig
+    PortMap   []PortMapConfig
+    LogLevel  string
+    Trace     bool
+}
+
+type IfaceConfig struct {
+    Name    string
+    MTU     int
+    Addrs   []string // "192.0.2.1/24"
+    Forward bool
+    Queue   string // queue kind；空表示直写
+}
+
+type RouteConfig struct {
+    Dst     string // "0.0.0.0/0"
+    Gateway string
+    Iface   string
+    Metric  int
+}
+
+type ConntrackConfig struct {
+    MaxEntries         int
+    Buckets            int
+    GCInterval         time.Duration
+    TCPLoose           bool
+    TCPLiberal         bool
+    EstablishedTimeout time.Duration
+}
+
+type NATConfig struct {
+    Enabled  bool
+    Mode     string // "endpoint-dependent" | "endpoint-independent"
+    PortMin  uint16
+    PortMax  uint16
+    Hairpin  bool
+    SNAT     []SNATConfig
+    DNAT     []DNATConfig
+}
+
+type SNATConfig struct {
+    Iface  string
+    Source string
+    To     string
+}
+
+type DNATConfig struct {
+    Iface  string
+    Proto  string
+    Dest   string // 外部监听地址
+    To     string // 内部目标
+    Enable bool
+}
+
+type ICMPConfig struct {
+    Rate  int
+    Burst int
+}
+
+type TCPConfig struct {
+    MaxConns   int
+    RecvBuffer int
+    SendBuffer int
+    Congestion string // "cubic" | "reno"
+}
+
+type QueueConfig struct {
+    Iface int
+    Kind  string
+    Limit int
+    Raw   map[string]string
+}
+
+type PortMapConfig struct {
+    ID          string
+    Direction   string // "L" | "R"
+    Proto       string
+    Bind        string
+    Target      string
+    IdleTimeout time.Duration
+    MaxConns    int
+    Enabled     bool
+}
+
+func Default() Config
+func (c Config) Validate() error
+func Load(path string) (Config, error)
+```
+
+配置校验必须在启动时失败（unknown queue kind、NAT 地址不在接口、端口范围非法、
+conntrack max 太小等），不允许带病运行。
+
+---
+
+## 4. 连接跟踪（conntrack）
+
+### 4.1 语义基线
+
+以 Linux netfilter conntrack 为语义基线，而不是自己发明一套：
+
+- 每条连接有两个方向的 tuple：**original** 与 **reply**；reply 是 original 的
+  地址/端口反转。
+- 表中每个 entry 登记两个方向的 key，因此一次哈希查找即可命中正向或反向包。
+  Linux 文档也明确：entry 在表中出现两次，`nf_conntrack_max` 的“平均链长 2”
+  就是这个原因。
+- 对外状态：`NEW / ESTABLISHED / RELATED / INVALID`；TCP 内部还有
+  `SYN_SENT / SYN_RECV / ESTABLISHED / FIN_WAIT / CLOSE_WAIT / LAST_ACK /
+  TIME_WAIT / CLOSE`。
+- 超时默认对齐 Linux；`nf_conntrack_tcp_loose` 的“接管已建立连接”语义作为
+  可配置项；`nf_conntrack_tcp_be_liberal` 作为可配置项。
+- 支持 zone（默认 0），用于隔离重叠地址空间（多 TUN/多租户）。
+- MVP 不做 helper/expectation/ALG；`RELATED` 只用于 ICMP 错误（以及未来
+  expectation 的接口预留）。
+
+### 4.2 数据结构
+
+```go
+package conntrack
+
+type Zone uint16
+
+type Tuple struct {
+    Src, Dst     netip.Addr
+    SPort, DPort uint16
+    Proto        uint8
+    Zone         Zone
+}
+
+func (t Tuple) Reverse() Tuple
+func (t Tuple) IsZero() bool
+
+type Direction uint8
+
+const (
+    DirOrig Direction = iota
+    DirReply
+)
+
+type State uint8
+
+const (
+    StateNew State = iota
+    StateEstablished
+    StateRelated
+    StateInvalid
+)
+
+type TCPState uint8
+
+const (
+    TCPNone TCPState = iota
+    TCPSynSent
+    TCPSynRecv
+    TCPEstablished
+    TCPFinWait
+    TCPCloseWait
+    TCPLastAck
+    TCPTimeWait
+    TCPClose
+)
+
+type Status uint32
+
+const (
+    StatusSeenReply Status = 1 << iota
+    StatusAssured
+    StatusConfirmed
+    StatusSrcNAT
+    StatusDstNAT
+    StatusDying
+    StatusLocal
+)
+
+type NATInfo struct {
+    // 正向（original 方向）改写：Src 与 Dst 至少一个有效。
+    SrcXlate netip.AddrPort
+    DstXlate netip.AddrPort
+    SrcSet   bool
+    DstSet   bool
+}
+
+type Entry struct {
+    Orig  Tuple // 原始方向（NAT 前）
+    Reply Tuple // Orig.Reverse()，NAT 前
+    // 查找 key：KeyOrig 为 NAT 前正向；KeyReply 为 NAT 后反向。
+    KeyOrig  Tuple
+    KeyReply Tuple
+
+    Proto   uint8
+    Zone    Zone
+    State   State
+    TCP     TCPState
+    Status  Status
+    NAT     NATInfo
+    Timeout time.Duration
+    LastSeen int64 // atomic，monotonic ns
+
+    Packets [2]uint64 // atomic
+    Bytes   [2]uint64 // atomic
+
+    TCPTracker TCPTracker
+
+    refs int32 // atomic；GC 与 in-flight 查找的协调
+    // shard 链表节点、LRU 节点等由实现持有
+}
+```
+
+**为什么把 `KeyOrig/KeyReply` 单独存**：NAT 之后，反向包的查找 key 不再是
+`Reply`，而是 `Reply` 经过 DNAT/SNAT 变换后的值。显式存两个 key 可以避免每次
+查找都重算 NAT 变换，也便于测试断言。
+
+### 4.3 表结构与查找
+
+```go
+type Table interface {
+    Lookup(t Tuple) (*Entry, bool)
+    // Create 在 NAT 决策之后调用；entry 的 KeyOrig/KeyReply 必须已填好。
+    Create(e *Entry, now int64) error
+    Update(e *Entry, dir Direction, p L4Info, now int64) Verdict
+    Delete(e *Entry)
+    GC(now int64) int
+    Stats() Stats
+    Close()
+}
+
+type L4Info struct {
+    TCPFlags uint8 // SYN/FIN/RST/ACK...
+    Seq, Ack uint32
+    Window   uint16
+    ICMPType uint8
+    ICMPCode uint8
+    ICMPID   uint16
+}
+
+type Verdict uint8
+
+const (
+    Accept Verdict = iota
+    DropInvalid
+    DropLimit
+)
+```
+
+实现建议：
+
+- **分片**：`2^N` 个 shard（默认 256），每个 shard 一个 `sync.RWMutex` +
+  `map[Tuple]*Entry` + LRU 链表。`shard = hash(t) & (N-1)`。
+- **哈希**：标准库 `hash/maphash`，seed 每进程随机；测试注入固定 seed。
+  哈希输入是规范序列化：`zone | proto | addrlen | src | dst | sport | dport`。
+  不使用 `netip.Addr` 的 `String()`，避免分配。
+- **热路径**：`Lookup` 取 RLock，命中原子的 `LastSeen/Packets/Bytes` 更新；
+  只有状态迁移、NAT 分配、删除才取写锁。这样转发包不需要每包独占锁。
+- **插入**：新建 entry 时同时写 `KeyOrig` 与 `KeyReply` 两个 map key；计数按
+  entry 计一次（不是 key 数）。`Create` 必须检测两个 key 的冲突：同一 entry
+  重复插入是幂等的；不同 entry 冲突时丢弃新流并计数（或由 NAT 层换端口重试），
+  不得覆盖已有 entry。
+- **容量**：`MaxEntries` 默认 65536；达到上限时从当前 shard 的 LRU 尾部淘汰。
+  若尾部 entry `refs>0`（in-flight），标记 `StatusDying` 并尝试下一个；
+  淘汰计数单独统计，不静默。
+- **GC**：默认 1s 扫描所有 shard；`now - LastSeen > Timeout` 则删除。删除时
+  从两个 key 移除；`refs>0` 时先 `StatusDying`，最后一个 `Release` 做 finalize
+  （释放 NAT 端口、归还对象）。默认不池化 entry，交给 Go GC；如后续需要，
+  再引入 entry pool。
+- **测试**：所有时间由 `now int64` 参数传入，不读 `time.Now()`；表可以注入
+  `Hasher`；确定性测试覆盖 tuple 反转、双向命中、NAT key、超时边界、容量淘汰。
+
+### 4.4 超时
+
+默认值对齐 Linux（`nf_conntrack_*`）：
+
+| 协议/状态 | 默认超时 | 说明 |
+|---|---:|---|
+| TCP SYN_SENT | 120s | 发起方只发了 SYN |
+| TCP SYN_RECV | 60s | 收到 SYN+ACK |
+| TCP ESTABLISHED | 432000s（5 天） | Linux 默认；移动 VPN 可调小 |
+| TCP FIN_WAIT | 120s | |
+| TCP CLOSE_WAIT | 60s | |
+| TCP LAST_ACK | 30s | |
+| TCP TIME_WAIT | 120s | |
+| TCP CLOSE | 10s | |
+| TCP unacknowledged | 300s | 有未确认数据 |
+| TCP max_retrans | 300s | 达到最大重传后 |
+| UDP | 30s | |
+| UDP stream | 120s | MVP 可选，默认关闭 |
+| ICMP | 30s | |
+| 其他协议 | 600s | generic |
+
+- `ASSURED`：双向都见过流量后置位，超时按 established 计；未 assured 的
+  entry 更短命（实现可按状态表使用对应值）。
+- `nf_conntrack_tcp_loose`：默认 `true`。非 SYN 的 ACK/数据如果找不到 entry，
+  可以“接管”为 ESTABLISHED；设为 false 则丢弃。移动 VPN 断线重连场景建议 true。
+- `nf_conntrack_tcp_be_liberal`：默认 `false`。开启时只有窗口外 RST 标记 INVALID；
+  关闭时窗口外 RST/其他异常更严格。MVP 先实现基本窗口检查，liberal 作为开关。
+- 超时不是“精确定时器”，而是 GC 扫描；因此实际回收时间 = timeout + [0, GC interval]。
+  对 NAT 端口释放可接受；对测试用 VirtualClock 精确推进。
+
+### 4.5 TCP 状态机与窗口跟踪
+
+```go
+type TCPTracker struct {
+    State     TCPState
+    TD_End    uint32 // 本方向已确认的右沿
+    TD_MaxEnd uint32 // 对端通告的最大右沿
+    TD_MaxWin uint32 // 对端通告的最大窗口
+    TD_Scale  uint8  // 窗口缩放因子
+    Retrans   uint8
+    LastDir   Direction
+}
+
+func (t *TCPTracker) Update(dir Direction, p L4Info, now int64, cfg TCPConfig) (TCPState, Verdict)
+```
+
+规则（对齐 Linux `tcp_conntracks` 的核心语义）：
+
+1. 首包 SYN（无 ACK）→ `SYN_SENT`；首包 SYN+ACK（loose）→ `SYN_RECV`；
+   首包 ACK（loose）→ `ESTABLISHED`。
+2. `SYN_SENT` 收到 SYN+ACK → `SYN_RECV`；收到 ACK → `ESTABLISHED`。
+3. `SYN_RECV` 收到 ACK → `ESTABLISHED`；收到 RST → `CLOSE`。
+4. `ESTABLISHED` 收到 FIN → `FIN_WAIT`（发起方）或 `CLOSE_WAIT`（被动方）；
+   后续 ACK/FIN 按方向推进到 `LAST_ACK`/`TIME_WAIT`/`CLOSE`。
+5. 任何状态收到 RST → `CLOSE`；但窗口外 RST 在非 liberal 模式下可判 INVALID。
+6. 非法 flag 组合（如 SYN+FIN）→ INVALID（可配置宽松）。
+7. 窗口跟踪：用 seq/ack 与 `TD_End/TD_MaxEnd/TD_MaxWin` 判断包是否在窗口内；
+   处理窗口缩放（SYN 中协商，之后按 scale 解释）。MVP 先做“基本窗口 + 序列号
+   合理性检查”，完整 SACK/重传窗口跟踪在 W-12 的第二个提交补齐；接口不变。
+8. `Retrans` 计数：同一方向连续重传超过 `max_retrans` 后使用更短超时；
+   MVP 可只计数不改变状态，避免误杀。
+9. 状态迁移必须幂等：重复包、乱序包不应把 ESTABLISHED 退回 SYN_SENT。
+
+> 注意：conntrack 的 TCP 状态机只用于“这条流是否还活着/是否合法”，
+> 不负责重传、拥塞控制、窗口管理。真正的 TCP 语义由端点和（本地终结时的）
+> gVisor 负责。不要把 conntrack 当成 TCP 实现。
+
+### 4.6 ICMP 错误与 RELATED
+
+- 收到 ICMP 错误（dest unreachable/time exceeded/param problem）时：
+  1. 解析外层 IP + ICMP 头；
+  2. 取出内嵌的原始 IP 头 + 至少 8 字节 L4 头，构造内层 tuple；
+  3. 在 conntrack 表中按**反向**查找（错误包是对原流的回复方向）；
+  4. 命中则标记 `RELATED`，把错误转发给原始发送方；转发前按 entry 的 NAT
+     反向改写内层 IP/L4 头（以及外层目的地址）；
+  5. 未命中则按策略丢弃/本地处理，计数 `icmp_unmatched`。
+- ICMP 错误只应发给原始流的发送方；不要转发给无关主机，避免反射/放大。
+- 限速：同一 entry 的 ICMP 错误转发限速（例如 10pps），防止错误风暴。
+- `RELATED` 不创建新 entry；它是原 entry 的派生事件。未来 expectation 可以
+  复用 `RELATED` 状态，但 MVP 不实现 ALG。
+
+### 4.7 Zone
+
+- `Tuple.Zone` 默认 0；配置可以按接口/租户分配 zone。
+- 哈希包含 zone；不同 zone 的同五元组互不影响。
+- NAT 端口分配默认全局（按 `proto + 外部 IP`）以避免跨 zone 冲突；若不同 zone
+  使用不同外部 IP，可按 `(zone, proto, extIP)` 分区。
+- 测试必须覆盖：同五元组不同 zone 两条 entry、NAT 端口不冲突、GC 分别回收。
+
+### 4.8 统计与可观测
+
+```go
+type Stats struct {
+    Entries      int64
+    MaxEntries   int64
+    Inserts      uint64
+    Evictions    uint64
+    GCDeleted    uint64
+    LookupHit    uint64
+    LookupMiss   uint64
+    Invalid      uint64
+    CreateFailed uint64
+    PerProto     [256]ProtoStats
+}
+```
+
+- 所有计数器 `atomic.Uint64`；快照时读取，不在热路径加锁。
+- trace 事件（可选）：`ct_lookup`, `ct_create`, `ct_update`, `ct_delete`,
+  `ct_evict`, `nat_alloc`, `nat_release`；生产默认 Noop。
+- 诊断命令：`fwdstack ct list`（未来）只读快照，不阻塞数据面。
+
+---
+
+## 5. NAT44
+
+### 5.1 语义
+
+MVP 支持：
+
+- **SNAT**：内网 → 外网，改写源 IP/端口；用于共享出口地址。
+- **DNAT**：外网 → 内网/本机服务，改写目的 IP/端口；用于端口映射/发布。
+- **SNAT + DNAT（hairpin）**：内网访问发布地址时同时做 DNAT 和 SNAT；
+  作为可选功能，默认关闭，避免路由/回环复杂性。
+- **不做**：NAT66、NAT64、ALG、FTP/SIP 期望连接、动态端口预测。
+
+NAT 只处理 IPv4；IPv6 按 D3 透传（不创建 NAT 映射，但可以创建 conntrack entry
+用于统计/状态，取决于配置）。
+
+### 5.2 映射与端口分配
+
+```go
+package nat
+
+type MappingMode uint8
+
+const (
+    // 每个 (proto, 内部 src, 内部 port, 外部 dst) 一个映射；
+    // 最接近 Linux 的按目的地址分配，冲突最少。
+    MappingEndpointDependent MappingMode = iota
+    // 每个 (proto, 内部 src, 内部 port) 一个映射，跨目的地址复用；
+    // 更接近 full-cone，但端口冲突和安全性需要额外策略。
+    MappingEndpointIndependent
+)
+
+type SNATRule struct {
+    OutIf   int
+    Source  netip.Prefix
+    To      netip.Addr // 外部源地址；无效表示使用出口接口主地址
+    PortMin uint16
+    PortMax uint16
+}
+
+type DNATRule struct {
+    InIf    int
+    Proto   uint8
+    Dest    netip.AddrPort // 外部监听地址
+    To      netip.AddrPort // 内部目标
+    Enabled bool
+}
+
+type Config struct {
+    Enabled     bool
+    Mode        MappingMode
+    SNAT        []SNATRule
+    DNAT        []DNATRule
+    PortMin     uint16 // 默认 1024
+    PortMax     uint16 // 默认 65535
+    Hairpin     bool
+}
+
+type Stats struct {
+    SNATAllocs, SNATFailures uint64
+    DNATAllocs, DNATFailures uint64
+    PortExhausted            uint64
+    Rewrites                 uint64
+}
+```
+
+端口分配算法（SNAT）：
+
+1. 首选原端口 `p`（若在 `[PortMin, PortMax]` 且 `(proto, extIP, p)` 未被占用）。
+2. 否则从 `hash(internal tuple) % range` 开始线性/二次探测，最多扫描整个范围；
+   避免顺序分配导致的预测性。
+3. 找到一个空闲端口后，写入 entry 的 `NAT.SrcXlate`，并登记 port allocator。
+4. 同一内部 `(srcIP, srcPort)` 在 endpoint-independent 模式下优先复用已有映射；
+   endpoint-dependent 模式下每个外部目的地可以独立映射。
+5. 端口耗尽：丢弃包，`PortExhausted++`；可选发送 ICMP administratively prohibited
+   （默认不发送，避免放大）。
+6. entry finalize 时释放端口；`refs>0` 的延迟 finalize 必须先于端口复用。
+7. 端口分配器必须并发安全：多个 pipeline worker 可能同时为新流分配端口。
+   推荐按 `(proto, extIP)` 分片，每个 shard 用 bitmap/区间树 + 锁；先“预留”，
+   再插入 conntrack；插入失败/规则回滚时必须释放预留，避免端口泄漏。
+8. `PortExhausted` 是容量问题，不是正常丢包；监控必须能区分。
+
+DNAT 不需要端口分配（目标端口由规则指定），但要检查目标地址/端口是否合法；
+DNAT 到本机地址的流量在 MVP 中**不进入** `tcpterm`（见 §6.4），只用于转发到
+其它主机或本机 UDP/ICMP 服务。
+
+### 5.3 报文改写与校验和
+
+```go
+func RewriteForward(e *conntrack.Entry, b *pkt.Buffer, info *ip.Info) error
+func RewriteReply(e *conntrack.Entry, b *pkt.Buffer, info *ip.Info) error
+```
+
+规则：
+
+- 正向：
+  - SNAT：改 `src IP`、`src port`（TCP/UDP）或 ICMP echo id；
+  - DNAT：改 `dst IP`、`dst port`；
+  - 先改 IP，再改 L4；最后更新 IPv4 首部校验和与 L4 校验和。
+- 反向：
+  - 用 `KeyReply` 命中后，按 `NAT` 的反向映射改回；
+  - SNAT 的反向是改 `dst`；DNAT 的反向是改 `src`。
+- 校验和：
+  - IPv4 首部：RFC 1624 增量更新；或整头重算（首部小，重算也可）。
+  - TCP/UDP：伪首部包含源/目的 IP，地址/端口变化都要增量更新；如果原校验和
+    是 0（UDP 未计算），保持 0 或按配置计算；UDP 计算结果为 0 时写 `0xFFFF`。
+  - ICMP：改 echo id 时更新 ICMP 校验和；ICMP 错误的内层 IP/L4 也要改，
+    外层 ICMP 校验和重算。
+- 不要依赖网卡 checksum offload；TUN 路径上默认没有 offload。若未来接入
+  支持 offload 的链路，必须显式标记 `ChecksumPartial`，不能在已部分计算的和上
+  再做增量。
+- NAT 改写后 `FlowHash` 可以保持不变（同一 entry），队列仍按原流保序；
+  也可以按新 tuple 重算，MVP 保持不变。
+
+### 5.4 分片、MTU 与 hairpin
+
+- **入站 IPv4 分片**：在 conntrack 之前重组；否则非首片没有 L4 头，无法做 NAT。
+  重组失败/超时丢包并计数。
+- **出站分片**：NAT 改写后如果 `len > egress MTU`：
+  - DF=0：按 IPv4 分片；每个分片复制 L4 校验和（L4 校验和覆盖整个数据报，
+    分片共享同一个值），重新计算每个 IP 首部校验和；
+  - DF=1：丢弃并生成 ICMP frag needed（IPv4）或 packet too big（IPv6），
+    携带出口 MTU。
+- **IPv6**：D3 透传；不重组、不做 NAT。转发时只递减 hop limit、查路由、
+  按 MTU 生成 ICMPv6 packet too big。IPv6 分片原样转发。
+- **Hairpin**：内网客户端访问外部发布地址时，DNAT 到内部目标后再 SNAT 到
+  网关地址；回复路径要能命中同一 entry。MVP 默认关闭；开启时需要额外路由/
+  回环测试，避免把包送回 TUN 形成环。
+- **ICMP 错误**：NAT 后收到 ICMP 错误，内层原始包可能已被 NAT 改写；按 entry
+  的 NAT 信息反向还原后再转发（§4.6）。
+
+### 5.5 NAT66 边界
+
+D3 决定 MVP 不做 NAT66。设计上保留：
+
+- `conntrack.Tuple` 对 IPv4/IPv6 通用；
+- `nat.Config` 的规则带地址族，未来可加 `NAT66Rule`；
+- `ip.Info` 已包含 Version，NAT 层按版本分派；
+- 但 G1 验收不包含 NAT66；IPv6-only 网络在 MVP 中只能透传，不能共享地址。
+  这是明确的产品限制，必须在 README/部署文档中写明（§10 D3）。
+
+---
+
+## 6. TCP 路线裁决（D2）
+
+### 6.1 需求拆解
+
+“用户态 TCP”在 fwdstack 里其实有两种完全不同的需求：
+
+1. **转发 TCP**：包从 TUN 进来，目的地址不是本机，只需要按五元组做 conntrack、
+   NAT、路由、转发。**不需要 TCP 状态机**，更不需要拥塞控制。内核转发路径就是
+   这样工作的：TCP 端点在没有本地 socket 时不会参与转发。
+2. **本地终结 TCP**：目的地址/端口属于 fwdstack（`-L` listener，或本机服务），
+   需要完成三次握手、收发数据、FIN/RST、窗口、重传、拥塞控制、keepalive。
+   这才是“完整 TCP 状态机”的需求来源。
+
+因此，D2 的“自研 vs 嵌入”只应针对第 2 种需求裁决；把整个转发数据面塞进
+gVisor 是过度设计，也会破坏 §2 的快路径和队列控制。
+
+### 6.2 选项对比
+
+| 维度 | A. 自研 TCP | B. 嵌入 gVisor netstack | C. 移植 lwIP / cgo |
+|---|---|---|---|
+| 成熟度 | 从零开始，风险最高 | 生产级，SACK/RACK/CUBIC/Reno、窗口缩放、keepalive、PMTU 等 | lwIP 成熟，但 C/单线程/pbuf 模型 |
+| 到 MVP 的时间 | 数月到数年，且难以覆盖边界条件 | 天到周级集成 | 需要 cgo、构建/内存/回调桥接，周期长 |
+| 与 Go 生态 | 原生 | 原生 Go，Apache-2.0 | cgo + C，调试/构建复杂 |
+| 依赖/API 稳定性 | 完全自控 | 模块大、API 不承诺 semver；需 pin commit + vendor | lwIP 稳定但 C API/内存模型不同 |
+| 性能 | 可做到最轻，但需要大量调优 | 有 buffer/refcount/goroutine 开销；只用于本地终结可接受 | 单线程/零拷贝可调，但与 Go 并发模型冲突 |
+| 安全/边界 | 自己承担全部 CVE/模糊测试 | 上游测试/生产验证充分 | lwIP 有长期验证，但移植层需自证 |
+| 可维护性 | 长期负担 | 升级需适配 API；但可隔离 | 双语言维护负担 |
+| 许可证 | 自有 | Apache-2.0 | BSD |
+
+gVisor 的公开文档明确说明：netstack 可独立复用，但 **API 不保证稳定，也不以
+Go module 版本方式发布**。这决定了集成必须 pin 具体 commit、vendor，并把
+gVisor 类型限制在 `internal/tcpterm/gvisor` 内，不能泄漏到其它模块。
+
+### 6.3 裁决
+
+**D2 结论：MVP 采用 B，但限定为“TCP 终结平面”，不自研 TCP。**
+
+具体表述：
+
+1. `forward` 的转发快路径**不经过 gVisor**；TCP 转发仍然只做 conntrack/NAT/路由。
+2. 只有 `hostpath.MatchTCP(tuple)` 命中的包才注入 gVisor netstack。
+3. gVisor 负责：三次握手、序列号/窗口、重传/RTO、SACK/RACK、Reno/CUBIC、
+   延迟 ACK、keepalive、TIME_WAIT、接收缓冲调节等端点语义。
+4. fwdstack 负责：TUN I/O、包分类、本地地址/端口集合、把 gVisor 出站包接回
+   出口 pipeline、连接数/内存上限、统计。
+5. `internal/tcpterm` 是抽象接口；gVisor 只是 `gvisor` 实现。未来若自研或换
+   lwIP，`forward` 不改。
+6. **自研 TCP 不在阶段 1**。G1 之后重新评估的条件见 §6.6；不是永久否决。
+
+为什么不是“把整个 gVisor stack 当 fwdstack”：
+
+- gVisor 自带 iptables/NAT/路由/端口管理，和本文的 conntrack/NAT/portmap 重复；
+- 其转发路径的 buffer/refcount/goroutine 成本会拖累 50k pps 目标；
+- 队列插件需要细粒度控制出口包，gVisor 的 qdisc 接口不足以承载 tun-cake；
+- 我们只需要 TCP 端点，不需要它的 socket 层、sentry、sandbox 等大部分代码。
+
+### 6.4 gVisor 集成设计
+
+```
+forward pipeline
+  │
+  ├─ hostpath.MatchTCP(tuple)?
+  │      │ yes
+  │      ▼
+  │   tcpterm.Inject(b)  ──copy──►  channel.Endpoint (inbound)
+  │                                   │
+  │                                   ▼
+  │                             gVisor tcpip.Stack
+  │                             (ipv4 + tcp only)
+  │                                   │
+  │                                   ▼
+  │                             gonet.TCPListener/Conn
+  │                                   │
+  │                             portmap proxy ──► host net / target
+  │                                   │
+  │                             channel.Endpoint (outbound)
+  │                                   │
+  │      ┌────────────────────────────┘
+  │      ▼
+  └─► tcpterm.Sink(b) ──► forward egress (route/queue/TUN)
+```
+
+关键点：
+
+- **只启用 IPv4 + TCP**（IPv6 本地 TCP 在 D3 阶段 2 再评估）。gVisor stack 的
+  NIC 使用 `channel.New(...)`；`CreateNICWithOptions`，`AddProtocolAddress` 添加
+  本机地址；`SetRouteTable` 指向该 NIC。不启用 forwarding。
+- **入站注入**：把 `pkt.Buffer` 的 IP 包复制到 `stack.PacketBuffer`（保留
+  headroom），调用 `channel.Endpoint.InjectInbound(header.IPv4ProtocolNumber, pkt)`。
+  复制是必要的：gVisor 有自己的引用计数/所有权；不能把 fwdstack 的 buffer
+  直接交出去。复制成本只发生在本地 TCP，不影响转发基线。
+- **出站回收**：从 `channel.Endpoint.Read()` 取 `*stack.PacketBuffer`，复制/转换
+  为 `pkt.Buffer`，设置 `Meta.Origin=OriginTerminated`，交给 `tcpterm.Sink`。
+  Sink 再走路由/队列/TUN。注意 gVisor 出站包已经带好 IP/TCP 头与校验和；
+  fwdstack 不再改，除非未来做 NAT。
+- **本地地址/端口匹配**：
+  - listener：`hostpath` 登记 `(localIP, port)`；SYN 命中即注入；
+  - 已建立连接：gVisor accept 后把四元组登记到并发 map；后续包命中；
+  - 关闭/超时：从 map 删除；TIME_WAIT 仍由 gVisor 管理，map 保留到 gVisor
+    完成或超时，避免误转发。
+  - `MatchTCP` 必须是无锁/低锁的读路径；用 `sync.Map` 或 sharded RWMutex。
+- **背压**：注入走有界队列（默认 1024 包）+ 单 injector goroutine；队列满丢弃
+  并计数 `tcpterm_ingress_drop`。不能阻塞转发 worker。
+- **连接上限**：`MaxConns`、每连接 recv/send buffer（gVisor
+  `TCPReceiveBufferSizeRangeOption` / `TCPSendBufferSizeRangeOption`）可配；
+  默认 1MB/1MB，上限 4MB（与 gVisor 默认一致）。移动端可调小到 256KB。
+- **gVisor 参数**：默认开启 SACK、RACK；拥塞控制 CUBIC（可配 Reno）；
+  延迟 ACK 开启；keepalive 默认 2h/75s/9 次，可配。SYN cookies 作为可选。
+- **生命周期**：`Stack.Close` 先停止注入、关闭 listeners、等待连接 drain，
+  再关闭 channel endpoint。`gonet` 的 `net.Conn` 关闭要传播到 gVisor endpoint。
+- **依赖隔离**：`gvisor.dev/gvisor` 用具体 commit 的 pseudo-version pin；
+  `go mod vendor`；所有 gVisor import 只在 `internal/tcpterm/gvisor`。禁止
+  其它包 import `gvisor.dev/gvisor/...`，用 CI 的 `go list` 检查。
+
+### 6.5 `internal/tcpterm` 接口
+
+```go
+package tcpterm
+
+type Tuple struct {
+    Src, Dst netip.AddrPort
+    Proto    uint8
+}
+
+type Conn interface {
+    Read(p []byte) (int, error)
+    Write(p []byte) (int, error)
+    Close() error
+    CloseRead() error
+    CloseWrite() error
+    LocalAddr() netip.AddrPort
+    RemoteAddr() netip.AddrPort
+    SetDeadline(t time.Time) error
+}
+
+type Listener interface {
+    Accept(ctx context.Context) (Conn, error)
+    Close() error
+    Addr() netip.AddrPort
+}
+
+type Stats struct {
+    Conns        int64
+    Accepted     uint64
+    Dialed       uint64
+    Injected     uint64
+    InjectDrops  uint64
+    Outbound     uint64
+    HandshakeErr uint64
+}
+
+type Stack interface {
+    // Listen 在本机地址上监听 TCP；用于 -L。
+    Listen(addr netip.AddrPort) (Listener, error)
+    // Dial 从本机地址发起 TCP；用于 -R/代理出站。
+    Dial(ctx context.Context, local, remote netip.AddrPort) (Conn, error)
+    // Match 判断一个 TCP 包是否属于终结平面。
+    Match(t Tuple) bool
+    // Inject 注入入站包；函数返回后调用方可以 Put buffer。
+    Inject(b *pkt.Buffer) error
+    // SetSink 设置 gVisor 出站包的接收器；必须在 Run 前调用。
+    SetSink(sink func(*pkt.Buffer) error)
+    Stats() Stats
+    Close(ctx context.Context) error
+}
+```
+
+- `Match` 语义：listener SYN、已建立四元组、TIME_WAIT 四元组都返回 true；
+  其余返回 false。实现必须保证并发安全。
+- `Inject` 只接受 IPv4 TCP 包；非 TCP/非 IPv4 返回错误并计数，不 panic。
+- `Sink` 返回错误时，gVisor 出站包被丢弃并计数；不能反向阻塞 gVisor 的
+  channel reader 太久。
+- 测试实现 `tcpterm/fake`：用内存 pipe 模拟 listener/dialer，用于 portmap 和
+  forward 的确定性测试，不依赖 gVisor。
+
+### 6.6 风险与退出条件
+
+风险：
+
+1. **依赖体积/构建时间**：gVisor 仓库大，vendor 后二进制/构建时间上升。
+   缓解：只 import 必要包；CI 缓存；把 gVisor 代码隔离在一个包。
+2. **API 漂移**：pin commit；升级走独立 PR + 回归；不跟随 master。
+3. **性能**：本地 TCP 终结的吞吐/延迟不如内核；明确它不在 50k pps 转发基线内，
+   单独设 TCP 指标（§9）。
+4. **语义重复**：gVisor 自己的 TCP 状态与 conntrack 的 TCP 状态可能不一致；
+   因为本地 TCP 跳过 conntrack，只有统计/本地 UDP/ICMP 走 conntrack，避免双状态机。
+5. **NAT 与本地终结的交互**：MVP 明确“DNAT 到本机地址不进入 tcpterm”；
+   如果未来要支持，需要设计反向 NAT 与 gVisor 出站包的关联，不能临时打补丁。
+6. **Android 构建**：gVisor 的部分包可能依赖 Linux 特性；需要在 Android
+   `GOOS=android` 下验证；若不可用，W-13 需要重新裁决（这是 D2 的实质风险）。
+
+退出条件（G1 后重新评估自研）：
+
+- 本地 TCP 终结的连接数/吞吐成为瓶颈，且 profiling 证明 gVisor 占主导；
+- 二进制/内存/启动时间超出移动端预算；
+- gVisor 在目标 Android 内核/架构上不可用；
+- 需要 gVisor 不支持的定制（例如与 tun-cake 更深的零拷贝/ pacing 集成）。
+满足任一条且有明确收益时，启动自研/替代评估；否则继续用 gVisor。
+
+---
+
+## 7. 端口映射 `-L/-R`
+
+### 7.1 语义
+
+- `-L [bind:]port:target`：**本地监听**。fwdstack 在本地地址（通常是 VPN 分配给
+  本机的地址）上监听 TCP；收到连接后，向 `target` 发起出站连接并双向转发。
+  用于“把本机可达的服务发布到 VPN 对端”。
+- `-R [bind:]port:target`：**远端监听**。fwdstack 通过 nexus/远端控制通道请求
+  在远端监听；远端接受连接后，通过通道把字节流送回 fwdstack，fwdstack 再连接
+  本地 `target`。用于“把远端服务映射到本地/让远端访问本地”。
+- `target` 可以是 `host:port`、`unix:` 或 nexus 内部服务名；MVP 先支持
+  `host:port`。
+- 协议 MVP 只做 TCP；UDP 端口映射阶段 2。
+- 连接生命周期：accept → dial（带超时）→ 双向 copy（半关闭传播）→ 空闲超时
+  → 关闭。任何一侧关闭都要传播 FIN；RST 直接关闭两侧。
+
+### 7.2 接口
+
+```go
+package portmap
+
+type Direction uint8
+
+const (
+    LocalForward  Direction = iota // -L
+    RemoteForward                  // -R
+)
+
+type Spec struct {
+    ID          string
+    Direction   Direction
+    Proto       string // "tcp"
+    Bind        netip.AddrPort
+    Target      string
+    IdleTimeout time.Duration
+    MaxConns    int
+    Enabled     bool
+}
+
+type Status struct {
+    Spec      Spec
+    Listening bool
+    Active    int
+    LastError string
+}
+
+type Manager interface {
+    Apply(ctx context.Context, specs []Spec) error // 声明式 reconcile
+    Status() []Status
+    Close(ctx context.Context) error
+}
+
+type Dialer interface {
+    DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+type Publisher interface {
+    Publish(ctx context.Context, spec Spec) error
+    Unpublish(ctx context.Context, spec Spec) error
+}
+```
+
+实现选择：
+
+- `-L`：`tcpterm.Stack.Listen(bind)` 得到 `tcpterm.Listener`；accept 后用
+  `Dialer` 连接 target；双向 copy 使用 `io.Copy` + 半关闭，buffer 用 `sync.Pool`。
+- `-R`：需要 `RemoteListener` 抽象。MVP 可以定义一个
+  `RemoteTransport` 接口，由 nexus 适配器实现：
+  ```go
+  type RemoteTransport interface {
+      // Listen 请求远端在 addr 上监听；返回的 Listener 产出远端连接。
+      Listen(ctx context.Context, spec Spec) (net.Listener, error)
+      // Dial 通过远端通道连接 target；用于 -R 的另一种方向。
+      Dial(ctx context.Context, spec Spec) (net.Conn, error)
+  }
+  ```
+  具体是“远端监听 + 反向字节流”还是“本地监听 + 远端 dial”由 nexus 协议决定；
+  `portmap.Manager` 不关心，只要求 `RemoteTransport` 提供 `net.Listener`/`net.Conn`。
+- `Publisher` 负责把 spec 发布到 nexus 网络（服务发现/ACL/健康检查）；发布失败
+  要重试并暴露 `Status.LastError`，不能静默。
+
+### 7.3 生命周期与 reconcile
+
+- `Apply` 是声明式的：对比 desired specs 与 active listeners，创建/删除/更新；
+  更新 bind/target 时先建新 listener 再关旧，避免中断（若端口冲突则报错）。
+- 每个 listener 有 `MaxConns` 信号量；超过时 accept 后立即关闭或拒绝，计数。
+- 连接空闲超时默认 5 分钟；握手超时 10s；dial 超时 10s；可配。
+- 半关闭：一侧 `CloseWrite` 后，另一侧继续读到 EOF；两侧都关闭才释放。
+- 统计：accepts、dials、active、bytes、errors、rejected。
+- 关闭：停止 accept、关闭 listener、等待活跃连接 drain（带 deadline），
+  超时强制关闭并计数。
+
+### 7.4 安全
+
+- 默认只绑定 VPN 本地地址，不绑定 `0.0.0.0`；除非显式配置。
+- `-R` 必须经过 nexus 的认证/ACL；fwdstack 不自行实现公网监听鉴权。
+- 限制 `MaxConns`、每连接 buffer、总内存；防止端口映射成为 DoS 入口。
+- 日志不打印 payload；只记录五元组、字节数、错误类别。
+- 发布到 nexus 的 spec 要脱敏（不包含本地文件路径/凭据）。
+
+---
+
+## 8. 队列插件接口（tun-cake 挂载点）
+
+### 8.1 挂载点
+
+队列位于“路由完成之后、链路写出之前”：
+
+```
+route.Lookup(dst) → egress iface
+                       │
+                       ▼
+                 queue.Discipline.Enqueue(b, now)
+                       │
+                 (FIFO / tun-cake / ...)
+                       │
+                 queue.Dequeue(now) / NextDeadline(now)
+                       │
+                       ▼
+                 tunio.Device.Write(bufs, off)
+```
+
+每个出口接口一个队列实例；入口方向可以再挂一个独立实例（ingress shaping），
+但 MVP 只要求出口。队列不感知 IP/NAT，只使用 `pkt.Meta`：
+`FlowHash`、`DSCP`、`ECN`、`IngressTS`、`IfIndex`。
+
+### 8.2 接口
+
+```go
+package queue
+
+type Result uint8
+
+const (
+    ResultQueued Result = iota
+    ResultDropped
+    ResultClosed
+)
+
+type Stats struct {
+    Packets, Bytes, Drops, ECNMarks uint64
+    BacklogPackets, BacklogBytes    int
+    DelayP50, DelayP99              time.Duration
+    Reason                          map[string]uint64
+}
+
+// Discipline 非并发安全：Enqueue/Dequeue/NextDeadline 必须由同一个 owner 串行调用。
+type Discipline interface {
+    // Enqueue 总是消费 b：入队成功、丢弃、关闭都由实现负责归还 pool。
+    Enqueue(b *pkt.Buffer, now int64) Result
+    // Dequeue 返回 nil 表示当前没有可发送的包（空队列或未到 deadline）。
+    Dequeue(now int64) *pkt.Buffer
+    // NextDeadline 返回下一个需要唤醒的绝对 monotonic ns；ok=false 表示无需定时器。
+    NextDeadline(now int64) (deadline int64, ok bool)
+    Stats() Stats
+    Close() error
+}
+
+// BatchDequeuer 是可选优化；forward 会在类型断言成功后使用，减少接口调用。
+type BatchDequeuer interface {
+    DequeueBatch(dst []*pkt.Buffer, max int, now int64) int
+}
+
+type Config struct {
+    Kind  string // "fifo" | "tuncake" | ...
+    Limit int    // 包数硬上限
+    // Kind 专属参数放 Raw；由具体 Factory 解析并校验。
+    Raw map[string]string
+}
+
+type Factory interface {
+    Kind() string
+    New(cfg Config) (Discipline, error)
+}
+
+type Registry interface {
+    Register(Factory) error
+    New(cfg Config) (Discipline, error)
+}
+```
+
+语义：
+
+- `Enqueue` 不阻塞；满时丢新包并返回 `ResultDropped`，同时归还 buffer。
+- `Dequeue` 一次一个；`BatchDequeuer` 可一次多个，但必须保持流顺序。
+- `NextDeadline` 的返回值用于 runner 设置 timer；没有定时需求时返回 `ok=false`。
+- `Close` 要 drain 或丢弃所有包，并归还 pool；关闭后 `Enqueue` 返回
+  `ResultClosed` 并消费包。
+- `Stats` 只读快照；内部计数器用原子或 owner 串行更新。
+- `FlowHash` 相同 → 同一队列/同一流顺序；多队列时 `queueID = FlowHash % N`。
+
+### 8.3 forward 侧 runner
+
+```go
+// egressLoop 是出口队列的唯一 owner。除它以外，任何 goroutine 都不得调用
+// iface.Queue 的方法；生产者只往 iface.egressCh 投递。
+func (e *Engine) egressLoop(ctx context.Context, iface *Interface) error {
+    var batch [32]*pkt.Buffer
+    timer := e.clock.NewTimer(e.clock.Now())
+    defer timer.Stop()
+
+    for {
+        now := e.clock.Now()
+
+        // 1) 尽量排空队列；每批最多 32 个，避免长时间不处理 egressCh。
+        for len(batch) < cap(batch) {
+            b := iface.Queue.Dequeue(now)
+            if b == nil {
+                break
+            }
+            batch = append(batch, b)
+        }
+        if len(batch) > 0 {
+            if err := iface.writeBatch(batch); err != nil {
+                e.stats.TXError(iface.ID, err)
+            }
+            for _, b := range batch {
+                e.pool.Put(b)
+            }
+            batch = batch[:0]
+            continue
+        }
+
+        // 2) 没有可发包：等待“新包到达”或“队列 deadline”。
+        deadline, ok := iface.Queue.NextDeadline(now)
+        var timerC <-chan struct{}
+        if ok {
+            timer.Reset(deadline)
+            timerC = timer.C()
+        }
+
+        select {
+        case b, open := <-iface.egressCh:
+            if !open {
+                return nil
+            }
+            // Enqueue 总是消费 b；返回 Dropped/Closed 时队列已归还 pool。
+            _ = iface.Queue.Enqueue(b, e.clock.Now())
+        case <-timerC:
+            // 到期后回到循环顶部 dequeue。
+        case <-ctx.Done():
+            return ctx.Err()
+        }
+    }
+}
+```
+
+- `egressCh` 有界（默认 1024）；生产者用非阻塞 send，满时丢弃并计数
+  `egress_enqueue_drops`。不能阻塞 pipeline worker 或 gVisor reader。
+- writer 批量写，减少 syscall；批量大小由 `Device.BatchSize()` 与队列配置决定。
+- 写失败：默认丢弃该批并计数；`EAGAIN`/`ENOBUFS` 可按策略重试有限次。
+  不允许在 writer 中无限阻塞，否则队列会积压。
+- 队列为空时用 `NextDeadline` 定时唤醒；不要忙轮询。`timer.Reset` 的语义由
+  `clock.Timer` 保证；VirtualClock 下可精确推进。
+- 确定性测试可以直接在单 goroutine 中调用 `Enqueue/Dequeue/NextDeadline`，
+  或启动 `egressLoop` 并用 fake device 断言输出；两种方式不能混用同一队列。
+
+### 8.4 FIFO 默认实现
+
+MVP 自带一个简单 FIFO：
+
+- 侵入式单链表 + `head/tail`；`Limit` 包数；`Backlog` 字节数。
+- `Enqueue` O(1)，`Dequeue` O(1)，`NextDeadline` 返回 false。
+- 统计 packets/bytes/drops/backlog；`FlowHash` 不参与（单队列保序）。
+- 用途：W-02 骨架、确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）。
+
+### 8.5 tun-cake 适配
+
+tun-cake 的 `Engine` 接口（其 DESIGN §10）：
+
+```go
+func New(cfg config.Config, clk clock.Clock, observer trace.Observer) (*Engine, error)
+func (e *Engine) Enqueue(b *pkt.Buffer, now clock.Timestamp) (EnqueueResult, error)
+func (e *Engine) Dequeue(now clock.Timestamp) (*pkt.Buffer, error)
+func (e *Engine) NextDeadline(now clock.Timestamp) (clock.Timestamp, bool)
+func (e *Engine) Drain() []*pkt.Buffer
+func (e *Engine) Reconfigure(cfg config.Config) error
+```
+
+适配层 `internal/queue/tuncake`：
+
+```go
+type Adapter struct {
+    eng  *tuncake.Engine
+    pool *pkt.Pool
+    // 统计/时钟转换
+}
+
+func (a *Adapter) Enqueue(b *pkt.Buffer, now int64) queue.Result
+func (a *Adapter) Dequeue(now int64) *pkt.Buffer
+func (a *Adapter) NextDeadline(now int64) (int64, bool)
+func (a *Adapter) Stats() queue.Stats
+func (a *Adapter) Close() error
+```
+
+边界处理：
+
+- **buffer 转换**：tun-cake 使用自己的 `internal/pkt.Buffer`；fwdstack 不能 import
+  它的 internal 包。适配器必须在边界复制包体 + 元数据，或者由 tun-cake 导出
+  一个公共的 `pkt` 视图接口。MVP 推荐“复制 + pool 复用”：每包一次 memcpy，
+  1500B × 50k pps ≈ 75MB/s，可接受；避免两套 pool 交叉释放。
+- **时钟转换**：tun-cake 的 `clock.Timestamp` 是 int64 ns；fwdstack 的 `now` 也是
+  int64 ns；直接转换。`VirtualClock` 必须双方共享同一时间轴；W-15 的确定性
+  测试用 fwdstack 的 VirtualClock 驱动适配器。
+- **解析复用**：tun-cake 的 classifier 会再次解析 IP/五元组。适配器可以把
+  fwdstack 已解析的 `ip.Info` 填入 tun-cake 的 `Info`（若其公共 API 暴露），
+  避免二次解析；若不能，接受一次重复解析（只在队列开启时）。
+- **reconfigure**：`Apply` 新配置时，先构造新 Engine，再在队列 owner 边界替换，
+  不丢包；旧 Engine `Drain` 后归还。
+- **关闭**：先停止 enqueue，`Drain`，再归还所有 buffer；确保没有 buffer 泄漏。
+
+**关键前置条件（必须由协调者确认）**：
+
+tun-cake 当前所有包都是 `internal/...`（`internal/pkt`、`internal/engine`、
+`internal/config`、`internal/clock`），外部模块无法 import。因此“tun-cake 作为
+fwdstack 的插件”在 Go 的 internal 规则下**目前不可直接实现**。W-15 前必须二选一：
+
+1. **推荐**：tun-cake 导出一个公共 facade，例如 `pkg/queue` 或 `pkg/tuncake`：
+   ```go
+   package tuncake
+   type Config struct { /* 公开字段，不依赖 internal/config */ }
+   type Meta struct { FlowHash uint32; DSCP, ECN uint8; ... }
+   type Engine interface {
+       Enqueue(data []byte, meta Meta, now int64) (Verdict, error)
+       Dequeue(now int64) (data []byte, meta Meta, ok bool)
+       NextDeadline(now int64) (int64, bool)
+       Stats() Stats
+       Close() error
+   }
+   func New(cfg Config) (Engine, error)
+   ```
+   fwdstack 适配器只依赖这个公共包；两边不共享 internal 类型。
+2. **备选**：如果 tun-cake 不改，W-15 只能在 fwdstack 内复制/重实现其算法，
+   或把 tun-cake 作为独立进程/独立 TUN 级联。这两种都不是“可插拔队列”的理想
+   形态，且会增加维护成本。
+
+这是 W-01 发现的跨仓库接口风险；建议在 W-15 开始前由协调者裁决。本文的
+`queue.Discipline` 接口不依赖 tun-cake 的具体形态，因此即使 tun-cake 暂不导出，
+fwdstack 仍可先实现 FIFO 并完成 G1 性能基线。
+
+### 8.6 队列与 AQM 的语义边界
+
+- 队列只负责“排队/调度/丢弃/ECN 标记”；不修改 IP 地址/端口，不做 conntrack。
+- AQM 丢弃/标记必须通过统一的 `Result`/`Stats` 暴露，forward 不重复计丢包。
+- 队列可以在 `Dequeue` 时修改 ECN 位；修改后必须更新 IPv4 首部校验和
+  （tun-cake 已实现）。fwdstack 不重复做。
+- 队列的 `IngressTS` 来自 fwdstack；如果队列自己重新打时间戳，必须使用同一
+  monotonic 时钟，且统计口径一致。
+- 出口队列满时丢新包，不回压 TUN；这是有意的“模拟 qdisc 上限”。入口方向
+  是否回压由 ingress queue 配置决定，MVP 同样丢新包。
+
+---
+
+## 9. 性能基线测试方案
+
+### 9.1 目标与口径
+
+G1 硬门槛（来自 README/总览）：
+
+> 单核 50k pps 小包不丢（非 AQM 丢弃）。
+
+本文把它细化为可执行口径：
+
+- **包长**：64B IPv4 UDP（含 IP 头；TUN 看到的包长 64B）。另测 128B/512B/1500B。
+- **流数**：1、100、1000、10000 个五元组；每个流双向。
+- **持续时间**：60s 预热 10s + 测量 60s；至少 3 次取中位数。
+- **单核**：`taskset -c N`，`GOMAXPROCS=1`；关闭无关后台；固定 CPU 频率
+  （若环境允许）。
+- **丢包**：非 AQM 丢弃 = 0（malformed/checksum/no_route/ct/nat/queue 满都不允许）；
+  AQM 丢弃按配置，基线 FIFO 下应为 0。
+- **CPU**：数据面 worker 的 CPU 利用率 ≤ 80%（留 20% 给系统/中断）。
+- **延迟**：p99 sojourn（ingress→egress）≤ 2ms；p999 ≤ 5ms；基线队列 FIFO。
+  延迟用单调时间戳在 ingress/egress 记录，不用墙钟。
+- **内存**：稳态 RSS ≤ 128MB（1000 流、无 TCP 终结）；conntrack 64k entry
+  时 ≤ 256MB；无持续增长。
+- **TCP 终结**（不计入 50k pps 转发门槛）：100/1000 并发，握手成功率 ≥ 99.9%，
+  吞吐/延迟单独报告；不达门槛不阻塞 G1 转发，但必须记录。
+
+### 9.2 测试拓扑
+
+**T1 微基准（无 syscall）**
+
+```
+benchmark → ip.Parse → conntrack.Lookup/Update → nat.Rewrite → route.Lookup → queue.Enqueue/Dequeue
+```
+
+- 用 `go test -bench` + `-benchmem`；目标 hot path `allocs/op == 0`。
+- 输入用预生成的 packet fixture，避免测试自身分配。
+- 覆盖命中/未命中、NAT/非 NAT、IPv4/IPv6、分片/非分片。
+
+**T2 pcap 回放（无 TUN）**
+
+```
+pcap → replay reader → forward.Ingest → fake egress sink
+```
+
+- 用 `testutil.Replay` 按 pps 节流（或尽快跑，统计 CPU/包）。
+- 可确定性复现；用于 CI 回归和 profile。
+
+**T3 TUN e2e（真实 syscall）**
+
+```
+netns A (generator) ── veth ── netns F (fwdstack, tun0/tun1) ── veth ── netns B (receiver)
+```
+
+- fwdstack 在 netns F 中运行，拥有两个 TUN；A 发 UDP 到 B 的地址，F 转发/NAT。
+- 生成器用 `sockperf`/`iperf3`/自研 `fwdbench`；接收端统计 pps/丢包/延迟。
+- 先测“无 NAT 转发”，再测“SNAT44”，再测“DNAT/portmap”。
+- 用 `tc qdisc` 在 veth 上不挂任何整形，避免污染 fwdstack 队列时延；
+  若要测 tun-cake，才挂 fwdstack 队列。
+
+**T4 队列/AQM**
+
+- FIFO vs tun-cake（besteffort，rate=unlimited / 100Mbit / 10Mbit）。
+- 输入 10k/50k pps，测量队列开销、backlog、drop/ECN、p99 sojourn。
+- 断言：50k pps 下 tun-cake 的 pps 下降 ≤ 5%（相对 FIFO）；无 buffer 泄漏。
+
+**T5 TCP 终结**
+
+- gVisor terminator + `-L` 代理：客户端在 netns A，目标在 host/B。
+- 100/1000 并发长连接；`iperf3` 吞吐、`wrk`/`h2load` 请求率；握手速率；
+  连接建立 p99；keepalive/timeout 行为。
+- 单独测 gVisor 注入/出站路径的 CPU；不与转发基线混算。
+
+**T6 长稳**
+
+- 24h，10k 流，混合 TCP/UDP/ICMP；周期性增删路由/NAT/portmap。
+- 检查 RSS、goroutine 数、conntrack entry 数、fd 数、GC pause、错误计数。
+- 任何持续增长/泄漏视为失败。
+
+### 9.3 场景矩阵
+
+| ID | 场景 | 包长 | 流数 | 协议 | NAT | 队列 | 目标 |
+|---|---|---:|---:|---|---|---|---|
+| P1 | 纯转发 | 64B | 1 | UDP | 无 | FIFO | 50k pps, 0 丢 |
+| P2 | 纯转发 | 64B | 1000 | UDP | 无 | FIFO | 50k pps, 0 丢 |
+| P3 | SNAT44 | 64B | 1000 | UDP | SNAT | FIFO | 50k pps, 0 丢 |
+| P4 | SNAT44 | 1500B | 1000 | UDP | SNAT | FIFO | ≥ 500 Mbps |
+| P5 | TCP 转发 | 64B | 1000 | TCP SYN/ACK | 无 | FIFO | 50k pps |
+| P6 | ICMP 错误 | 64B | 100 | ICMP | 无 | FIFO | 10k pps, 限速正确 |
+| P7 | tun-cake | 64B | 1000 | UDP | SNAT | tun-cake | 50k pps -5% |
+| P8 | 大包 | 1500B | 100 | UDP | SNAT | FIFO | ≥ 1 Gbps（stretch） |
+| P9 | TCP 终结 | 1500B | 100/1000 | TCP | 无 | FIFO | 单独报告 |
+| P10 | 长稳 | 混合 | 10k | 混合 | SNAT | FIFO | 24h 无泄漏 |
+
+### 9.4 工具与方法
+
+- `go test -bench` + `benchstat`；每次提交跑微基准，nightly 跑 e2e。
+- `pprof`（CPU/heap/block/mutex）、`perf stat`（cycles/instructions/cache-misses）、
+  `perf record` 火焰图。
+- `tcpreplay`/`fwdbench replay` 做 pcap 回放；`sockperf`/`iperf3` 做 e2e；
+  `nstat`/`ss` 辅助观察。
+- 时间戳：ingress 在 `tunio.Read` 后立即取 `clock.Now()`；egress 在
+  `Write` 前取；sojourn = egress - ingress。不要用 pcap 墙钟做延迟断言。
+- 统计：fwdstack 暴露 `/debug/fwdstats`（HTTP/Unix socket）或 `fwdstack stats`
+  命令；测试脚本读取 JSON。
+- 可重复性：固定 CPU、关闭 turbo（如可）、`GOMAXPROCS=1`、`GOGC=100`；
+  记录内核版本、Go 版本、CPU 型号、TUN 模式（vnet hdr 开/关）。
+- 每个场景至少 3 次，报告 median + p99；异常值要保留原始数据。
+
+### 9.5 通过标准
+
+G1（必须全部满足）：
+
+1. P1/P2/P3 达到 50k pps，非 AQM 丢包 = 0，持续 60s。
+2. P1/P2/P3 的 p99 sojourn ≤ 2ms，p999 ≤ 5ms。
+3. 数据面 worker CPU ≤ 80%（单核）。
+4. P4 ≥ 500 Mbps；P8 ≥ 1 Gbps 为 stretch，不作为 G1 阻塞项。
+5. P7 tun-cake 相对 FIFO 的 pps 下降 ≤ 5%，无泄漏/崩溃。
+6. P10 24h 无 RSS/goroutine/fd 持续增长；conntrack 过期/回收正确。
+7. `go test -race ./...` 通过（数据面单 owner 也要通过 race 检测）。
+8. 所有 drop 都有原因计数；没有“静默丢包”。
+
+TCP 终结（W-13 验收，不阻塞 G1 转发）：
+
+1. 100 并发长连接 10 分钟无错误；1000 并发握手成功率 ≥ 99.9%。
+2. `-L` 代理吞吐 ≥ 100 Mbps（单流，loopback/TUN 环境）；p99 建连 ≤ 100ms。
+3. 连接关闭/半关闭/空闲超时行为符合 §7.1；无 fd/goroutine 泄漏。
+
+### 9.6 回归
+
+- PR CI：单元测试、`go vet`、`-race`（短）、微基准 smoke（不设硬阈值）。
+- Nightly：P1-P5 + P7，结果写 JSON 基线；相对基线回退 > 10% 失败并附
+  pprof/火焰图。
+- 发布前：P10 长稳 + 目标 Android 设备 smoke（TUN fd、NAT、portmap）。
+- 性能回归不允许用“环境抖动”解释；必须附至少 3 次测量和 CPU 频率记录。
+
+---
+
+## 10. D1-D3 复核
+
+### D1：Go；TUN 用 wireguard/tun —— **维持，补充约束**
+
+结论：维持。
+
+理由：
+
+- Go 的 GC 在“零每包分配 + 对象池 + 单 owner”的前提下可以满足 50k pps；
+  目标不是线速 10Gbps，而是移动 VPN 的小包转发。
+- `wireguard/tun` 是 MIT、成熟、支持 Linux/Android fd、批量写/GSO；隐藏在其
+  自有 `tunio.Device` 后，未来可替换。
+- 纯 Go 避免 cgo 的构建/调试/内存安全负担；gVisor 也是 Go，技术栈一致。
+
+补充约束/修正：
+
+1. **Android 语义**：D1 的“Linux TUN”应解释为 Linux + Android `VpnService` fd；
+   使用 `wireguard/tun` 的 `CreateUnmonitoredTUNFromFD` 等价能力。若产品必须
+   支持 iOS，需在阶段 2 评估 `tun_darwin`/NetworkExtension，不在 MVP 承诺。
+2. **批量/GSO**：没有 `IFF_VNET_HDR` 时 `BatchSize()==1`，`Read` 一次一个包；
+   50k pps 意味着 50k read syscall/s。必须实测；若成为瓶颈，启用 vnet hdr
+   （`wireguard/tun` 自动拆 GSO）并优化写批量。不能假设 TUN 读天然批量。
+3. **Go 版本**：README 写 Go 1.22+；实现时以 CI 最低版本为准，使用
+   `atomic.Uint64`、`netip`、`hash/maphash` 等稳定 API。不要依赖实验特性。
+4. **GC 调优**：热路径 `allocs/op=0` 是硬要求；若 p99 GC 抖动 > 500µs，
+   在部署层调 `GOGC`/`GOMEMLIMIT`，而不是改算法语义。
+
+### D2：TCP 栈自研 vs gvisor-netstack 嵌入 —— **修订为“嵌入但仅 TCP 终结”**
+
+结论：MVP 嵌入 gVisor；不自研。原预判“MVP 嵌入 gvisor，后续自研替换”方向正确，
+但需要加两个限定：
+
+1. **范围限定**：gVisor 只接管本地 TCP 终结，不接管转发快路径。
+2. **抽象限定**：`tcpterm.Stack` 是接口；gVisor 是可替换实现；自研评估有明确
+   退出条件（§6.6），不是永久路线。
+
+理由见 §6.2/§6.3。关键风险是 Android 构建与依赖体积；W-13 必须先做
+`GOOS=android` 的 build/benchmark spike，再全面集成。
+
+### D3：MVP 只做 IPv4 NAT；IPv6 透传 —— **维持，补充边界**
+
+结论：维持。
+
+补充：
+
+1. **IPv6 透传不是“什么都不做”**：仍要正确解析扩展头、递减 hop limit、查路由、
+   按 MTU 生成 ICMPv6 packet too big；否则 IPv6 流量会静默失败。
+2. **conntrack 对 IPv6 可选**：MVP 可以只对 IPv4 建 entry；但 `Tuple`/`Table`
+   必须地址族无关，阶段 2 打开 IPv6 跟踪不需要重写。
+3. **IPv6-only 场景限制**：如果 nexus 网络是 IPv6-only，MVP 的 NAT44 无法提供
+   地址共享；只能透传。必须在产品文档中写明，不能假装支持。
+4. **NAT66 不在 MVP**；阶段 2 评估 NAT66/NPTv6，接口预留（§5.5）。
+5. **IPv6 分片**：MVP 透传，不重组；如果目的为本机 TCP，gVisor 是否需要重组
+   要在 W-13 验证；若 gVisor 不支持，则本地 IPv6 TCP 暂不支持，明确报错。
+
+---
+
+## 11. 风险与未决问题
+
+| # | 风险/问题 | 影响 | 缓解/决策点 |
+|---|---|---|---|
+| R1 | tun-cake 是 `internal`，外部无法 import | W-15 插件无法直接挂载 | W-15 前导出公共 facade（§8.5）；否则 FIFO 先行，插件延后 |
+| R2 | gVisor 在 Android/目标架构的构建/运行 | D2 的实质风险 | W-13 先做 `GOOS=android` spike；失败则重新裁决 |
+| R3 | 50k pps 受 TUN syscall 限制 | G1 不达标 | 启用 vnet hdr/写批量；profile；必要时多队列/多核（G1 单核口径不变） |
+| R4 | conntrack 5 天 established 占用内存 | 移动端内存压力 | 默认值可配；按产品场景调小；MaxEntries/LRU |
+| R5 | NAT 端口耗尽/可预测性 | 连接失败/安全 | 随机探测、端口范围、监控 `PortExhausted`；未来 full-cone 模式 |
+| R6 | DNAT 到本机与 tcpterm 的交互 | 设计复杂/回包错误 | MVP 明确不支持；portmap 直接 bind 本地地址；未来单独设计 |
+| R7 | 多队列/乱序 | TCP 性能/正确性 | MVP 单队列；多队列按 FlowHash 保序；队列接口已带 FlowHash |
+| R8 | IPv6-only 网络 | 产品不可用 | D3 明确限制；阶段 2 NAT66/NPTv6 |
+| R9 | gVisor API 漂移 | 升级成本 | pin commit + vendor + 隔离 import；CI 检查 |
+| R10 | ICMP 错误放大 | 安全 | 限速、仅转发匹配 entry 的错误、默认不生成 unreachable |
+| R11 | 分片重组内存 DoS | 内存耗尽 | 有界表、超时、按源限速、最大分片数 |
+| R12 | 端口映射鉴权 | 安全 | 只绑 VPN 地址；-R 走 nexus ACL；MaxConns/限速 |
+
+未决问题（需要协调者/后续工作包裁决）：
+
+1. tun-cake 公共 facade 的 API 形态（§8.5）——W-15 前必须定。
+2. Android 上 gVisor 的可用性——W-13 spike。
+3. 端口映射 `-R` 的 nexus 协议（远端 listener vs 反向 dial）——W-14 与 nexus
+   团队对齐。
+4. 是否需要 IPv6 conntrack/NAT66 进入阶段 2——产品网络形态决定。
+5. 是否允许 DNAT 到本机 TCP（需要反向 NAT 关联）——MVP 明确不支持。
+
+---
+
+## 12. 实施计划（与总览 W-10..W-15 对齐）
+
+| 工作包 | 交付 | 依赖 | 验收 |
+|---|---|---|---|
+| W-02 骨架 | 目录/模块、`pkt`、`clock`、`config`、FIFO queue、fake TUN、CI | 本文 | `go build ./... && go vet ./...`；单元测试 |
+| W-10 帧收发与 IP | `tunio`、`ip`、`route`、分片重组、批量读写 | W-02 | IPv4/IPv6 解析、校验、转发；pcap 回放 |
+| W-11 ICMP + UDP | `icmp`、`udp`、本地终结、错误生成/限速 | W-10 | echo、unreachable、UDP 转发/本地；确定性测试 |
+| W-12 conntrack + NAT44 | `conntrack`、`nat`、超时/GC、端口分配、校验和 | W-10/11 | 双向 entry、TCP 状态、NAT 回包、分片、超时 |
+| W-13 用户态 TCP | `tcpterm` + gVisor adapter、listener/dialer | W-12 | 握手/数据/关闭/keepalive；100/1000 并发 |
+| W-14 端口映射 | `portmap` -L/-R、nexus Publisher | W-13 | 声明式 reconcile、半关闭、鉴权、统计 |
+| W-15 队列 + 性能 | tun-cake 适配、P1-P10 基线、nightly | W-10..14 | G1 50k pps、队列开销 ≤5%、长稳 |
+
+建议顺序：W-10 先做“无 NAT 纯转发”打通 TUN/路由；W-11 补本地协议；
+W-12 再接 conntrack/NAT；W-13 TCP 终结独立 spike；W-14 端口映射；
+W-15 先 FIFO 基线，再挂 tun-cake。每步都保持 `go build ./...` 与确定性测试绿。
+
+---
+
+## 13. 验收清单（W-01）
+
+- [x] 模块划分（ip/tcp/udp/icmp/conntrack/nat/portmap/queue）与 Go 接口草案。
+- [x] TCP 路线裁决（自研 vs gVisor 嵌入），给出明确结论、范围限定与退出条件。
+- [x] NAT 连接跟踪表设计（tuple、key、hash、分片、超时、GC、容量、TCP 状态）。
+- [x] 队列插件接口（tun-cake 挂载点、所有权、批处理、适配与前置条件）。
+- [x] 性能基线测试方案（目标口径、拓扑、矩阵、工具、通过标准、回归）。
+- [x] 复核 D1-D3，明确“维持/修订”及补充约束。
+- [x] 风险/未决问题、实施计划、跨仓库依赖（tun-cake public facade）已列出。
+- [ ] 协调者验收；W-02 按本文接口落地。
+
+---
+
+## 14. 参考
+
+- gVisor netstack 架构与独立复用说明：
+  <https://gvisor.dev/docs/architecture_guide/networking/>
+- gVisor `tcpip.Stack` / `NetworkProtocol` / `TransportProtocol` /
+  `LinkEndpoint` / `QueueingDiscipline` 源码：
+  <https://github.com/google/gvisor/tree/master/pkg/tcpip>
+- gVisor TCP 协议选项（SACK/RACK/CUBIC/Reno、buffer、keepalive）：
+  `pkg/tcpip/transport/tcp/protocol.go`
+- gVisor `gonet`（`net.Listener`/`net.Conn` 适配）：
+  `pkg/tcpip/adapters/gonet/gonet.go`
+- gVisor channel link endpoint：
+  `pkg/tcpip/link/channel/channel.go`
+- gVisor FIFO qdisc（`QueueingDiscipline` 参考实现）：
+  `pkg/tcpip/link/qdisc/fifo/fifo.go`
+- lwIP 官方文档与源码（raw API、pbuf、tcp_pcb、单线程模型）：
+  <https://www.nongnu.org/lwip/2_1_x/index.html>
+  <https://github.com/lwip-tcpip/lwip>
+- Linux netfilter conntrack sysctl/超时语义：
+  <https://docs.kernel.org/networking/nf_conntrack-sysctl.html>
+- conntrack-tools 手册（conntrack 状态、expectation、NAT 语义）：
+  <https://conntrack-tools.netfilter.org/manual.html>
+- `wireguard/tun` Device 接口（批量读写/GSO、Linux/Android fd）：
+  <https://github.com/WireGuard/wireguard-go/tree/master/tun>
+- tun-cake 设计（Engine 接口、单 goroutine、Cobalt/DRR/shaper）：
+  `/home/appen/repos/tun-cake/docs/DESIGN.md`（同组织仓库）
+- RFC 791（IPv4）、RFC 792（ICMP）、RFC 793/9293（TCP）、RFC 768（UDP）、
+  RFC 1624（增量校验和）、RFC 4443（ICMPv6）、RFC 8200（IPv6）。
+
+---
+
+## 附录 A：关键不变量（实现时必须断言/测试）
+
+1. 任一入站包最多创建一个 conntrack entry；正向/反向包命中同一 entry。
+2. `Entry.KeyReply == NAT(Entry.Reply)`；`Entry.KeyOrig == Entry.Orig`（NAT 前）。
+3. 同一 `(proto, extIP, port)` 在任一时刻最多被一个 active NAT 映射占用。
+4. 队列成功入队后，buffer 所有权归队列；任何路径不得双重 `Put`。
+5. `Entry.LastSeen`、`Packets/Bytes` 的更新不要求写锁；状态迁移必须写锁。
+6. 分片包在 conntrack/NAT 前必须完整；NAT 后分片共享同一 L4 校验和。
+7. `NextDeadline` 返回后，`Dequeue(now)` 在 deadline 之前不得返回“本应等待”的包
+   （shaper 语义）；空队列返回 nil。
+8. TCP 终结四元组不会被转发快路径再次处理；`MatchTCP` 与 `Inject` 之间不能有
+   窗口导致包被两边同时接受。
+9. 任何丢弃都必须有 `DropReason` 计数；不允许静默丢包。
+10. 关闭时所有 goroutine 退出、所有 buffer 归还 pool、所有 NAT 端口释放。
+
+## 附录 B：默认配置建议（MVP）
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `conntrack.max_entries` | 65536 | 移动端可降到 16384 |
+| `conntrack.gc_interval` | 1s | |
+| `conntrack.tcp_loose` | true | 断线重连接管 |
+| `conntrack.tcp_liberal` | false | |
+| `conntrack.tcp_established_timeout` | 432000s | 可调小 |
+| `nat.port_min/max` | 1024/65535 | |
+| `nat.mode` | endpoint-dependent | 冲突少；full-cone 后续 |
+| `queue.kind` | fifo | tun-cake 可选 |
+| `queue.limit` | 10240 | 与 CAKE/fq_codel 默认一致 |
+| `icmp.rate` | 100/s, burst 100 | 防放大 |
+| `tcpterm.max_conns` | 1024 | 移动端可调 |
+| `tcpterm.recv/send_buffer` | 1MB/1MB | 上限 4MB |
+| `frag.max_entries` | 1024 | |
+| `frag.timeout` | 30s | |
+| `ingress_queue` | 1024 包 | 满则丢新包 |
+| `worker_count` | 1/接口 | 多队列阶段 2 |
+
+---
+
+*本文为 W-01 设计评审稿。实现中出现与本文不一致的行为，必须在 PR/进度中说明，
+并由协调者决定是修订设计还是修订实现。*
