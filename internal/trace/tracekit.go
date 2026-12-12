@@ -364,12 +364,23 @@ func (t *Tracer) degradeStorage(err error) bool {
 }
 
 // Close stops the writer, drains pending events and closes the segment.
+//
+// In memory-only mode (Path "-", or a storage probe that degraded at startup)
+// t.dir is empty and tracekit has no writer goroutine or open segment. We must
+// not call tracekit's Close there: it drains the ring through openSegmentLocked
+// without the dir=="" guard that Flush honours, producing
+// "/tracekit-<...>.ndjson" in the filesystem root (EACCES for unprivileged
+// users, a stray file for root). Skipping Close keeps the events in the ring
+// for Snapshot and leaves disk-backed Close untouched.
 func (t *Tracer) Close() error {
 	if t == nil || t.tk == nil {
 		return nil
 	}
 	t.closeOnce.Do(func() {
 		t.EmitRoot(LevelInfo, "trace.stop")
+		if t.dir == "" {
+			return
+		}
 		t.closeErr = t.tk.Close()
 	})
 	return t.closeErr

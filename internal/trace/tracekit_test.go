@@ -141,6 +141,63 @@ func TestMemoryOnlyPath(t *testing.T) {
 	}
 }
 
+// segmentPaths returns the tracekit segment files present in dir as a set, so
+// tests can assert that a code path created no new segments.
+func segmentPaths(t *testing.T, dir string) map[string]struct{} {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, "tracekit-*.ndjson"))
+	if err != nil {
+		t.Fatalf("glob %s: %v", dir, err)
+	}
+	set := make(map[string]struct{}, len(matches))
+	for _, m := range matches {
+		set[m] = struct{}{}
+	}
+	return set
+}
+
+// TestMemoryOnlyCloseWritesNoSegments pins the regression behind
+// TestContractFaultRecoveryReachesTrace: Path "-" is memory-only, so Close must
+// not create tracekit segments in the working directory or the filesystem
+// root. tracekit v0.1.0's Close drains the ring even when Dir is empty, which
+// openSegmentLocked turns into "/tracekit-<...>.ndjson" — EACCES for
+// unprivileged users and a stray root file for root.
+func TestMemoryOnlyCloseWritesNoSegments(t *testing.T) {
+	work := t.TempDir()
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(work); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(prev) })
+
+	rootBefore := segmentPaths(t, string(filepath.Separator))
+
+	tr, err := New(Config{Path: "-", Component: "fwdstack", Capacity: 64})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tr.EmitRoot(LevelInfo, "memory.close.event", Str("k", "v"))
+	if err := tr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Memory-only Close must keep events in the ring, not spill them to disk.
+	if got := len(tr.Snapshot()); got == 0 {
+		t.Fatal("memory-only tracer lost events after Close")
+	}
+	if got := segmentPaths(t, work); len(got) != 0 {
+		t.Fatalf("memory-only Close wrote segments in working directory: %v", got)
+	}
+	for path := range segmentPaths(t, string(filepath.Separator)) {
+		if _, existed := rootBefore[path]; !existed {
+			t.Fatalf("memory-only Close wrote segment in filesystem root: %s", path)
+		}
+	}
+}
+
 func TestDirectoryPathIsConfigurable(t *testing.T) {
 	dir := t.TempDir()
 	tr, err := New(Config{Path: dir})
