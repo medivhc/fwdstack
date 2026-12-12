@@ -118,6 +118,7 @@ for {
 | [docs/FAQ.md](docs/FAQ.md) | 常见问题与故障排查 |
 | [docs/TCP-TERM.md](docs/TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [docs/TRACE.md](docs/TRACE.md) | tracekit 事件与 NDJSON 查询 |
+| [docs/RELIABILITY.md](docs/RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字与回归基线 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 总体设计与决策记录 |
 
