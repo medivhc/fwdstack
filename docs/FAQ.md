@@ -80,9 +80,10 @@ func (e *Engine) Ingest(...) Verdict { panic(errs.ErrNotImplemented) }
 
 ### Q7：最低 Go 版本是多少？
 
-`go.mod` 声明 `go 1.22`。CI/开发机建议使用 1.22 或更新版本。`tunio` 的 TUN
-实现只支持 Linux；其它平台会得到
-`tunio: TUN devices are only implemented on linux`。
+`go.mod` 声明 `go 1.22`。CI/开发机建议使用 1.22 或更新版本。`tunio` 支持
+Linux TUN、Windows Wintun 和 Android VpnService fd；其它平台可编译，但
+`tunio.Open`/`FromFD` 会返回明确错误。平台差异见
+[PLATFORMS.md](PLATFORMS.md)。
 
 ### Q8：构建时找不到 `medivhc/tracekit`？
 
@@ -333,10 +334,12 @@ tracekit 使用不可变分段文件，不做原地追加。详见
 
 ## 8. 其它
 
-### Q33：支持 Windows/macOS 吗？
+### Q33：支持 Windows/Android/macOS 吗？
 
-数据面目标是 Linux。`tunio` 在非 Linux 平台返回明确错误；Windows/macOS 不在
-当前范围内。
+Windows（Wintun）和 Android（VpnService fd）已支持数据面收发；Linux 仍是
+主要开发和发布平台。Windows 需要外部 `wintun.dll`，Android 只能嵌入应用并
+传入 `VpnService` fd；完整说明见 [PLATFORMS.md](PLATFORMS.md)。macOS 不在
+当前范围内，可编译但没有 TUN 后端。
 
 ### Q34：发现文档与实现不一致怎么办？
 

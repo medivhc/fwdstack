@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -24,6 +25,9 @@ func Load(path string) (Config, error) {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Config{}, fmt.Errorf("config %s: no such file or directory: %w", path, err)
+		}
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
 	if info.IsDir() {

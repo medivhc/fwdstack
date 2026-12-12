@@ -37,8 +37,8 @@
 
 | 项 | 要求 |
 |---|---|
-| OS | Linux；`internal/tunio` 非 Linux 平台会返回明确错误 |
-| 架构 | Go 支持的 linux/amd64、linux/arm64 等 |
+| OS | Linux / Windows（Wintun）/ Android（VpnService fd）；平台矩阵见 [PLATFORMS.md](PLATFORMS.md) |
+| 架构 | Linux amd64/arm64、Windows amd64、Android arm64；Go 支持的其它架构可构建但无 TUN 后端 |
 | Go | 1.22+（`go.mod` 声明 `go 1.22`） |
 | TUN | 存在 `/dev/net/tun`，内核启用 `CONFIG_TUN` |
 | 权限 | 打开/配置 TUN 需要 root 或 `CAP_NET_ADMIN` |
@@ -142,11 +142,16 @@ ip addr show tun0
 注意：
 
 - `tunio.Open` 只负责 TUN 设备和 MTU；地址、路由和转发开关需要外部配置。
+- Windows 使用 `tunio.Open`（Wintun），需要同架构 `wintun.dll`；Android 不能
+  直接 `Open`，必须把 `VpnService.establish()` 返回的 fd 交给
+  `tunio.FromVpnService`。安装、结构体字段和平台差异见
+  [PLATFORMS.md](PLATFORMS.md)。
+- `tunio.FromFD` 用于接管已有 TUN fd（Linux 测试与 Android VpnService）；
+  Android 网络重建时用 `tunio.VpnDevice.ReplaceFD` 换 fd，不要重建整个栈。
 - 当前 `BatchSize()` 固定返回 1，MVP 没有多队列 TUN。
-- `VnetHdr: true` 时，`tunio.Read` 会剥掉 virtio-net header，`Write` 会补回；
-  上层始终看到完整 IP 包。
-- `tunio.FromFD` 用于接管已有 TUN fd（例如 Android `VpnService`）；实现位于
-  `tunio_linux.go`，非 Linux 平台没有实现。
+- Linux 上 `VnetHdr: true` 时，`tunio.Read` 会剥掉 virtio-net header，`Write`
+  会补回；上层始终看到完整 IP 包。Windows/Android 后端是 packet-oriented，
+  `VnetHdr: true` 会返回明确错误。
 
 手工验证 TUN 收发的最小 Go 程序只需调用 `Open`、`Read`、`Write` 和
 `Close`；完整接口定义见 `internal/tunio/tunio.go`。

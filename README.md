@@ -1,6 +1,7 @@
 # fwdstack
 
-fwdstack 是一个面向 Linux TUN 的 Go 用户态 L3/L4 网络栈。它把 IP
+fwdstack 是一个面向 Linux TUN、Windows Wintun 与 Android VpnService 的 Go 用户态
+L3/L4 网络栈。它把 IP
 解析/校验、IPv4 分片重组、路由、ICMP/UDP 本地处理、TCP 终结，以及规划中的
 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是在单个进程内完成手机
 VPN、边缘网关或容器网络的数据面。
@@ -22,7 +23,7 @@ VPN、边缘网关或容器网络的数据面。
 
 | 能力 | 状态 | 入口 |
 |---|---|---|
-| Linux TUN 打开、单包读写、`IFF_VNET_HDR`、已有 fd 接管 | 可用 | `internal/tunio` |
+| 平台 TUN 打开、单包读写、`IFF_VNET_HDR`、已有 fd 接管 | 可用 | `internal/tunio`（Linux TUN、Windows Wintun、Android VpnService fd） |
 | 包缓冲与固定上限缓冲池 | 可用 | `internal/pkt` |
 | IPv4/IPv6 解析、IPv4 校验和、IPv4 分片重组 | 可用 | `internal/ip` |
 | 最长前缀路由表 | 可用 | `internal/route` |
@@ -53,7 +54,9 @@ VPN、边缘网关或容器网络的数据面。
 
 ## 快速开始
 
-要求 Go 1.22+；TUN 相关代码只支持 Linux。下面除 `sudo ./scripts/e2e-product.sh`
+要求 Go 1.22+；TUN 相关代码支持 Linux、Windows（Wintun）和 Android
+（VpnService fd），平台差异、安装与限制见 [docs/PLATFORMS.md](docs/PLATFORMS.md)。
+下面除 `sudo ./scripts/e2e-product.sh`
 外都不需要 root/TUN；P10 文档巡检已在 2026-12-12（commit `194c431`）按顺序
 完整走通这些命令。
 
@@ -183,6 +186,7 @@ for {
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 | [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署/运行指南、TUN 与权限、目标启动顺序 |
+| [docs/PLATFORMS.md](docs/PLATFORMS.md) | Linux/Windows/Android TUN 后端、安装、路径/权限/信号差异与 CI 矩阵 |
 | [docs/TCP-FORWARDING.md](docs/TCP-FORWARDING.md) | TCP 终结、`-L/-R`、TCP 参数配置示例 |
 | [docs/FAQ.md](docs/FAQ.md) | 常见问题与故障排查 |
 | [docs/TCP-TERM.md](docs/TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
@@ -201,7 +205,7 @@ for {
 ```
 cmd/fwdstack/              配置检查 CLI（daemon 尚未总装）
 examples/                  可直接校验的示例配置
-internal/tunio/            Linux TUN 适配
+internal/tunio/            平台 TUN 适配（Linux TUN / Windows Wintun / Android VpnService fd）
 internal/pkt/              包缓冲与池
 internal/ip/               IP 解析、校验和、分片重组
 internal/route/            路由表
@@ -238,7 +242,9 @@ docs/                      设计与使用文档
 - 转发面 IPv6 只计划做透传；MVP 不做 NAT66/NAT64，也没有 IPv6 分片重组。
   native TCP 可以处理 IPv6 连接，但不改变转发面的上述限制。
 - gVisor adapter 仍是 stub；native TCP 是当前唯一可用的终结实现。
-- `internal/tunio` 只支持 Linux；非 Linux 平台会返回明确错误。
+- `internal/tunio` 提供 Linux TUN、Windows Wintun 和 Android VpnService fd 三种
+  后端；Windows 需要外部 `wintun.dll`，Android 只能通过 `FromVpnService` 接入，
+  详见 [docs/PLATFORMS.md](docs/PLATFORMS.md)。
 - `bench/` 基准使用假时钟和内存 sink，不能替代真实 TUN/网卡端到端压测；
   真实 TUN 三路径验收不等于生产容量承诺，见 [docs/E2E.md](docs/E2E.md)。
 - P7 混沌演练是确定性库级演练，不模拟内核/网卡/云网络故障；真实 `tc netem`、

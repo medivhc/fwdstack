@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/platform"
 	"github.com/medivhc/fwdstack/internal/version"
 )
 
@@ -25,19 +27,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	var (
-		configPath  string
-		checkConfig bool
-		printConfig bool
-		showVersion bool
+		configPath   string
+		checkConfig  bool
+		printConfig  bool
+		showVersion  bool
+		platformInfo bool
 	)
 	fs.StringVar(&configPath, "config", "", "YAML configuration file")
 	fs.BoolVar(&checkConfig, "check-config", false, "validate the configuration and exit")
 	fs.BoolVar(&printConfig, "print-config", false, "print the effective configuration and exit")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
+	fs.BoolVar(&platformInfo, "platform-info", false, "print platform, TUN backend and directory information and exit")
 	fs.Usage = func() {
 		out := fs.Output()
 		fmt.Fprintln(out, "usage: fwdstack -config <file> [-check-config|-print-config]")
 		fmt.Fprintln(out, "       fwdstack -version")
+		fmt.Fprintln(out, "       fwdstack -platform-info")
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "fwdstack loads and validates YAML configuration. The forwarding data")
 		fmt.Fprintln(out, "plane is not implemented in this build, so no traffic is processed.")
@@ -59,6 +64,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if showVersion {
 		fmt.Fprintf(stdout, "fwdstack %s\n", version.Full())
+		return 0
+	}
+	if platformInfo {
+		printPlatform(stdout)
 		return 0
 	}
 	if checkConfig && printConfig {
@@ -97,4 +106,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func printError(w io.Writer, err error) {
 	fmt.Fprintf(w, "fwdstack: %v\n", err)
+}
+
+func printPlatform(w io.Writer) {
+	info := platform.Current()
+	fmt.Fprintf(w, "goos=%s\ngoarch=%s\ncgo=%t\ntun_backend=%s\nvnet_hdr=%t\nprivileges=%s\nconfig_dir=%s\nstate_dir=%s\nshutdown_signals=%s\n",
+		info.GOOS, info.GOARCH, info.CGOEnabled, info.TUNBackend, info.VnetHdr,
+		info.Privileges, info.ConfigDir, info.StateDir, strings.Join(info.ShutdownSignals, ","))
 }

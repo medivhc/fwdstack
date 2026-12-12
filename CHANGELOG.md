@@ -5,6 +5,14 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+### Added
+
+- W-40 跨平台：Windows Wintun packet-ring 后端（纯 Go syscall，无 cgo）、Android
+  `VpnService` fd 接入与 `ReplaceFD` 生命周期重建、共享
+  `internal/tunio/tundev` 包边界封装、Windows QPC 单调时钟、
+  `-platform-info` 平台差异输出、`scripts/cross-check.sh` 与
+  windows/amd64、android/arm64 CI 矩阵；新增 `docs/PLATFORMS.md`。
+
 ### Changed
 
 - P10 文档迭代：按 README 快速开始完整走通构建/测试、配置校验、发布归档、
