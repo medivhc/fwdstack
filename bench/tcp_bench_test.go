@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"fmt"
 	"io"
 	"net/netip"
 	"runtime"
@@ -101,6 +102,10 @@ func BenchmarkTCPManyConnections(b *testing.B) {
 // with concurrent connections. Each worker owns its engines, so the benchmark
 // shows scaling across cores rather than lock contention on one stack.
 func BenchmarkTCPConcurrentThroughput(b *testing.B) {
+	benchmarkTCPConcurrentThroughput(b, runtime.GOMAXPROCS(0), 1460)
+}
+
+func benchmarkTCPConcurrentThroughput(b *testing.B, workers, size int) {
 	type worker struct {
 		cli *tcpStack
 		srv *tcpStack
@@ -108,21 +113,21 @@ func BenchmarkTCPConcurrentThroughput(b *testing.B) {
 		sc  tcpterm.Conn
 	}
 
-	n := runtime.GOMAXPROCS(0)
-	pairs := make([]worker, n)
+	pairs := make([]worker, workers)
 	for i := range pairs {
 		pairs[i].cli = newTCPStack(b, nil)
 		pairs[i].srv = newTCPStack(b, nil)
 		pairs[i].cc, pairs[i].sc = establishTCP(b, pairs[i].cli, pairs[i].srv, clientAddr, serverAddr)
 	}
 	defer func() {
+		b.StopTimer()
 		for i := range pairs {
 			closeTCPStack(b, pairs[i].cli)
 			closeTCPStack(b, pairs[i].srv)
 		}
 	}()
 
-	payload := make([]byte, 1460)
+	payload := make([]byte, size)
 	var next int32 = -1
 
 	b.SetBytes(int64(len(payload)))
@@ -157,4 +162,22 @@ func BenchmarkTCPConcurrentThroughput(b *testing.B) {
 		}
 	})
 	b.StopTimer()
+}
+
+// BenchmarkTCPConcurrentScaling reports aggregate throughput as the number of
+// independent worker connections grows. GOMAXPROCS is scoped to each
+// sub-benchmark so the RunParallel worker count matches the label.
+func BenchmarkTCPConcurrentScaling(b *testing.B) {
+	maxProcs := runtime.GOMAXPROCS(0)
+	for _, n := range []int{1, 2, 4, 8, 16, 20} {
+		if n > maxProcs {
+			continue
+		}
+		n := n
+		b.Run(fmt.Sprintf("workers=%d", n), func(b *testing.B) {
+			old := runtime.GOMAXPROCS(n)
+			defer runtime.GOMAXPROCS(old)
+			benchmarkTCPConcurrentThroughput(b, n, 1460)
+		})
+	}
 }

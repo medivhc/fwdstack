@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
@@ -69,18 +70,49 @@ func (q *packetQueue) send(b *pkt.Buffer) error {
 
 func (q *packetQueue) take() []*pkt.Buffer {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	out := q.pkts
 	q.pkts = nil
+	q.mu.Unlock()
+	// Drop one wakeup token for the batch we just removed. The check in
+	// waitTimeout tolerates any remaining stale token.
+	select {
+	case <-q.notif:
+	default:
+	}
 	return out
 }
 
 func (q *packetQueue) wait(tb testing.TB) {
 	tb.Helper()
-	select {
-	case <-q.notif:
-	case <-time.After(5 * time.Second):
-		tb.Fatal("timed out waiting for an outbound packet")
+	if err := q.waitTimeout(5 * time.Second); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+// waitTimeout waits until at least one packet is queued. It verifies the queue
+// length rather than trusting the notification channel alone, so a stale
+// wakeup token left by a previous handshake cannot be mistaken for a packet.
+func (q *packetQueue) waitTimeout(d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for {
+		q.mu.Lock()
+		n := len(q.pkts)
+		q.mu.Unlock()
+		if n > 0 {
+			return nil
+		}
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return fmt.Errorf("timed out waiting for an outbound packet")
+		}
+		wait := 10 * time.Millisecond
+		if remain < wait {
+			wait = remain
+		}
+		select {
+		case <-q.notif:
+		case <-time.After(wait):
+		}
 	}
 }
 

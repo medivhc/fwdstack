@@ -1,6 +1,6 @@
 # 基准测试（docs/benchmarks.md）
 
-> 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线。
+> 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 
@@ -25,6 +25,19 @@ GOMAXPROCS=1 taskset -c 19 \
 GOMAXPROCS=20 taskset -c 0-19 \
   go test ./bench/ -run '^$' -bench BenchmarkTCPConcurrentThroughput \
   -benchmem -benchtime=2s -count=7
+
+# P2 TCP 建连/payload/缓冲区场景（串行）
+GOMAXPROCS=1 taskset -c 19 go test ./bench/ -run '^$' \
+  -bench 'BenchmarkTCPConnect|BenchmarkTCPPayloadSizes|BenchmarkTCPBufferSizes|BenchmarkTCPStackComparison' \
+  -benchmem -benchtime=2s -count=5
+
+# P2 并行建连与并发扩展（并行）
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench/ -run '^$' \
+  -bench 'BenchmarkTCPConnect/WarmStackParallel|BenchmarkTCPConcurrentScaling' \
+  -benchmem -benchtime=2s -count=7
+
+# 确认 gVisor 对照状态（当前适配器为 stub）
+go test ./bench/ -run '^$' -bench BenchmarkTCPStackComparison -benchtime=1x -v
 ```
 
 `go test ./...` 不会执行基准，必须显式给 `-bench`。建议在空闲机器上运行，
@@ -42,7 +55,7 @@ GOMAXPROCS=20 taskset -c 0-19 \
 | Go | go1.23.1；仓库 `go.mod` 声明 go 1.22（`GOTOOLCHAIN=auto`） |
 | 单核测量 | `GOMAXPROCS=1 taskset -c 19`，默认 `GOGC` |
 | 并行测量 | `GOMAXPROCS=20 taskset -c 0-19`，默认 `GOGC` |
-| 采样方式 | `-benchtime=2s -count=7 -benchmem`，表中为 7 轮中位数 |
+| 采样方式 | P1 与 P2 并行/扩展为 `-benchtime=2s -count=7`；P2 串行场景为 `-benchtime=2s -count=5`，表中为中位数 |
 | 机器负载 | 运行时空闲负载约 2.2（`/proc/loadavg`），非独占机器 |
 
 说明：`forward.Engine.Ingest` 目前仍是 `ErrNotImplemented`，完整路由/NAT/TUN
@@ -79,7 +92,99 @@ ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和�
   payload 拷贝的成本都计入 10 次分配。
 - ICMP/UDP 基准的 sink 直接丢弃或不保留报文，仅测量处理与本地入队/出队。
 
-## 4. TCP 终结层历史基准（W-13）
+## 4. TCP 建连与吞吐场景（P2）
+
+P2 把 TCP 终结层基准拆成建连、payload、缓冲区和并发扩展四组。所有 TCP 场景
+仍使用假时钟和内存 sink，不经过 TUN、系统调用或真实网卡。
+
+### 4.1 建连/关闭
+
+| 场景 | 覆盖路径 | ns/op | 建连/秒 | B/op | allocs/op |
+|---|---|---:|---:|---:|---:|
+| `BenchmarkTCPConnect/ColdStack` | 每次迭代新建 engine 对，握手 + Accept + FIN 关闭 + engine 关闭 | 40,762 | 24,533 | 9,896 | 124 |
+| `BenchmarkTCPConnect/WarmStack` | 复用 engine，单线程完成握手 + Accept + FIN 关闭 | 23,104 | 43,283 | 4,200 | 64 |
+| `BenchmarkTCPConnect/WarmStackParallel` | 20 个 worker，各自复用 engine，并行握手 + 关闭 | 1,607 | 622,277 | 4,200 | 64 |
+
+说明：
+
+- `ColdStack` 包含建/关 engine、listener 和连接的全部成本，适合观察连接生命周期
+  总开销；`WarmStack` 隔离掉 engine 初始化，反映每连接成本。
+- `WarmStackParallel` 的 `ns/op` 是 20 个 worker 下的墙钟均值，建连/秒为聚合值；
+  相对单线程 `WarmStack` 提升约 **14.4 倍**，说明握手路径本身可并行扩展。
+- 每次关闭都走完整 FIN/ACK 并推进假时钟回收 TIME_WAIT，避免流表随迭代增长。
+- 建连数字包含测试 harness 的 goroutine、channel、`time.After` 和 `Accept` context
+  开销；它们不属于 TCP 栈本身，但在各场景中基本固定，仍适合做相对回归比较。
+  绝对握手成本应参考第 5 节 `BenchmarkHandshake` 与后续去掉 harness 的细分基准。
+
+### 4.2 吞吐：payload 大小
+
+单连接、固定单核（`GOMAXPROCS=1 taskset -c 19`），每轮写一个 payload 并读回。
+大于拥塞窗口的 payload 通过多次 deliver/read 轮次排空。
+
+| payload | ns/op | 吞吐 | B/op | allocs/op |
+|---:|---:|---:|---:|---:|
+| 64 B | 1,970 | 32.49 MB/s | 592 | 12 |
+| 256 B | 2,318 | 110.45 MB/s | 1,376 | 12 |
+| 512 B | 2,688 | 190.47 MB/s | 2,400 | 12 |
+| 1,024 B | 3,564 | 287.32 MB/s | 4,512 | 12 |
+| 1,460 B (MSS) | 4,338 | 336.55 MB/s | 6,432 | 12 |
+| 4,096 B | 11,691 | 350.36 MB/s | 19,384 | 32 |
+| 8,192 B | 24,419 | 335.47 MB/s | 54,784 | 58 |
+| 65,536 B | 188,772 | 347.17 MB/s | 497,021 | 354 |
+
+说明：64 B 小包只有 32.49 MB/s，但 1,970 ns 已接近每段固定成本；4 KiB 以上
+稳定在约 335–350 MB/s。分配随段数线性增长（每段约 6.4 KiB、12 次分配），
+说明单连接吞吐主要被每段构包/缓冲分配限制，而不是 payload 拷贝本身。
+
+### 4.3 吞吐：缓冲区大小
+
+固定 8 KiB payload，只改变每连接 `SendBuffer`/`RecvBuffer`：
+
+| 缓冲区 | ns/op | 吞吐 | B/op | allocs/op |
+|---:|---:|---:|---:|---:|
+| 16 KiB | 24,144 | 339.30 MB/s | 54,920 | 61 |
+| 64 KiB | 24,859 | 329.54 MB/s | 54,920 | 61 |
+| 256 KiB | 24,246 | 337.87 MB/s | 54,784 | 58 |
+| 1 MiB | 24,378 | 336.04 MB/s | 54,784 | 58 |
+
+16 KiB–1 MiB 范围内吞吐差异在噪声内（约 329–339 MB/s）。在当前无 RTT 的
+回环基准里，接收/发送缓冲大小不是吞吐杠杆；每段分配和构包成本更值得优化。
+
+### 4.4 并发扩展
+
+每个 worker 拥有独立的 client/server engine 和一条连接。`workers=N` 子基准
+把进程 `GOMAXPROCS` 临时设为 N；进程亲和性为 0-19，下表为 7 轮中位数。
+
+| workers | ns/op | 聚合吞吐 | 相对 1 worker | B/op | allocs/op |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 2,172 | 672.19 MB/s | 1.00x | 6,432 | 12 |
+| 2 | 1,384 | 1,054.91 MB/s | 1.57x | 6,432 | 12 |
+| 4 | 1,127 | 1,295.47 MB/s | 1.93x | 6,432 | 12 |
+| 8 | 1,396 | 1,045.85 MB/s | 1.56x | 6,432 | 12 |
+| 16 | 1,756 | 831.44 MB/s | 1.24x | 6,432 | 12 |
+| 20 | 2,059 | 709.08 MB/s | 1.05x | 6,432 | 12 |
+
+说明：扩展曲线在 4 个 worker 达到峰值（1,295 MB/s），之后回落；20 个 worker
+只剩 1.05x。每个 worker 仍固定 12 次分配/6,432 B/op，说明瓶颈是堆分配、GC
+和内存带宽，而不是 CPU 核数不足。另注意 1 worker 子基准的亲和性是 0-19，
+与 4.2/4.3 固定 CPU 19 的单核数字不可直接比较。
+
+### 4.5 与 gVisor 对照
+
+`BenchmarkTCPStackComparison` 预留了 native 与 gVisor 的并排入口：
+
+| stack | 状态 | ns/op | 吞吐 | B/op | allocs/op |
+|---|---|---|---:|---:|---:|
+| native | 已测量（1460B） | 4,475 | 326.26 MB/s | 6,432 | 12 |
+| gVisor | **跳过** | — | — | — | — |
+
+`internal/tcpterm/gvisor.New` 当前仍返回 `errs.ErrNotImplemented`，因此
+`BenchmarkTCPStackComparison/gvisor` 输出 `SKIP`，没有可用的对照数字。要得到
+真实 gVisor 数据，需先实现 adapter（引入并 pin `gvisor.dev/gvisor`、接通
+netstack 的 Inject/Sink/listener/dialer），这超出本基准分支范围；本次不编造
+gVisor 数字。adapter 落地后可直接复用同一入口补齐该行。
+
+## 5. TCP 终结层历史基准（W-13）
 
 | 基准 | 覆盖路径 | ns/op | 吞吐 | B/op | allocs/op |
 |---|---|---:|---:|---:|---:|
@@ -97,19 +202,28 @@ ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和�
 - 数据回环每轮处理一个 MSS；`SetBytes` 只统计算子载荷，不包含 TCP/IP 头。
 - 解析基准零分配；构造基准的 2 次分配来自报文缓冲和 `pkt.Buffer`。
 
-## 5. 优化建议
+## 6. 优化建议
 
-基于 P1 的实测数字，按收益排序：
+基于 P1/P2 的实测数字，按收益排序：
 
-1. **统一出站报文池化，优先消除 `pkt.Buffer` 和报文存储分配。**
+1. **统一出站报文池化，并用 per-P 缓存削掉并发扩展的分配热点。**
    TCP 单连接每次往返仍有 12 次分配、6,432 B/op；ICMP Echo 3 次/240 B，
    ICMP 错误 5 次/224 B；UDP 本地投递 2 次/1,344 B；分片重组 10 次/12,056 B。
    TCP 构建和解析本身很快（2,940 MB/s、2,144 MB/s），说明热路径主要成本在
-   报文缓冲分配而非协议计算。建议把 TUN 出口、ICMP 回复、UDP 发送和 TCP
-   构段统一到有界 `pkt.Pool`（或每 worker 的出站环），在 sink 归还后再复用。
-   预期热路径 `allocs/op` 降到 0–1，GC 压力随连接数线性增长的问题会明显缓解。
+   报文缓冲分配而非协议计算。并发扩展峰值出现在 4 worker（1,295 MB/s），
+   20 worker 回落到 709 MB/s（仅 1.05x），且每 worker 的分配数不变，进一步
+   指向堆分配/GC/内存带宽。建议把 TUN 出口、ICMP 回复、UDP 发送和 TCP 构段
+   统一到有界 `pkt.Pool`，并用 per-P 空闲缓存减少跨 P 争用；之后再按流哈希
+   分片连接表、把出口改为每 worker 的 SPSC 队列。
 
-2. **重写分片重组的存储与完成判定，去掉逐字节开销。**
+2. **减少小包路径的每段固定成本，优先做同流写合并。**
+   64 B payload 只有 32.49 MB/s，但 `ns/op` 已达 1,970 ns；256 B/512 B 也只有
+   110/190 MB/s，而 4 KiB 以上稳定在约 335–350 MB/s。小包瓶颈是每段构包、
+   校验和、入队和 12 次分配，而不是字节拷贝。建议在 portmap/应用写入侧做
+   同流短写聚合，或在 `Write` 前排空已有待发数据、合并到不超过 MSS 的段，
+   减少段数和每段固定开销；同时配合建议 1 把每段分配降下来。
+
+3. **重写分片重组的存储与完成判定，去掉逐字节开销。**
    2 片共 1960 B 的分片重组耗时 6,274 ns、12,056 B/op、10 次分配，有效吞吐
    仅 312.42 MB/s；相比之下 1200 B UDP 本地投递是 956.8 ns、1,344 B/op、
    1,254.16 MB/s。主要成本来自每片 payload 的 `append` 拷贝、`present []bool`
@@ -118,14 +232,7 @@ ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和�
    从 `pkt.Pool` 取。目标是把稳定态分配降到 0–2 次，并把重组吞吐提升到与
    UDP 同量级。
 
-3. **消除并发扩展的分配热点，再考虑流表分片。**
-   20 个独立栈并行时聚合吞吐只有单核的 1.99 倍，且每个 worker 仍保持
-   12 次分配/6,432 B，说明瓶颈在全局 `sync.Pool` 外的堆分配、GC 和内存带宽。
-   建议先把报文缓冲改为 per-P 缓存并复用，减少每个包的 `make`；随后把连接表
-   按流哈希分片、出口改为每 worker 的 SPSC 队列。上线前补一个“同一引擎多连接
-   并发”基准，先量化流表锁竞争，再决定分片粒度。
-
-## 6. 回归基线策略
+## 7. 回归基线策略
 
 1. 以本页表格作为当前基线；PR 修改热路径时应附上前后对比。
 2. 单次回归超过 20% 时先排除机器噪声，再用 `-count=7` 复测取中位数。
@@ -133,10 +240,12 @@ ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和�
 4. 新增基准必须带 `b.ReportAllocs()`；数据面基准尽量使用 `b.SetBytes()`。
 5. `bench/` 中的 TCP 基准使用假时钟，不能替代真实 TUN/网卡端到端压测。
 
-## 7. 后续基准计划
+## 8. 后续基准计划
 
 - 接入 `pkt.Pool` 出站路径后，复测 TCP/ICMP/UDP 的 B/op 与 allocs/op。
 - 补齐“同一引擎多连接并发”基准，量化流表锁和 `sync.Pool` 竞争。
 - 实现 `forward.Engine.Ingest` 后增加端到端回环基准，覆盖路由、NAT、队列和
   `tunio`。
 - 增加 SACK/乱序恢复、分片超时和丢包场景基准，覆盖异常路径而不只是稳态吞吐。
+- 实现 `internal/tcpterm/gvisor` adapter 后，补齐 `BenchmarkTCPStackComparison/gvisor`
+  的真实数字（握手、1460B 吞吐、并发扩展）。
