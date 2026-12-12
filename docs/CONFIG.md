@@ -11,6 +11,7 @@
 | 合并默认值并归一化枚举值 | 自动发生在加载阶段 | 可用 |
 | 一次性报告全部校验错误 | `Config.Validate()`、`-check-config` | 可用 |
 | 回显最终生效配置 | `-print-config`、`config.Write` | 可用 |
+| 查看版本/commit/构建时间 | `-version` | 可用 |
 | 启动转发 daemon | `fwdstack -config <file>` | 不可用，会明确报错 |
 
 配置文件最多 4 MiB；超过上限直接拒绝。
@@ -33,7 +34,13 @@ go run ./cmd/fwdstack -version
 ```sh
 go build -o fwdstack ./cmd/fwdstack
 ./fwdstack -config /etc/fwdstack/config.yaml -check-config
+./fwdstack -version
 ```
+
+`-version` 输出 `fwdstack <version> (commit <sha>, built <time>)`。源码构建的
+默认值是 `0.6.0-dev (commit none, built unknown)`；发布归档由
+`scripts/release.sh` 注入真实值，见 [RELEASE.md](RELEASE.md)。从 tar.gz 安装后
+可直接使用 `bin/fwdstack`，不需要 Go 工具链。
 
 退出码：
 

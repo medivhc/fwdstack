@@ -13,11 +13,8 @@ import (
 	"os"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/version"
 )
-
-// version is overridden at build time with
-// -ldflags "-X main.version=<version>".
-var version = "dev"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -61,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if showVersion {
-		fmt.Fprintf(stdout, "fwdstack %s\n", version)
+		fmt.Fprintf(stdout, "fwdstack %s\n", version.Full())
 		return 0
 	}
 	if checkConfig && printConfig {

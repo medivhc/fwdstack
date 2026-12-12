@@ -1,0 +1,37 @@
+{
+  "captured_at": "2026-12-12T01:42:27.533815+00:00",
+  "commit": "245fa3a",
+  "demo_stats": "fwdstack-demo: stats accepted=2 conns=0 injected=188 outbound=203 retransmits=0 dropped=0 icmp_replies=5 udp_echoes=5 udp_drops=0 tcp_injected=188 parse_errors=0",
+  "git_dirty": false,
+  "go": "go1.23.1",
+  "icmp": {
+    "exit": 0,
+    "loss_pct": 0.0,
+    "received": 5,
+    "rtt_avg_ms": 0.081,
+    "sent": 5
+  },
+  "kernel": "Linux 5.15.0-139-generic",
+  "result": "pass",
+  "tcp": {
+    "large_bytes": 262144,
+    "large_seconds": 0.0018,
+    "large_sha256": "bdab9d109d091e565716fd6a26b521a87fc154439a1ed297056a74a61b5cbfe9",
+    "large_speed_mbps": 2097.152,
+    "small_bytes": 40
+  },
+  "topology": {
+    "host_ip": "198.18.0.2",
+    "icmp": "echo",
+    "stack_ip": "198.18.0.1",
+    "tcp": "python http.server proxy",
+    "tun": "fwdst0",
+    "udp": "echo"
+  },
+  "udp": {
+    "avg_rtt_ms": 0.112,
+    "received": 5,
+    "sent": 5
+  },
+  "version": 1
+}

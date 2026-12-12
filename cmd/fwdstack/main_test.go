@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/version"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -24,8 +25,12 @@ func TestRunVersion(t *testing.T) {
 	if code := run([]string{"-version"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "fwdstack") {
-		t.Fatalf("stdout = %q", stdout.String())
+	got := stdout.String()
+	if !strings.Contains(got, "fwdstack") {
+		t.Fatalf("stdout = %q", got)
+	}
+	if !strings.Contains(got, version.Version) || !strings.Contains(got, "commit") {
+		t.Fatalf("stdout = %q, want version %q and commit metadata", got, version.Version)
 	}
 }
 

@@ -1,0 +1,75 @@
+package config
+
+import (
+	"flag"
+	"math"
+	"testing"
+
+	"github.com/medivhc/fwdstack/internal/testutil"
+)
+
+// TestPerformanceGate pins the P5 configuration baseline. Configuration is not
+// on the packet hot path, but parse errors at startup and validation cost are
+// easy to regress. Timing budgets are loose for shared hosts; allocation
+// budgets are the primary signal.
+func TestPerformanceGate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("performance gate skipped in -short mode")
+	}
+	if testutil.RaceEnabled {
+		t.Skip("performance gate skipped under -race")
+	}
+	setGateBenchtime()
+
+	cases := []struct {
+		name      string
+		fn        func(*testing.B)
+		baseNS    float64
+		baseBytes float64
+		baseAlloc float64
+		nsFactor  float64
+	}{
+		{"Parse", BenchmarkParse, 170941, 52829, 1077, 3},
+		{"Validate", BenchmarkValidate, 3509, 576, 31, 4},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			res := testing.Benchmark(tc.fn)
+			if res.N == 0 {
+				t.Fatal("benchmark produced no iterations")
+			}
+			ns := float64(res.NsPerOp())
+			bytes := float64(res.AllocedBytesPerOp())
+			allocs := float64(res.AllocsPerOp())
+
+			if ns > tc.baseNS*tc.nsFactor {
+				t.Errorf("ns/op = %.1f, budget %.1f (P5 %.1f x%.0f)",
+					ns, tc.baseNS*tc.nsFactor, tc.baseNS, tc.nsFactor)
+			}
+			if bytes > tc.baseBytes*1.5 {
+				t.Errorf("B/op = %.0f, budget %.0f (P5 %.0f)",
+					bytes, tc.baseBytes*1.5, tc.baseBytes)
+			}
+			if allocs > math.Ceil(tc.baseAlloc*1.25) {
+				t.Errorf("allocs/op = %.0f, budget %.0f (P5 %.0f)",
+					allocs, math.Ceil(tc.baseAlloc*1.25), tc.baseAlloc)
+			}
+		})
+	}
+}
+
+// setGateBenchtime shortens the default 1s benchmark window unless the caller
+// explicitly supplied -benchtime.
+func setGateBenchtime() {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test.benchtime" {
+			set = true
+		}
+	})
+	if !set {
+		_ = flag.Set("test.benchtime", "300ms")
+	}
+}

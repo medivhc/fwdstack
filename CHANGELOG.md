@@ -1,0 +1,84 @@
+# Changelog
+
+All notable changes to fwdstack are recorded here. Versions follow semantic
+versioning; dates are UTC.
+
+## [Unreleased]
+
+## [0.6.0] - 2026-12-12
+
+Release engineering and end-to-end acceptance for the current library build.
+
+### Added
+
+- `internal/version` with version, commit and build-date ldflags metadata;
+  `fwdstack -version` now prints the full build identity.
+- `VERSION`, `CHANGELOG.md`, `scripts/release.sh` and `docs/RELEASE.md`.
+- Repeatable Linux `tar.gz` release packaging with SHA-256 verification and an
+  unpacked-binary smoke test.
+- `scripts/e2e-product.sh`: one real-TUN acceptance run covering ICMP echo,
+  UDP echo and TCP proxying, with a JSON baseline record.
+- `cmd/fwdstack-demo` now terminates ICMP echo and UDP echo in addition to TCP.
+- `docs/E2E.md` and a committed `docs/e2e-baseline.json`.
+- `internal/config` parse/validate benchmarks and a P5 configuration gate.
+- Minimal GitHub Actions workflow for build, vet, test and packaging smoke.
+
+### Changed
+
+- `docs/benchmarks.md` records the P5 configuration baseline and explains the
+  additional gate.
+- `docs/DEPLOYMENT.md`, `docs/FAQ.md`, `docs/CONFIG.md` and
+  `docs/TCP-FORWARDING.md` were walked through against the actual CLI and fixed
+  where they still described pre-P5 behaviour.
+- `README.md` now documents installation, release artifacts and the three-path
+  acceptance script.
+
+### Fixed
+
+- Stale “no configuration validation entry point” text in
+  `docs/TCP-FORWARDING.md`; configuration validation has been available since
+  P5 via `-check-config`.
+- Deployment and FAQ instructions that referred to source-tree commands without
+  explaining how to use an unpacked release tarball.
+
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- Strict YAML/JSON configuration loading with default merging and aggregated
+  validation (`internal/config`).
+- `fwdstack -config FILE -check-config` and `-print-config`, plus
+  `examples/fwdstack.yaml`.
+- `docs/CONFIG.md` and `docs/PRODUCT-GAPS.md`.
+
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Disconnect, timeout, malformed-packet and retry contract tests.
+- `docs/RELIABILITY.md`.
+
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- Operator documentation: deployment, FAQ, TCP forwarding and product gaps.
+- Native TCP forwarding and configuration references.
+
+## [0.2.0] - 2026-12-12
+
+### Added
+
+- Cross-package benchmarks, TCP connect/payload/buffer scenarios and gVisor
+  comparison placeholder.
+- Executable performance regression gate and a real-TUN TCP proxy demo
+  (`cmd/fwdstack-demo`, `scripts/e2e-tcp-proxy.sh`).
+
+## [0.1.0] - 2026-12-12
+
+### Added
+
+- TUN framing, IPv4/IPv6 parsing, checksums, IPv4 reassembly and routing.
+- ICMP and UDP local termination.
+- Native TCP state machine with retransmission, SACK and connection management.
+- Structured NDJSON tracing.
