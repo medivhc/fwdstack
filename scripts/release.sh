@@ -54,7 +54,7 @@ CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
 cp README.md CHANGELOG.md VERSION "$PKGROOT/"
 cp -a docs examples "$PKGROOT/"
 mkdir -p "$PKGROOT/scripts"
-cp scripts/e2e-product.sh "$PKGROOT/scripts/"
+cp scripts/e2e-product.sh scripts/chaos-drill.sh "$PKGROOT/scripts/"
 
 cat >"$PKGROOT/RELEASE-METADATA.txt" <<EOF
 version=$VERSION
@@ -93,6 +93,9 @@ if [[ "$GOT_VERSION" != "fwdstack ${VERSION} (commit ${COMMIT}, built ${DATE})" 
 fi
 "$UNPACKED/bin/fwdstack" -config "$UNPACKED/examples/fwdstack.yaml" -check-config >/dev/null
 [[ -x "$UNPACKED/scripts/e2e-product.sh" ]] || { echo "release: e2e script missing" >&2; exit 1; }
+[[ -x "$UNPACKED/scripts/chaos-drill.sh" ]] || { echo "release: chaos drill script missing" >&2; exit 1; }
+[[ -f "$UNPACKED/docs/CHAOS.md" ]] || { echo "release: chaos documentation missing" >&2; exit 1; }
+[[ -f "$UNPACKED/docs/GA-CHECKLIST.md" ]] || { echo "release: GA checklist missing" >&2; exit 1; }
 
 echo "release: packed  $TARBALL"
 echo "release: checksum $CHECKSUM"

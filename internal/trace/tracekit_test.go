@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -205,5 +207,137 @@ func TestNilTracerIsNoop(t *testing.T) {
 	}
 	if got := tr.Stats(); got != (Stats{}) {
 		t.Fatalf("nil Stats = %+v, want zero", got)
+	}
+}
+
+func TestDiskFullFallsBackToMemoryOnly(t *testing.T) {
+	var callbackErr error
+	tr, err := New(Config{
+		Path: filepath.Join(t.TempDir(), "trace.ndjson"),
+		StorageProbe: func(string) error {
+			return syscall.ENOSPC
+		},
+		OnStorageError: func(err error) { callbackErr = err },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer tr.Close()
+
+	if !tr.Degraded() {
+		t.Fatal("tracer did not report degraded storage")
+	}
+	if !errors.Is(tr.StorageError(), syscall.ENOSPC) {
+		t.Fatalf("StorageError = %v, want ENOSPC", tr.StorageError())
+	}
+	if !errors.Is(callbackErr, syscall.ENOSPC) {
+		t.Fatalf("OnStorageError = %v, want ENOSPC", callbackErr)
+	}
+	if tr.Dir() != "" {
+		t.Fatalf("Dir = %q, want empty while degraded", tr.Dir())
+	}
+	if tr.Path() == "" {
+		t.Fatal("Path lost after degradation")
+	}
+	if stats := tr.Stats(); stats.Persist {
+		t.Fatalf("Stats.Persist = true while degraded: %+v", stats)
+	}
+
+	tr.EmitRoot(LevelInfo, "still.in.memory", Str("k", "v"))
+	var sawDegraded bool
+	for _, ev := range tr.Snapshot() {
+		if ev.Name == "trace.degraded" {
+			sawDegraded = true
+		}
+	}
+	if !sawDegraded {
+		t.Fatal("missing trace.degraded event")
+	}
+	if err := tr.CheckStorage(); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("CheckStorage = %v, want ENOSPC", err)
+	}
+}
+
+func TestProbeStorageRejectsFileAsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := ProbeStorage(filepath.Join(blocker, "trace")); err == nil {
+		t.Fatal("ProbeStorage accepted a regular file as a directory")
+	}
+}
+
+func TestProbeStorageCreatesWritableDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "trace")
+	if err := ProbeStorage(dir); err != nil {
+		t.Fatalf("ProbeStorage: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("probe left %d file(s) behind", len(entries))
+	}
+}
+
+func TestCheckStorageSucceedsForHealthyDirectory(t *testing.T) {
+	tr, err := New(Config{Path: filepath.Join(t.TempDir(), "trace.ndjson")})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer tr.Close()
+	tr.EmitRoot(LevelInfo, "healthy.event")
+	if err := tr.CheckStorage(); err != nil {
+		t.Fatalf("CheckStorage: %v", err)
+	}
+	if tr.Degraded() {
+		t.Fatal("healthy tracer was degraded")
+	}
+}
+
+func TestCheckStorageFallsBackOnRuntimeWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	var callbackErr error
+	tr, err := New(Config{
+		Path:          filepath.Join(dir, "trace.ndjson"),
+		FlushInterval: time.Hour, // keep the background writer out of the test
+		OnStorageError: func(err error) {
+			callbackErr = err
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer tr.Close()
+
+	// The startup probe succeeded, then the directory disappears. Replacing it
+	// with a regular file makes the next segment open fail with ENOTDIR.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	tr.EmitRoot(LevelInfo, "runtime.event")
+	if err := tr.CheckStorage(); err == nil {
+		t.Fatal("CheckStorage succeeded after the trace directory disappeared")
+	}
+	if !tr.Degraded() {
+		t.Fatal("tracer did not degrade after a runtime write failure")
+	}
+	if callbackErr == nil {
+		t.Fatal("OnStorageError was not called")
+	}
+	if tr.Dir() != "" {
+		t.Fatalf("Dir = %q, want empty while degraded", tr.Dir())
+	}
+	if tr.Stats().Persist {
+		t.Fatal("Stats.Persist is true after runtime degradation")
+	}
+	if len(tr.Snapshot()) == 0 {
+		t.Fatal("memory ring lost events after runtime degradation")
 	}
 }

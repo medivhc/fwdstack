@@ -22,7 +22,7 @@ go run ./cmd/fwdstack -version
 ```
 
 `-version` 输出 `fwdstack <version> (commit <sha>, built <time>)`；源码构建
-显示 `0.6.0-dev (commit none, built unknown)`，发布归档显示实际注入值。
+显示 `0.7.0-dev (commit none, built unknown)`，发布归档显示实际注入值。
 
 ### Q2：`go test ./...` 通过，是否说明整个转发栈可用？
 

@@ -5,14 +5,15 @@ fwdstack 是一个面向 Linux TUN 的 Go 用户态 L3/L4 网络栈。它把 IP
 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是在单个进程内完成手机
 VPN、边缘网关或容器网络的数据面。
 
-> **当前状态（2026-12-12，阶段 6）**
+> **当前状态（2026-12-12，阶段 7）**
 >
 > IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子已经有实现和测试；
-> 配置加载、默认值、聚合校验和 CLI 配置检查已经可用；P6 还补齐了版本元数据、
-> tar.gz 发布归档、SHA-256 校验和真实 TUN 三路径验收。但
-> `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
+> 配置加载、默认值、聚合校验和 CLI 配置检查已经可用；P6 补齐了版本元数据、
+> tar.gz 发布归档、SHA-256 校验和真实 TUN 三路径验收；P7 增加节点断连、
+> 网络抖动、磁盘满的确定性混沌演练、降级决策、告警接入点和 GA 发布检查清单。
+> 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > stub。**当前版本还不能作为完整的转发守护进程运行，但已经可以在启动前严格
-> 校验部署配置，并对 ICMP/UDP/TCP 做端到端验收。**
+> 校验部署配置、对 ICMP/UDP/TCP 做端到端验收，并验证主要故障的降级路径。**
 
 ## 现在能用什么
 
@@ -31,6 +32,9 @@ VPN、边缘网关或容器网络的数据面。
 | 版本/commit/构建时间元数据 | 可用 | `internal/version`、`cmd/fwdstack -version` |
 | tar.gz 发布归档与 SHA-256 | 可用 | `scripts/release.sh` |
 | 真实 TUN 三路径验收（ICMP/UDP/TCP） | 可用 | `cmd/fwdstack-demo`、`scripts/e2e-product.sh` |
+| 故障降级决策与告警接入点 | 可用 | `internal/resilience`、`internal/alert` |
+| 确定性混沌演练（断连/抖动/磁盘满） | 可用 | `internal/chaos`、`scripts/chaos-drill.sh` |
+| trace 磁盘满降级为内存 ring | 可用 | `internal/trace` |
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack` |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
@@ -84,6 +88,16 @@ sudo ./scripts/e2e-product.sh
 
 它会验证 ICMP echo、UDP echo 和 TCP 代理，并写入
 `out/e2e-baseline.json`；断言和基线字段见 [docs/E2E.md](docs/E2E.md)。
+
+故障注入演练不需要 root/TUN：
+
+```sh
+./scripts/chaos-drill.sh
+```
+
+它确定性覆盖节点断连、网络抖动和磁盘满，并验证降级动作、告警去重和 trace
+内存回退；staging 的 `tc netem`、TUN down 和受限 tmpfs 步骤见
+[docs/CHAOS.md](docs/CHAOS.md)。
 
 ## 最小嵌入示例：native TCP 终结
 
@@ -150,6 +164,8 @@ for {
 | [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字与回归基线 |
 | [docs/E2E.md](docs/E2E.md) | 真实 TUN 三路径验收、断言与基线 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 版本元数据、tar.gz 打包、校验和与安装 |
+| [docs/CHAOS.md](docs/CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |
+| [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单与签收表 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 总体设计与决策记录 |
 
 ## 仓库结构
@@ -171,10 +187,13 @@ internal/nat/              NAT44（stub）
 internal/portmap/          -L/-R 端口映射（stub）
 internal/forward/          转发总装（stub）
 internal/queue/            出口队列接口（stub）
-internal/trace/            tracekit 封装
+internal/trace/            tracekit 封装与磁盘满降级
+internal/alert/            告警模型、fanout、去重与 trace 接入点
+internal/resilience/       故障信号到降级动作/告警的策略层
+internal/chaos/            确定性故障注入链路与演练
 internal/version/          版本、commit、构建时间元数据
 bench/                     跨包基准
-scripts/                   发布打包与真实 TUN 验收
+scripts/                   发布打包、真实 TUN 验收与混沌演练
 docs/                      设计与使用文档
 ```
 
@@ -191,6 +210,10 @@ docs/                      设计与使用文档
 - `internal/tunio` 只支持 Linux；非 Linux 平台会返回明确错误。
 - `bench/` 基准使用假时钟和内存 sink，不能替代真实 TUN/网卡端到端压测；
   真实 TUN 三路径验收不等于生产容量承诺，见 [docs/E2E.md](docs/E2E.md)。
+- P7 混沌演练是确定性库级演练，不模拟内核/网卡/云网络故障；真实 `tc netem`、
+  TUN down 和受限 tmpfs 演练只在 staging 执行，见 [docs/CHAOS.md](docs/CHAOS.md)。
+- 降级控制器已实现，但完整转发总装前尚未接入 `forward` 的接口生命周期和出口
+  队列；接入点与后续工作见 [docs/CHAOS.md](docs/CHAOS.md)。
 
 ## 参与开发
 

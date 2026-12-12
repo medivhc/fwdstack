@@ -7,8 +7,8 @@ package version
 import "fmt"
 
 var (
-	// Version is the semantic release version, for example "0.6.0".
-	Version = "0.6.0-dev"
+	// Version is the semantic release version, for example "0.7.0".
+	Version = "0.7.0-dev"
 	// Commit is the short git commit the binary was built from.
 	Commit = "none"
 	// Date is the UTC build timestamp.

@@ -5,6 +5,33 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+GA hardening: deterministic fault-injection drills, degradation policy,
+alerting integration points and a release checklist.
+
+### Added
+
+- `internal/chaos`: manual clock, in-memory fault-injecting link and
+  deterministic node-disconnect, network-jitter and disk-full drills.
+- `internal/resilience`: fault-to-action controller with fail-closed,
+  throttle, memory-only and drop-newest policies, idempotent state transitions
+  and recovery hooks.
+- `internal/alert`: transport-neutral alert model, fanout, de-duplication,
+  recorder and structured-trace publisher.
+- `trace.Config.StorageProbe` / `OnStorageError`, `trace.ProbeStorage` and
+  `Tracer.CheckStorage`; ENOSPC now degrades tracing to a memory-only ring
+  instead of preventing startup or blocking the data path.
+- `scripts/chaos-drill.sh`, `docs/CHAOS.md` and `docs/GA-CHECKLIST.md`.
+- CI runs the deterministic chaos drills before packaging.
+
+### Changed
+
+- Release packaging includes the chaos drill script and verifies the P7 docs.
+- `docs/RELEASE.md` checklist now requires chaos drills, staging fault
+  injection and alert integration sign-off.
+- Version bumped to `0.7.0`; source builds report `0.7.0-dev`.
+
 ## [0.6.0] - 2026-12-12
 
 Release engineering and end-to-end acceptance for the current library build.

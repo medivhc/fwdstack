@@ -76,7 +76,7 @@ go test ./...
 # 部署前校验配置（不需要 TUN/root）
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 
-# 查看版本元数据；源码构建显示 0.6.0-dev (commit none, built unknown)
+# 查看版本元数据；源码构建显示 0.7.0-dev (commit none, built unknown)
 go run ./cmd/fwdstack -version
 ```
 
@@ -257,7 +257,9 @@ defer tr.Close()
 ```
 
 `config.Config` 对应字段为 `Trace bool` 和 `TracePath string`；默认
-`./out/trace.ndjson`，`-` 表示只保留内存 ring。查询示例：
+`./out/trace.ndjson`，`-` 表示只保留内存 ring。磁盘满或目录不可写时，
+`trace.New` 会降级为内存 ring 并发出 `trace.degraded`，不会阻止进程启动；
+运行期可用 `Tracer.CheckStorage` 主动探测并接入告警。查询示例：
 
 ```sh
 jq 'select(.event | startswith("tcp."))' out/*.ndjson
@@ -290,11 +292,13 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] `fwdstack -version` 输出可注入的版本、commit 和构建时间。
 - [x] `scripts/release.sh` 能生成 tar.gz、SHA-256 并解包运行 smoke test。
 - [x] 有真实 TUN 端到端测试，覆盖 ICMP echo、UDP echo 和 TCP 代理。
+- [x] 节点断连、网络抖动、磁盘满的确定性混沌演练可在 CI 运行。
+- [x] trace 路径可写；启动探针或运行期写失败时降级为内存 ring 并告警。
 - [ ] `cmd/fwdstack` 能启动数据面、处理信号并优雅关闭。
 - [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、hostpath、portmap 已实现。
 - [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。
-- [ ] trace 路径可写，磁盘满时有降级策略。
 - [ ] 明确 IPv6 只透传、不做 NAT66 的产品限制。
 
-故障现象与排查步骤见 [FAQ.md](FAQ.md)。
+故障现象与排查步骤见 [FAQ.md](FAQ.md)。混沌演练、降级动作和 staging 故障注入
+步骤见 [CHAOS.md](CHAOS.md)，发布签收见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。

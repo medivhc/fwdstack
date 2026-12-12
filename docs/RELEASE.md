@@ -8,8 +8,8 @@
 
 | 位置 | 作用 |
 |---|---|
-| `VERSION` | 单一版本源，当前为 `0.6.0` |
-| `internal/version.Version` | 源码构建默认 `0.6.0-dev`，发布时由 `-ldflags -X` 覆盖 |
+| `VERSION` | 单一版本源，当前为 `0.7.0` |
+| `internal/version.Version` | 源码构建默认 `0.7.0-dev`，发布时由 `-ldflags -X` 覆盖 |
 | `internal/version.Commit` | 构建时的短 git commit；源码构建为 `none` |
 | `internal/version.Date` | UTC 构建时间；源码构建为 `unknown` |
 | `CHANGELOG.md` | 按版本记录新增、变更和修复 |
@@ -18,10 +18,10 @@
 
 ```sh
 $ ./fwdstack -version
-fwdstack 0.6.0 (commit 1a2b3c4, built 2026-12-12T01:37:13Z)
+fwdstack 0.7.0 (commit 1a2b3c4, built 2026-12-12T01:37:13Z)
 ```
 
-源码直接 `go build` 时输出 `fwdstack 0.6.0-dev (commit none, built unknown)`。
+源码直接 `go build` 时输出 `fwdstack 0.7.0-dev (commit none, built unknown)`。
 发布脚本必须同时注入三个变量，避免出现“版本对、提交不对”的归档。
 
 ## 2. 构建发布归档
@@ -31,7 +31,7 @@ fwdstack 0.6.0 (commit 1a2b3c4, built 2026-12-12T01:37:13Z)
 ./scripts/release.sh
 
 # 显式指定版本和输出目录
-./scripts/release.sh 0.6.0 /tmp/fwdstack-dist
+./scripts/release.sh 0.7.0 /tmp/fwdstack-dist
 
 # 交叉构建（只支持 linux/amd64、linux/arm64）
 GOARCH=arm64 ./scripts/release.sh
@@ -43,24 +43,24 @@ GOARCH=arm64 ./scripts/release.sh
 2. 用 `CGO_ENABLED=0`、`-trimpath` 和 `-ldflags "-s -w -X ..."` 构建
    `fwdstack` 与 `fwdstack-demo`；
 3. 打包 CLI、demo、README、CHANGELOG、VERSION、docs、examples 和
-   `scripts/e2e-product.sh`；
+   `scripts/e2e-product.sh`、`scripts/chaos-drill.sh`；
 4. 写入 `RELEASE-METADATA.txt`；
 5. 生成 `tar.gz` 和同名 `.sha256`；
 6. **解包归档并实际运行**：校验 `-version` 的完整字符串、用归档内示例配置
-   执行 `-check-config`、确认验收脚本存在且可执行。
+   执行 `-check-config`、确认验收/混沌脚本和 P7 文档存在且可执行。
 
 产物：
 
 ```
 dist/
-  fwdstack-0.6.0-linux-amd64.tar.gz
-  fwdstack-0.6.0-linux-amd64.tar.gz.sha256
+  fwdstack-0.7.0-linux-amd64.tar.gz
+  fwdstack-0.7.0-linux-amd64.tar.gz.sha256
 ```
 
 `RELEASE-METADATA.txt` 示例：
 
 ```text
-version=0.6.0
+version=0.7.0
 commit=1a2b3c4
 date=2026-12-12T01:37:13Z
 goos=linux
@@ -73,8 +73,8 @@ python_wheel=not-applicable
 ## 3. 校验下载
 
 ```sh
-sha256sum -c fwdstack-0.6.0-linux-amd64.tar.gz.sha256
-tar -tzf fwdstack-0.6.0-linux-amd64.tar.gz | head
+sha256sum -c fwdstack-0.7.0-linux-amd64.tar.gz.sha256
+tar -tzf fwdstack-0.7.0-linux-amd64.tar.gz | head
 ```
 
 脚本自身也会执行 `sha256sum -c` 和解包 smoke test；手工下载后仍应独立校验。
@@ -82,8 +82,8 @@ tar -tzf fwdstack-0.6.0-linux-amd64.tar.gz | head
 ## 4. 安装与首次运行
 
 ```sh
-tar -xzf fwdstack-0.6.0-linux-amd64.tar.gz
-cd fwdstack-0.6.0-linux-amd64
+tar -xzf fwdstack-0.7.0-linux-amd64.tar.gz
+cd fwdstack-0.7.0-linux-amd64
 
 sudo install -m 0755 bin/fwdstack /usr/local/bin/fwdstack
 sudo install -m 0755 bin/fwdstack-demo /usr/local/bin/fwdstack-demo
@@ -112,10 +112,14 @@ gofmt -l .
 go build ./...
 go vet ./...
 go test ./... -count=1
+./scripts/chaos-drill.sh
 ./scripts/release.sh
 sudo ./scripts/e2e-product.sh
 sha256sum -c dist/*.sha256
 ```
+
+混沌演练（节点断连、网络抖动、磁盘满）和 staging 真实故障注入步骤见
+[CHAOS.md](CHAOS.md)；完整 GA 签收项见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。
 
 ## 6. 为什么没有 wheel
 
@@ -124,7 +128,7 @@ fwdstack 是 Go 二进制/库项目，没有 `pyproject.toml`、`setup.py` 或 P
 
 - 归档内的二进制在干净目录解包后能运行 `-version`；
 - 归档内的示例配置能通过 `-check-config`；
-- 归档内的验收脚本存在且可执行；
+- 归档内的 E2E/混沌脚本存在且可执行，P7 文档随包发布；
 - `.sha256` 能被 `sha256sum -c` 验证。
 
 如果未来提供 Python 绑定，应单独设计 binding 包和 wheel 发布流程，不能把 Go
@@ -132,8 +136,13 @@ CLI 塞进 wheel 冒充发布物。
 
 ## 7. 发布检查清单
 
+P7 GA 的完整签收表见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。发布前至少确认：
+
 - [ ] `VERSION` 与 `CHANGELOG.md` 新条目一致。
 - [ ] `go test ./... -count=1` 全绿（含性能门禁）。
+- [ ] `./scripts/chaos-drill.sh` 三项确定性故障演练通过。
+- [ ] staging 节点断连/网络抖动/磁盘满演练完成并记录。
+- [ ] 告警接入点已指向真实值班通道，去重窗口已确认。
 - [ ] 真实 TUN 三路径验收通过，基线 JSON 已更新。
 - [ ] `./scripts/release.sh` 解包 smoke test 通过。
 - [ ] `sha256sum -c` 通过。
