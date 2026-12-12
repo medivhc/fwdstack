@@ -3,7 +3,7 @@
 > 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照、
 > W-P2 增加自动回归门禁与 TUN e2e、W-15 数据面优化、P6 增加发布工程与三路径实网验收、
 > P8 增加转发规则规模与并发梯度、P12 把时间门禁改为可缩放的相对预算、
-> P13 做全矩阵复测并复核门禁余量。
+P13 做全矩阵复测并复核门禁余量；补 Windows/Android 适配层契约测试（未新增基准数据，下文基线维持不变）。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -861,3 +861,32 @@ ok  github.com/medivhc/fwdstack/internal/config               0.793s
   ICMP/UDP/TCP 三路径验收与仓库内参考基线。
 - [CHAOS.md](CHAOS.md)：P7 确定性故障演练、降级路径和 staging 注入步骤。
 - [GA-CHECKLIST.md](GA-CHECKLIST.md)：发布前必须复跑的门禁、证据命令与签收表。
+
+## 11. 跨平台适配层契约测试（P13）
+
+P13 为 W-40 合入的 Windows Wintun 与 Android VpnService 适配层补充契约测试。
+本轮只固定平台适配语义，没有修改数据面热路径，也没有新增 `Benchmark*` 或
+性能采样，因此 §3、§5、§9 的基准数字、§7 的自动门禁预算和
+`docs/e2e-baseline.json` 的真实 TUN 基线全部**维持不变**，无需重跑或改写表格。
+
+新增契约入口：
+
+```sh
+# Wintun 包边界、ring 容量、MTU/名称边界（全平台可执行）
+go test ./internal/wintun -run TestContract -count=1 -v
+
+# Android VpnService fd 重建、过短缓冲与大小包边界（linux/android）
+go test ./internal/tunio/tundev -run TestContractAndroid -count=1 -v
+
+# Windows 选项拒绝与 FromFD 显式不支持（Windows 原生执行）
+go test ./internal/tunio -run TestContractWindows -count=1 -v
+
+# 交叉编译检查（含 Android 测试二进制编译）
+./scripts/cross-check.sh
+```
+
+这些用例覆盖：单包/整包边界与 65535 字节上限、Wintun ring 容量与
+128 字节适配器名称边界、Android 换 fd 后 Device/名称/MTU/事件通道保持不变、
+旧 fd 关闭、超长包返回 `io.ErrShortBuffer` 且不破坏后续读取，以及 Windows
+在加载 `wintun.dll` 前拒绝 `MultiQueue`/`VnetHdr`/非法 MTU/过长名称。
+它们不参与吞吐比较，也不放宽任何现有性能门禁。
