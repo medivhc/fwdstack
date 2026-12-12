@@ -2,7 +2,7 @@
 
 > 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照、
 > W-P2 增加自动回归门禁与 TUN e2e、W-15 数据面优化、P6 增加发布工程与三路径实网验收、
-> P8 增加转发规则规模与并发梯度。
+> P8 增加转发规则规模与并发梯度、P12 把时间门禁改为可缩放的相对预算。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -379,10 +379,12 @@ go test -short ./...
 |---|---|---|
 | `allocs/op` | P1/W-13 基线 × 1.25（向上取整） | 确定性指标，主要阻断线 |
 | `B/op` | P1/W-13 基线 × 1.5 | 分配字节明显增长即失败 |
-| `ns/op` | P1/W-13 基线 × 4–10 | 共享开发机噪声大，只拦截数量级劣化 |
+| `ns/op` | P1/W-13 基线 × 4–10 × `FWDSTACK_PERF_SCALE` | 共享开发机噪声大；慢机可用缩放变量显式放宽，详见 §9 |
 
 - `bench/` 与 `native` 门禁固定使用 P1/W-13 基线，`internal/config` 门禁使用
   P5 基线；都不随 P2 场景基准或主机噪声漂移。
+- `FWDSTACK_PERF_SCALE` 默认 1.0，只放大 `ns/op` 预算；`B/op` 与 `allocs/op`
+  保持确定性预算，不随机器缩放。
 - 门禁默认把 `-benchtime` 缩短到 `300ms`；显式传入 `-benchtime=2s` 会覆盖，
   用于复测真实数字。
 - `-short` 与 `-race` 下自动跳过门禁（`-race` 会放大耗时和分配，不能作为
@@ -431,7 +433,93 @@ ns/op 预算比数据面更宽，因为配置解析只发生在启动/控制面�
 - 把 `route.Lookup` 从线性扫描改为前缀二分/基数树或每流缓存后，复用
   `BenchmarkForwardIPv4Scaling` 对比 1/16/128/1024 条规则与 1–20 worker 的收益。
 
-## 9. 相关报告与入口
+## 9. 慢机预算校准（P12）
+
+P12 之前三个 `TestPerformanceGate` 直接比较固定 ns/op 绝对预算。门禁在共享或较慢
+的机器上会误报：例如 `TokenBucketAllow` 的参考基线是 7.198 ns/op、×10 = 71.98，
+慢机实测 72 ns/op 就恰好越过边界，而分配数完全没有变化。
+
+P12 起，ns/op 预算改为“参考基线 × 系数 × 本机缩放”的相对预算：
+
+```text
+effective_ns = baseNS × nsFactor × FWDSTACK_PERF_SCALE
+```
+
+- `FWDSTACK_PERF_SCALE` 默认 1.0；未设置时与历史门禁完全一致。
+- 慢机按“本机实测 / 参考基线”的比例设置，例如 2.0 表示约 2 倍慢机；
+  优化后更快的机器可设小于 1.0 主动收紧。
+- 只缩放时间预算；`B/op` 与 `allocs/op` 是确定性指标，始终按参考基线
+  × 1.5 / × 1.25 判定。
+- 非法值（非数字、0、负数、NaN、Inf）直接失败并提示变量名，避免静默放水。
+- `-short` 与 `-race` 仍自动跳过门禁。
+
+### 9.1 本机实测（2026-12-12，P12）
+
+环境与 §2 相同：i7-12700、20 vCPU、Linux amd64、go1.23.1。命令：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/tcpterm/native/ -run '^$' \
+  -bench 'BenchmarkHandshake|BenchmarkTCPDataLoopback|BenchmarkBuildTCPPacket|BenchmarkParseSegment|BenchmarkTokenBucketAllow|BenchmarkStatsSnapshot' \
+  -benchmem -benchtime=1s -count=3
+
+GOMAXPROCS=1 taskset -c 19 go test ./internal/config/ -run '^$' \
+  -bench 'BenchmarkParse|BenchmarkValidate' -benchmem -benchtime=1s -count=3
+
+GOMAXPROCS=1 taskset -c 19 go test ./bench/ -run '^$' \
+  -bench 'BenchmarkIPv4Reassembly|BenchmarkICMPEchoIPv4|BenchmarkICMPErrorIPv4|BenchmarkUDPLocalDeliverIPv4|BenchmarkTCPThroughput|BenchmarkTCPManyConnections' \
+  -benchmem -benchtime=1s -count=3
+```
+
+表中取 3 轮中位数；“本机/基线”是实测 ns/op ÷ 门禁参考 ns/op。
+默认 `FWDSTACK_PERF_SCALE=1.0` 时全部通过。
+
+| 门禁用例 | 参考 ns/op | 本机实测 ns/op | 本机/基线 | 默认预算 ns/op | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|
+| Handshake | 14,374 | 30,940 | 2.15× | 114,992（×8） | 9,304 | 107 |
+| TCPDataLoopback | 3,448 | 3,522 | 1.02× | 17,240（×5） | 1,760 | 6 |
+| BuildTCPPacket | 496.6 | 1,292 | 2.60× | 2,979.6（×6） | 1,616 | 2 |
+| ParseSegment | 699.6 | 701.2 | 1.00× | 2,798.4（×4） | 0 | 0 |
+| TokenBucketAllow | 7.198 | 3.654 | 0.51× | 71.98（×10） | 0 | 0 |
+| StatsSnapshot | 5.275 | 4.854 | 0.92× | 52.75（×10） | 0 | 0 |
+| Parse（config） | 170,941 | 339,060 | 1.98× | 512,823（×3） | 52,829 | 1,077 |
+| Validate（config） | 3,509 | 6,874 | 1.96× | 14,036（×4） | 576 | 31 |
+| IPv4Reassembly | 6,274 | 12,816 | 2.04× | 25,096（×4） | 12,056 | 10 |
+| ICMPEchoIPv4 | 263.0 | 510.6 | 1.94× | 1,578（×6） | 240 | 3 |
+| ICMPErrorIPv4 | 339.2 | 305.3 | 0.90× | 2,035.2（×6） | 224 | 5 |
+| UDPLocalDeliverIPv4 | 956.8 | 959.7 | 1.00× | 3,827.2（×4） | 1,344 | 2 |
+| TCPThroughput | 4,041 | 3,471 | 0.86× | 16,164（×4） | 1,760 | 6 |
+| TCPManyConnections | 6,056 | 3,794 | 0.63× | 24,224（×4） | 1,761 | 6 |
+
+读法：
+
+- 本机在 Handshake、Config Parse/Validate、IPv4Reassembly 上比 P1/P5 基线慢约
+  2 倍，但固定系数（×3–×8）仍有充足余量；这些正是慢机上最容易误报的用例。
+- `TokenBucketAllow` 的参考基线偏乐观（7.198 ns/op，本机 3.654），×10 的默认预算
+  在更慢的机器上会贴边；P12 让这类机器显式声明比例，而不是修改参考基线。
+- 实测 `B/op` / `allocs/op` 与 §3/§5 表格不同，因为那里记录的是 P1/W-13 优化前的
+  数字；门禁的分配预算同样基于参考基线，所以分配路径没有放松。
+- 并发用例 `TCPConcurrentThroughput` 的 ns/op 依赖 `GOMAXPROCS`，门禁不使用计时
+  预算，只检查分配。
+
+### 9.2 在慢机上运行
+
+```sh
+# 例如本机约为参考机速度的 1/2.5
+FWDSTACK_PERF_SCALE=2.5 go test ./... -count=1
+
+# 只跑三个门禁包
+FWDSTACK_PERF_SCALE=2.5 go test ./bench/ ./internal/tcpterm/native/ ./internal/config/ \
+  -run TestPerformanceGate -count=1 -v
+```
+
+计算本机比例的最简单方式：用 §9.1 的三条命令看自己机器的 ns/op，除以表中
+“参考 ns/op”，取需要放大的最大值写入 `FWDSTACK_PERF_SCALE`。默认值 1.0 表示
+“与记录基线相当”，因此本机无缩放也必须通过。
+
+仓库 CI 的 `test` 步骤对共享 GitHub runner 设置 `FWDSTACK_PERF_SCALE=2`，只放宽时间
+预算；`B/op` 与 `allocs/op` 仍按固定预算判定，数据面分配回归不会被掩盖。
+
+## 10. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
