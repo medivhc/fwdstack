@@ -16,6 +16,12 @@ versioning; dates are UTC.
   冒烟、Wintun/Android 契约、`-platform-info` 和版本文档一致性），补齐
   Linux/Windows/Android 平台身份冒烟测试；新增 `docs/INSTALL.md` 和
   `docs/RELEASE-NOTES-xplat.md`。
+- P16 跨平台契约：`internal/contracts/xplat_forward_test.go` 以 table-driven
+  方式在 linux（10 B virtio-net headroom）与 darwin（无 headroom）两套 target
+  下固定 TCP/UDP 转发语义，覆盖 0 长度包、最大 IPv4 数据报/超长长度字段、
+  远大于 MSS 的流写，以及并发同源端口的交付、分段与重复绑定行为；新增
+  `darwin/arm64` 原生 CI job，并把 darwin 加入 `cross-check.sh`/
+  `smoke-xplat.sh` 的默认交叉目标。
 
 ### Changed
 
