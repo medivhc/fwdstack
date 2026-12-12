@@ -44,8 +44,9 @@ native 引擎只处理目的地址属于本机 listener、或本地 `Dial` 发�
 | `MaxConns` | `int` | 映射级连接上限 |
 | `Enabled` | `bool` | 是否启用 |
 
-`config.Load` 和 `config.Validate` 目前都返回 `fwdstack: not implemented`，所以
-下面的配置只能在 Go 程序内构造，不能从文件加载。
+`config.Load` 和 `config.Validate` 已实现：这些字段可以从 YAML 配置文件加载、
+合并默认值并校验。配置格式与字段名见 [CONFIG.md](CONFIG.md)。注意，配置有效
+不代表端口映射运行时会生效——`portmap.Manager.Apply` 仍是 stub。
 
 ## 3. 示例：本地转发 `-L`
 
@@ -117,23 +118,38 @@ cfg.PortMap = append(cfg.PortMap, config.PortMapConfig{
   不是本机直接 `listen` 的地址。
 - 发布失败、远端 listener 关闭和连接重试都还没有运行时实现。
 
-## 5. 示例：规划中的 CLI 形态（尚未实现）
+## 5. CLI 现状
 
-在 `cmd/fwdstack` 落地后，计划提供与常见 SSH 端口转发相近的参数。**当前二进制
-不解析这些参数，运行会直接返回 `not implemented`。**
+`cmd/fwdstack` 目前只实现配置体验：
 
 ```sh
-# 本地转发：本地 8080 -> 10.0.0.2:80
-fwdstack -L 127.0.0.1:8080:10.0.0.2:80
+# 校验配置（port_map 的 id/direction/proto/bind/target 都会检查）
+fwdstack -config /etc/fwdstack/config.yaml -check-config
 
-# 反向转发：nexus 侧 9000 -> 本地 22
-fwdstack -R 0.0.0.0:9000:127.0.0.1:22
-
-# 目标形态：从配置启动
-fwdstack --config /etc/fwdstack/config.yaml
+# 打印合并默认值后的有效配置
+fwdstack -config /etc/fwdstack/config.yaml -print-config
 ```
 
-实际 flag 名称、配置文件格式和热加载语义以 CLI 落地后的代码为准。
+与常见 SSH 端口转发相近的 `-L`/`-R` 快捷参数**尚未实现**；等价配置请写入
+`port_map` 段。数据面启动、端口映射和热加载仍依赖后续工作包：
+
+```yaml
+port_map:
+  - id: web                          # -L 127.0.0.1:8080 -> 10.0.0.2:80
+    direction: L
+    proto: tcp
+    bind: 127.0.0.1:8080
+    target: 10.0.0.2:80
+    enabled: true
+  - id: ssh                          # -R 0.0.0.0:9000 -> 127.0.0.1:22
+    direction: R
+    proto: tcp
+    bind: 0.0.0.0:9000
+    target: 127.0.0.1:22
+    enabled: true
+```
+
+完整字段与校验规则见 [CONFIG.md](CONFIG.md)。
 
 ## 6. 已经可用：native TCP 引擎
 

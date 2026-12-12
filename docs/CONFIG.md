@@ -1,0 +1,232 @@
+# 配置参考与 CLI
+
+> 状态：配置加载、默认值、校验和 `cmd/fwdstack` 配置检查已实现。
+> 转发数据面（`forward.Engine`）仍未总装；本文明确区分“配置有效”和“可以转发”。
+
+## 1. 能做什么
+
+| 能力 | 命令/API | 状态 |
+|---|---|---|
+| 从 YAML/JSON 加载配置 | `config.Load(path)`、`config.Parse(data)` | 可用 |
+| 合并默认值并归一化枚举值 | 自动发生在加载阶段 | 可用 |
+| 一次性报告全部校验错误 | `Config.Validate()`、`-check-config` | 可用 |
+| 回显最终生效配置 | `-print-config`、`config.Write` | 可用 |
+| 启动转发 daemon | `fwdstack -config <file>` | 不可用，会明确报错 |
+
+配置文件最多 4 MiB；超过上限直接拒绝。
+
+## 2. CLI
+
+```sh
+# 校验配置；成功输出 configuration OK，退出码 0
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+
+# 打印应用默认值后的有效配置，可直接保存为新模板
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml
+
+# 版本
+go run ./cmd/fwdstack -version
+```
+
+编译后同样适用：
+
+```sh
+go build -o fwdstack ./cmd/fwdstack
+./fwdstack -config /etc/fwdstack/config.yaml -check-config
+```
+
+退出码：
+
+| 退出码 | 含义 |
+|---:|---|
+| 0 | 校验成功、打印成功或 `-version`/`-h` |
+| 1 | 文件不可读、解析失败、校验失败、或尝试启动尚未实现的数据面 |
+| 2 | 用法错误：缺少 `-config`、未知参数、互斥参数 |
+
+`-check-config` 与 `-print-config` 互斥。二者都要求提供 `-config`。
+不给参数运行会打印 usage 并返回 2；提供配置但不给检查/打印参数时，会先校验配置，
+然后返回“data plane is not implemented”。
+
+## 3. 格式与合并规则
+
+- 使用 YAML；由于 YAML 1.2 是 JSON 的超集，JSON 文档也可以加载。
+- **未知字段会被拒绝**，避免拼写错误被静默忽略。
+- **多文档 YAML（`---` 分隔）会被拒绝**。
+- 先以 `config.Default()` 为底，再覆盖文件中出现的字段；省略字段保留默认值。
+- 枚举值大小写不敏感，加载后归一化：`log_level`、`nat.mode`、`tcp.congestion`、
+  `dnat.proto`、`port_map.proto`、`port_map.direction`、`ifaces[].queue`、
+  `queues[].kind`。
+- `time.Duration` 字段使用 Go 时间字符串：`500ms`、`2s`、`5m`、`120h`。
+- 空文件、只有注释的文件、`null` 或单个 `---` 文档等价于全部使用默认值；多文档
+  仍会被拒绝。
+- 对“0 表示使用默认值”的字段（`ifaces[].mtu`、`queues[].limit`、
+  `nat.port_min`、`nat.port_max`），显式写 0 与省略等价，不能用来表达“禁用”。
+- `icmp.burst` 省略时保留默认 100；显式写 `0` 才从 `icmp.rate` 推导。
+
+## 4. 顶层结构
+
+```yaml
+log_level: info
+trace: true
+trace_path: ./out/trace.ndjson
+
+ifaces: []
+routes: []
+conntrack: {}
+nat: {}
+icmp: {}
+tcp: {}
+queues: []
+port_map: []
+```
+
+### 4.1 `ifaces[]`
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `name` | string | 必填 | Linux 接口名，1..15 字节，不能含 `/`、`:` 或空白；唯一 |
+| `mtu` | int | 1500 | 0 表示默认；非 0 时必须在 576..65535 |
+| `addrs` | []string | 空 | CIDR 前缀，如 `10.0.0.1/24`、`fd00::1/64` |
+| `forward` | bool | false | 是否允许在该接口转发 |
+| `queue` | string | 空 | 空表示直写；可选 `fifo`、`tuncake` |
+
+### 4.2 `routes[]`
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `dst` | string | 必填 | CIDR 前缀 |
+| `gateway` | string | 空 | 直连路由留空；否则必须是地址，且与 `dst` 同地址族 |
+| `iface` | string | 必填 | 已配置接口名；配置了接口时必须存在 |
+| `metric` | int | 0 | 必须 >= 0 |
+
+### 4.3 `conntrack`
+
+| 字段 | 默认 | 校验 |
+|---|---:|---|
+| `max_entries` | 65536 | > 0 |
+| `buckets` | 0 | >= 0 |
+| `gc_interval` | `1s` | > 0 |
+| `tcp_loose` | true | bool |
+| `tcp_liberal` | false | bool |
+| `established_timeout` | `120h` | > 0 |
+
+### 4.4 `nat`
+
+| 字段 | 默认 | 校验 |
+|---|---|---|
+| `enabled` | false | bool |
+| `mode` | `endpoint-dependent` | `endpoint-dependent` 或 `endpoint-independent` |
+| `port_min` / `port_max` | 1024 / 65535 | 1..65535，且 min <= max |
+| `hairpin` | false | bool |
+| `snat[]` | 空 | 见下 |
+| `dnat[]` | 空 | 见下 |
+
+`snat[]`：
+
+| 字段 | 说明 |
+|---|---|
+| `iface` | 可选出接口名；配置接口时必须存在 |
+| `source` | 必填 IPv4 前缀 |
+| `to` | 可选 IPv4 地址；留空表示使用出接口地址 |
+
+`dnat[]`：
+
+| 字段 | 说明 |
+|---|---|
+| `iface` | 可选出接口名；配置接口时必须存在 |
+| `proto` | `tcp` 或 `udp`，默认 `tcp` |
+| `dest` | 必填外部 `IPv4:port` |
+| `to` | 必填内部 `IPv4:port` |
+| `enabled` | 是否启用 |
+
+NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + dest` 的 DNAT
+规则不能重复。
+
+### 4.5 `icmp`
+
+| 字段 | 默认 | 校验 |
+|---|---:|---|
+| `rate` | 100 | >= 0 |
+| `burst` | 100 | >= 0；> 0 时要求 `rate > 0` |
+
+### 4.6 `tcp`
+
+| 字段 | 默认 | 校验 |
+|---|---:|---|
+| `max_conns` | 1024 | > 0 |
+| `recv_buffer` | 1 MiB | >= 0 |
+| `send_buffer` | 1 MiB | >= 0 |
+| `congestion` | `cubic` | `cubic` 或 `reno` |
+| `idle_timeout` | `10m` | > 0 |
+| `shutdown_grace` | `5s` | > 0 |
+| `max_conns_per_listener` | 0 | >= 0；> 0 时不得超过 `max_conns` |
+| `conn_rate` | 0 | >= 0；0 表示关闭限流 |
+| `conn_burst` | 0 | >= 0；`conn_rate > 0` 且 `conn_burst == 0` 时自动等于 `conn_rate` |
+
+### 4.7 `queues[]`
+
+| 字段 | 说明 |
+|---|---|
+| `iface` | 接口索引，从 0 开始；配置了接口时必须在范围内；每个接口最多一个队列 |
+| `kind` | 必填，`fifo` 或 `tuncake` |
+| `limit` | 包数上限；0 表示默认 10240；负数非法 |
+| `raw` | 队列实现私有参数，键不能为空 |
+
+> 注意：`tuncake` 目前只是配置层可识别的名字，`internal/queue/tuncake` 适配器仍是
+> stub。配置校验通过不代表运行时可用；`fifo` 同样要等队列注册表落地。
+
+### 4.8 `port_map[]`
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 必填，唯一 |
+| `direction` | `L` 或 `R`，大小写不敏感 |
+| `proto` | 目前只支持 `tcp`；省略时为 `tcp` |
+| `bind` | 必填 `地址:端口`，端口不能为 0；相同方向 + bind 不能重复 |
+| `target` | 必填 `host:port`；host 可为 IP 或主机名，端口 1..65535 |
+| `idle_timeout` | >= 0；0 表示继承 TCP 默认 |
+| `max_conns` | >= 0 |
+| `enabled` | 是否启用 |
+
+## 5. 校验错误示例
+
+```sh
+$ fwdstack -config bad.yaml -check-config
+fwdstack: config bad.yaml: invalid configuration:
+  - log_level: unsupported level "verbose" (want debug, info, warn or error)
+  - tcp.max_conns: must be > 0
+```
+
+所有问题会一次列出，不会“修一个报一个”。字段路径使用配置文件中的键名，便于定位。
+
+## 6. 在 Go 中调用
+
+```go
+cfg, err := config.Load("/etc/fwdstack/config.yaml")
+if err != nil {
+    return err
+}
+
+// 或者从内存解析（测试、控制面下发）。
+cfg, err = config.Parse(data)
+
+// 打印/下发有效配置；输出可再次被 Parse。
+if err := config.Write(os.Stdout, cfg); err != nil {
+    return err
+}
+```
+
+`config.Load` 返回的配置已经完成默认值合并、枚举归一化和校验；调用方不需要再次
+调用 `Validate`（但重复调用是安全的）。
+
+## 7. 当前限制
+
+- 数据面未总装：`fwdstack -config ...` 不会开始转发。
+- 不支持配置热加载、环境变量展开、`include` 或多文件合并。
+- 不管理凭据；配置文件不应包含密钥。
+- `queues` 和 `port_map` 目前只完成配置契约，运行时实现仍在后续工作包。
+- YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
+
+配置契约由 `internal/config/contract_test.go` 和
+`cmd/fwdstack/cli_contract_test.go` 固定；本轮审查发现的边界问题与修复记录见
+[CONTRACT-REVIEW.md](CONTRACT-REVIEW.md)。

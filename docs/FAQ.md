@@ -5,17 +5,26 @@
 
 ## 1. 状态与运行
 
-### Q1：运行 `go run ./cmd/fwdstack` 只输出 `fwdstack: not implemented`？
+### Q1：运行 `go run ./cmd/fwdstack` 会发生什么？
 
-这是当前预期行为。`cmd/fwdstack/run()` 仍返回 `errs.ErrNotImplemented`；
-CLI、配置加载和 `forward.Engine` 还没有落地。现在请把 fwdstack 当作库使用，
-或运行测试/基准。
+分两种情况：
+
+- 不带参数：打印 usage 并以退出码 2 结束，因为 daemon 需要 `-config`；
+- 带 `-config <file>` 但不给 `-check-config`/`-print-config`：先严格校验配置，
+  然后明确报告 `data plane is not implemented in this build`。配置本身是有效的，
+  只是转发数据面尚未总装。
+
+部署前建议运行：
+
+```sh
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+```
 
 ### Q2：`go test ./...` 通过，是否说明整个转发栈可用？
 
-不是。测试覆盖的是已经实现的包（IP、路由、ICMP、UDP、TUN、native TCP 等）。
-`cmd`、`config.Load/Validate`、`forward`、`conntrack`、`nat`、`hostpath`、
-`portmap`、`queue`、`stats` 仍是 stub，有些方法会返回
+不是。测试覆盖的是已经实现的包（IP、路由、ICMP、UDP、TUN、native TCP、
+配置加载/校验等）。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、
+`queue`、`stats` 和 gVisor adapter 仍是 stub，有些方法会返回
 `fwdstack: not implemented`，有些会直接 `panic`。
 
 ### Q3：哪些能力现在可以真正使用？
@@ -23,6 +32,7 @@ CLI、配置加载和 `forward.Engine` 还没有落地。现在请把 fwdstack �
 - Linux TUN 收发：`internal/tunio`
 - IP 解析/校验、IPv4 分片重组、路由、ICMP、UDP 本地复用器
 - native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
+- YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
 - trace、基准
 
 详见 [README](../README.md) 的能力表和
@@ -30,9 +40,15 @@ CLI、配置加载和 `forward.Engine` 还没有落地。现在请把 fwdstack �
 
 ### Q4：能否用配置文件启动？
 
-不能。`config.Load(path)` 和 `Config.Validate()` 都返回
-`ErrNotImplemented`。当前只能在 Go 程序内构造 `config.Config`，且不要期待
-`PortMap` 等字段会自动生效。
+配置文件现在可以加载、校验和回显，但还不能据此启动转发 daemon：
+
+```sh
+fwdstack -config /etc/fwdstack/config.yaml -check-config
+fwdstack -config /etc/fwdstack/config.yaml -print-config
+```
+
+`forward.Engine` 尚未总装，所以带配置直接运行仍会报“数据面未实现”。
+配置格式、字段和验证规则见 [CONFIG.md](CONFIG.md)。
 
 ### Q5：`forward.Engine.Ingest` 为什么直接 panic？
 
@@ -63,8 +79,9 @@ func (e *Engine) Ingest(...) Verdict { panic(errs.ErrNotImplemented) }
 ### Q8：构建时找不到 `medivhc/tracekit`？
 
 仓库通过 `replace` 把 `medivhc/tracekit` 映射到
-`github.com/medivhc/tracekit v0.1.0`。确保能访问 Go module proxy 或已有模块
-缓存；离线环境请预先 `go mod download`。
+`github.com/medivhc/tracekit v0.1.0`。配置加载使用 `gopkg.in/yaml.v3 v3.0.1`
+（阶段 5 为 YAML 配置体验引入的唯一新依赖）。确保能访问 Go module proxy 或
+已有模块缓存；离线环境请预先 `go mod download`。
 
 ### Q9：提交前要跑什么？
 
@@ -281,8 +298,9 @@ GOMAXPROCS=1 taskset -c 19 \
 
 ### Q31：trace 文件在哪里？
 
-`config.Config.TracePath` 默认为 `./out/trace.ndjson`；空字符串也使用该默认值，
-`-` 表示只保留内存 ring。tracekit 使用不可变分段文件，不做原地追加。详见
+`config.Config.TracePath`（配置文件中的 `trace_path`）默认为
+`./out/trace.ndjson`；空字符串也使用该默认值，`-` 表示只保留内存 ring。
+tracekit 使用不可变分段文件，不做原地追加。详见
 [TRACE.md](TRACE.md)。
 
 ### Q32：为什么没有 trace 输出？

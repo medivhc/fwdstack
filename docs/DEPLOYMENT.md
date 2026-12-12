@@ -1,26 +1,30 @@
 # 部署与运行指南
 
-> 状态：与当前 `main` 对齐。fwdstack 目前是**库形态**，完整 daemon、配置加载和
-> 转发管线尚未落地。本文区分“现在可以做的验证/嵌入”和“daemon 完成后的目标部署
-> 形态”，避免把规划当成已实现能力。
+> 状态：与当前 `main` 对齐。fwdstack 目前是**库形态 + 配置检查工具**；配置加载
+> 与校验已落地，完整 daemon 和转发管线尚未落地。本文区分“现在可以做的验证/嵌入”
+> 和“daemon 完成后的目标部署形态”，避免把规划当成已实现能力。
 
 ## 1. 当前可运行形态
 
 | 形态 | 是否可用 | 说明 |
 |---|---|---|
 | `go build ./...` / `go test ./...` | 可用 | 推荐的自检方式 |
-| `go run ./cmd/fwdstack` | 否 | 直接返回 `fwdstack: not implemented` |
+| `fwdstack -config <file> -check-config` | 可用 | 严格解析 YAML、合并默认值、一次性报告全部校验错误 |
+| `fwdstack -config <file> -print-config` | 可用 | 打印应用默认值后的有效配置 |
 | 嵌入式 TCP 终结（`internal/tcpterm/native`） | 可用 | 需要调用方完成 TUN 收发和 `Inject` |
 | 完整 IP 转发 / NAT / 端口映射 | 否 | `forward`、`conntrack`、`nat`、`portmap` 仍是 stub |
-| 配置文件启动 | 否 | `config.Load` / `config.Validate` 仍是 stub |
+| 配置文件启动 daemon | 否 | 配置可校验，但 `forward.Engine` 尚未总装 |
 
 因此，当前“部署”主要是：
 
 1. 在 Linux 上准备 TUN 和 Go 工具链；
 2. 运行构建、测试和基准；
-3. 如果要在应用里使用 TCP 终结，按
+3. 用 `-check-config` 在部署前校验配置，用 `-print-config` 生成有效配置；
+4. 如果要在应用里使用 TCP 终结，按
    [TCP-FORWARDING.md](TCP-FORWARDING.md) 嵌入 `native` 引擎；
-4. 等待 `cmd`、`forward`、`portmap` 落地后再按第 6 节启动 daemon。
+5. 等待 `forward`、`portmap` 落地后再按第 6 节启动 daemon。
+
+配置格式与校验规则见 [CONFIG.md](CONFIG.md)。
 
 ## 2. 环境要求
 
@@ -62,6 +66,9 @@ gofmt -l .
 go build ./...
 go vet ./...
 go test ./...
+
+# 部署前校验配置（不需要 TUN/root）
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 ```
 
 只验证 TCP 终结层：
@@ -139,8 +146,8 @@ ip addr show tun0
 
 ## 6. 目标 daemon 部署形态（设计，尚未实现）
 
-> 本节描述 `cmd/fwdstack` 和 `forward.Engine` 落地后的目标形态；当前二进制会
-> 立即以 `fwdstack: not implemented` 退出。
+> 本节描述 `cmd/fwdstack` 和 `forward.Engine` 落地后的目标形态。当前二进制只会
+> 加载并校验配置，随后明确报告数据面尚未实现；不要用本节 unit 启动生产流量。
 
 ### 6.1 拓扑
 
@@ -199,9 +206,15 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-该 unit 依赖尚不存在的 `--config` 参数和配置文件格式，仅作为部署目标记录。
+`--config` 与 YAML 文件现在可以被 CLI 校验，但该 unit 仍不能启动数据面：
+`forward.Engine` 尚未总装。部署前可先执行：
+
+```sh
+fwdstack -config /etc/fwdstack/config.yaml -check-config
+```
+
 `StateDirectory` 为 trace 等运行数据提供可写目录；配置模型见
-[TCP-FORWARDING.md](TCP-FORWARDING.md)。
+[CONFIG.md](CONFIG.md) 和 [TCP-FORWARDING.md](TCP-FORWARDING.md)。
 
 ## 7. 可观测性
 
@@ -246,7 +259,8 @@ GOMAXPROCS=1 taskset -c 19 \
 
 上线前至少确认：
 
-- [ ] `cmd/fwdstack` 不再是 stub，且能解析配置、处理信号。
+- [x] `cmd/fwdstack` 能严格解析并校验配置，支持 `-check-config`/`-print-config`。
+- [ ] `cmd/fwdstack` 能启动数据面、处理信号并优雅关闭。
 - [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、hostpath、portmap 已实现。
 - [ ] 有真实 TUN 端到端测试，而不只是内存 sink 基准。
 - [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。

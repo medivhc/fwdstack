@@ -14,6 +14,21 @@ import (
 
 var _ tcpterm.Conn = (*conn)(nil)
 
+// maxRecvReuse bounds the receive buffer capacity retained for reuse after a
+// full drain. Larger buffers are released to avoid idle per-connection memory.
+const maxRecvReuse = 64 << 10
+
+// maxFreeSegs bounds the per-connection outSeg free list so a large burst does
+// not pin an unbounded amount of bookkeeping memory.
+const maxFreeSegs = 64
+
+// compactWriteBufAt is the acknowledged prefix size that triggers send-buffer
+// compaction. Outgoing segments reference the send buffer directly, so a long
+// pipelined stream keeps acknowledged bytes alive until every segment drains.
+// Compacting at this watermark bounds per-connection memory without copying on
+// every write.
+const compactWriteBufAt = 64 << 10
+
 // outSeg is one transmitted segment retained for retransmission.
 type outSeg struct {
 	seq     uint32
@@ -61,7 +76,9 @@ type conn struct {
 	rttvar      int64
 	rto         int64
 	writeBuf    []byte
+	writeOff    int // bytes in writeBuf already handed to unacked segments
 	unacked     []*outSeg
+	freeSegs    []*outSeg
 	sackOK      bool // peer accepts SACK blocks from us
 	sacked      []sackBlock
 	finQueued   bool
@@ -170,16 +187,30 @@ func (c *conn) unlockAndFlush() {
 
 func (c *conn) flushOut() {
 	for {
+		// Copy the queued batch out under the lock and reset the slice for
+		// reuse. Sending happens unlocked so a sink may re-enter the engine.
+		var local [16]*pkt.Buffer
 		c.mu.Lock()
-		if len(c.out) == 0 {
+		n := len(c.out)
+		if n == 0 {
 			c.mu.Unlock()
 			return
 		}
-		b := c.out[0]
-		c.out[0] = nil
-		c.out = c.out[1:]
+		var batch []*pkt.Buffer
+		if n <= len(local) {
+			batch = local[:n]
+		} else {
+			batch = make([]*pkt.Buffer, n)
+		}
+		copy(batch, c.out)
+		for i := range c.out[:n] {
+			c.out[i] = nil
+		}
+		c.out = c.out[:0]
 		c.mu.Unlock()
-		_ = c.stack.send(b)
+		for _, b := range batch {
+			_ = c.stack.send(b)
+		}
 	}
 }
 
@@ -224,11 +255,78 @@ func (c *conn) recvBufferedLocked() int {
 }
 
 func (c *conn) sendBufferedLocked() int {
-	n := len(c.writeBuf)
+	n := len(c.writeBuf) - c.writeOff
+	if n < 0 {
+		n = 0
+	}
 	for _, seg := range c.unacked {
 		n += len(seg.data)
 	}
 	return n
+}
+
+// newOutSegLocked returns a segment descriptor, reusing a freed one when
+// possible. Callers must retain the returned data until the segment is
+// acknowledged.
+func (c *conn) newOutSegLocked(seq uint32, flags uint8, data []byte, now int64) *outSeg {
+	var seg *outSeg
+	if n := len(c.freeSegs); n > 0 {
+		seg = c.freeSegs[n-1]
+		c.freeSegs = c.freeSegs[:n-1]
+		*seg = outSeg{}
+	} else {
+		seg = &outSeg{}
+	}
+	seg.seq = seq
+	seg.flags = flags
+	seg.data = data
+	seg.sentAt = now
+	return seg
+}
+
+// releaseOutSegLocked clears a segment and returns it to the bounded free
+// list.
+func (c *conn) releaseOutSegLocked(seg *outSeg) {
+	if seg == nil {
+		return
+	}
+	*seg = outSeg{}
+	if len(c.freeSegs) < maxFreeSegs {
+		c.freeSegs = append(c.freeSegs, seg)
+	}
+}
+
+// compactWriteBufLocked rebases the outstanding window and pending bytes into a
+// fresh send buffer once the acknowledged prefix grows past compactWriteBufAt.
+// Outgoing segments reference writeBuf directly, so the old backing array cannot
+// be reused until every reference is repointed.
+func (c *conn) compactWriteBufLocked() {
+	if c.writeOff < compactWriteBufAt {
+		return
+	}
+	pending := c.writeBuf[c.writeOff:]
+	total := len(pending)
+	for _, seg := range c.unacked {
+		total += len(seg.data)
+	}
+	if total == 0 {
+		c.writeBuf = c.writeBuf[:0]
+		c.writeOff = 0
+		return
+	}
+	buf := make([]byte, total)
+	off := 0
+	for _, seg := range c.unacked {
+		if len(seg.data) == 0 {
+			continue
+		}
+		copy(buf[off:], seg.data)
+		seg.data = buf[off : off+len(seg.data)]
+		off += len(seg.data)
+	}
+	copy(buf[off:], pending)
+	c.writeBuf = buf
+	c.writeOff = off
 }
 
 func (c *conn) sendWindowLocked() int {
@@ -276,19 +374,22 @@ func (c *conn) flushLocked(now int64) {
 	for {
 		wnd := c.sendWindowLocked()
 		inflight := c.inFlightLocked()
-		if len(c.writeBuf) > 0 {
+		pending := len(c.writeBuf) - c.writeOff
+		if pending > 0 {
 			room := wnd - inflight
 			if room <= 0 {
 				return
 			}
-			n := minInt(len(c.writeBuf), c.sndMSS)
+			n := minInt(pending, c.sndMSS)
 			n = minInt(n, room)
 			if n <= 0 {
 				return
 			}
-			data := append([]byte(nil), c.writeBuf[:n]...)
-			c.writeBuf = c.writeBuf[n:]
-			seg := &outSeg{seq: c.sndNxt, flags: flagACK | flagPSH, data: data, sentAt: now}
+			// The segment references the buffered bytes directly. The buffer
+			// is only reset once no unacked segment can refer to it.
+			data := c.writeBuf[c.writeOff : c.writeOff+n]
+			c.writeOff += n
+			seg := c.newOutSegLocked(c.sndNxt, flagACK|flagPSH, data, now)
 			c.unacked = append(c.unacked, seg)
 			c.sndNxt += uint32(n)
 			c.queueSegmentLocked(seg.flags, seg.seq, c.rcvNxt, data)
@@ -301,7 +402,7 @@ func (c *conn) flushLocked(now int64) {
 			c.finSeq = c.sndNxt
 			c.finSent = true
 			c.sndNxt++
-			seg := &outSeg{seq: c.finSeq, flags: flagACK | flagFIN, sentAt: now}
+			seg := c.newOutSegLocked(c.finSeq, flagACK|flagFIN, nil, now)
 			c.unacked = append(c.unacked, seg)
 			c.queueSegmentLocked(seg.flags, seg.seq, c.rcvNxt, nil)
 			continue
@@ -391,14 +492,14 @@ func (c *conn) tick(now int64) {
 		}
 		return
 	}
-	if len(c.writeBuf) > 0 && c.sendWindowLocked() == 0 {
+	if len(c.writeBuf)-c.writeOff > 0 && c.sendWindowLocked() == 0 {
 		if c.persistAt == 0 {
 			c.persistAt = now + c.rto
 		}
 		if now >= c.persistAt {
 			// Zero-window probe: send one byte beyond the peer's window
 			// without advancing sndNxt so a closed window can reopen.
-			c.queueSegmentLocked(flagACK, c.sndNxt, c.rcvNxt, c.writeBuf[:1])
+			c.queueSegmentLocked(flagACK, c.sndNxt, c.rcvNxt, c.writeBuf[c.writeOff:c.writeOff+1])
 			c.persistAt = now + c.rto
 		}
 	}
@@ -644,6 +745,7 @@ func (c *conn) trimUnackedLocked(ack uint32) {
 	for _, seg := range c.unacked {
 		end := seg.seq + seg.seqLen()
 		if seqLEQ(end, ack) {
+			c.releaseOutSegLocked(seg)
 			continue
 		}
 		if seqLT(seg.seq, ack) && seg.flags&(flagSYN|flagFIN) == 0 {
@@ -652,12 +754,20 @@ func (c *conn) trimUnackedLocked(ack uint32) {
 				seg.data = seg.data[skip:]
 				seg.seq = ack
 				out = append(out, seg)
+			} else {
+				c.releaseOutSegLocked(seg)
 			}
 			continue
 		}
 		out = append(out, seg)
 	}
 	c.unacked = out
+	// All buffered bytes have been acknowledged and no segment references the
+	// buffer any more, so rewind it for reuse instead of allocating.
+	if len(c.unacked) == 0 && c.writeOff == len(c.writeBuf) {
+		c.writeBuf = c.writeBuf[:0]
+		c.writeOff = 0
+	}
 }
 
 // recordSACKLocked merges newly received selective-ACK ranges into the send
@@ -909,6 +1019,7 @@ func (c *conn) enterTimeWaitLocked(now int64) {
 	c.state = StateTimeWait
 	c.timeWaitUntil = now + int64(c.stack.cfg.TimeWait)
 	c.writeBuf = nil
+	c.writeOff = 0
 	c.cond.Broadcast()
 }
 
@@ -945,7 +1056,9 @@ func (c *conn) finishLocked(err error, _ bool) {
 		c.err = err
 	}
 	c.writeBuf = nil
+	c.writeOff = 0
 	c.unacked = nil
+	c.freeSegs = nil
 	c.sacked = nil
 	c.ooo = nil
 	c.oooBytes = 0
@@ -992,7 +1105,11 @@ func (c *conn) Read(p []byte) (int, error) {
 			n := copy(p, c.recvBuf[c.recvOff:])
 			c.recvOff += n
 			if c.recvOff == len(c.recvBuf) {
-				c.recvBuf = nil
+				if cap(c.recvBuf) <= maxRecvReuse {
+					c.recvBuf = c.recvBuf[:0]
+				} else {
+					c.recvBuf = nil
+				}
 				c.recvOff = 0
 			}
 			c.windowUpdateLocked()
@@ -1040,7 +1157,17 @@ func (c *conn) Write(p []byte) (int, error) {
 		}
 		space := c.stack.cfg.SendBuffer - c.sendBufferedLocked()
 		if space <= 0 {
-			c.cond.Wait()
+			// Put already-queued segments on the wire before sleeping. The
+			// sink is never called with the connection lock held, so release
+			// it, flush, then re-check under the lock before waiting. This
+			// avoids a self-deadlock when Write itself filled the send buffer
+			// and no timer tick happens to flush it.
+			c.mu.Unlock()
+			c.flushOut()
+			c.mu.Lock()
+			if c.stack.cfg.SendBuffer-c.sendBufferedLocked() <= 0 {
+				c.cond.Wait()
+			}
 			continue
 		}
 		n := minInt(space, len(p))
@@ -1049,6 +1176,7 @@ func (c *conn) Write(p []byte) (int, error) {
 		p = p[n:]
 		c.flushLocked(c.now())
 	}
+	c.compactWriteBufLocked()
 	return total, nil
 }
 
