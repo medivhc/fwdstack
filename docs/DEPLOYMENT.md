@@ -1,0 +1,257 @@
+# 部署与运行指南
+
+> 状态：与当前 `main` 对齐。fwdstack 目前是**库形态**，完整 daemon、配置加载和
+> 转发管线尚未落地。本文区分“现在可以做的验证/嵌入”和“daemon 完成后的目标部署
+> 形态”，避免把规划当成已实现能力。
+
+## 1. 当前可运行形态
+
+| 形态 | 是否可用 | 说明 |
+|---|---|---|
+| `go build ./...` / `go test ./...` | 可用 | 推荐的自检方式 |
+| `go run ./cmd/fwdstack` | 否 | 直接返回 `fwdstack: not implemented` |
+| 嵌入式 TCP 终结（`internal/tcpterm/native`） | 可用 | 需要调用方完成 TUN 收发和 `Inject` |
+| 完整 IP 转发 / NAT / 端口映射 | 否 | `forward`、`conntrack`、`nat`、`portmap` 仍是 stub |
+| 配置文件启动 | 否 | `config.Load` / `config.Validate` 仍是 stub |
+
+因此，当前“部署”主要是：
+
+1. 在 Linux 上准备 TUN 和 Go 工具链；
+2. 运行构建、测试和基准；
+3. 如果要在应用里使用 TCP 终结，按
+   [TCP-FORWARDING.md](TCP-FORWARDING.md) 嵌入 `native` 引擎；
+4. 等待 `cmd`、`forward`、`portmap` 落地后再按第 6 节启动 daemon。
+
+## 2. 环境要求
+
+| 项 | 要求 |
+|---|---|
+| OS | Linux；`internal/tunio` 非 Linux 平台会返回明确错误 |
+| 架构 | Go 支持的 linux/amd64、linux/arm64 等 |
+| Go | 1.22+（`go.mod` 声明 `go 1.22`） |
+| TUN | 存在 `/dev/net/tun`，内核启用 `CONFIG_TUN` |
+| 权限 | 打开/配置 TUN 需要 root 或 `CAP_NET_ADMIN` |
+| 网络工具 | 建议安装 `iproute2`（`ip` 命令）用于配置地址和路由 |
+
+检查命令：
+
+```sh
+uname -a
+go version
+ls -l /dev/net/tun
+id
+```
+
+如果 `/dev/net/tun` 不存在：
+
+```sh
+sudo modprobe tun
+ls -l /dev/net/tun
+```
+
+容器中运行时，需要把 `/dev/net/tun` 映射进去，并显式授予 `NET_ADMIN`；
+只加 `--cap-add NET_ADMIN` 但设备不存在仍然无法打开。
+
+## 3. 构建与自检
+
+```sh
+git clone https://github.com/medivhc/fwdstack.git
+cd fwdstack
+
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./...
+```
+
+只验证 TCP 终结层：
+
+```sh
+go test ./internal/tcpterm/native/ -count=1
+go test -race ./internal/tcpterm/native/ -count=1
+```
+
+运行基准（不会由 `go test ./...` 自动触发）：
+
+```sh
+go test ./bench/ -run '^$' -bench . -benchmem
+go test ./internal/tcpterm/native/ -run '^$' -bench . -benchmem
+```
+
+方法与基线数字见 [benchmarks.md](benchmarks.md)。
+
+## 4. 准备 TUN（当前可手工验证）
+
+让 `tunio.Open` 创建并接管 TUN：
+
+```go
+dev, err := tunio.Open(tunio.Config{
+	Name:    "tun0",
+	MTU:     1500,
+	VnetHdr: true, // 需要内核支持；tunio 会处理 virtio-net header
+})
+if err != nil {
+	return err
+}
+defer dev.Close()
+```
+
+也可以先手工创建接口，再由程序接管：
+
+```sh
+sudo ip tuntap add dev tun0 mode tun
+sudo ip addr add 10.0.0.1/24 dev tun0
+sudo ip link set tun0 up
+ip addr show tun0
+```
+
+注意：
+
+- `tunio.Open` 只负责 TUN 设备和 MTU；地址、路由和转发开关需要外部配置。
+- 当前 `BatchSize()` 固定返回 1，MVP 没有多队列 TUN。
+- `VnetHdr: true` 时，`tunio.Read` 会剥掉 virtio-net header，`Write` 会补回；
+  上层始终看到完整 IP 包。
+- `tunio.FromFD` 用于接管已有 TUN fd（例如 Android `VpnService`）；实现位于
+  `tunio_linux.go`，非 Linux 平台没有实现。
+
+手工验证 TUN 收发的最小 Go 程序只需调用 `Open`、`Read`、`Write` 和
+`Close`；完整接口定义见 `internal/tunio/tunio.go`。
+
+## 5. 嵌入式运行：TCP 终结
+
+当前唯一已经实现的数据面服务是 native TCP 终结。调用方需要：
+
+1. 打开 TUN（或其它能提供完整 IP 包的链路）；
+2. `native.New` 创建引擎；
+3. `SetSink` 把引擎出站包写到链路；
+4. 把入站 TCP 包封装成 `pkt.Buffer` 后调用 `Inject`；
+5. 用 `Listen`/`Accept`（被动）或 `Dial`（主动）使用连接。
+
+包所有权和 `Inject`/`SetSink` 的细节见
+[TCP-FORWARDING.md](TCP-FORWARDING.md) 与
+[TCP-TERM.md](TCP-TERM.md)。注意：
+
+- `Inject` 只接受完整、未分片的 IP/TCP 包；分片必须先经
+  `internal/ip` 重组。
+- 非本机 TCP 流不应注入 native 引擎；完整转发路径尚未实现。
+- `SetSink` 必须在任何 `Inject`/`Dial` 之前设置，否则出站包会得到
+  `ErrNoSink`。
+
+## 6. 目标 daemon 部署形态（设计，尚未实现）
+
+> 本节描述 `cmd/fwdstack` 和 `forward.Engine` 落地后的目标形态；当前二进制会
+> 立即以 `fwdstack: not implemented` 退出。
+
+### 6.1 拓扑
+
+```
+        应用/容器/手机内应用
+                 │ 默认路由或策略路由
+                 ▼
+          ┌──────────────┐
+          │  TUN (tun0)  │
+          └──────┬───────┘
+                 │ read/write 完整 IP 包
+                 ▼
+        ┌──────────────────────┐
+        │ fwdstack             │
+        │  ip → conntrack      │
+        │     → NAT44 → route  │
+        │     → egress queue   │
+        └──────────┬───────────┘
+                   │
+                   ▼
+             TUN/物理网络/nexus 隧道
+```
+
+### 6.2 启动顺序（目标）
+
+1. 读取并校验配置；未知队列类型、非法 NAT 地址、端口范围错误应直接失败。
+2. 创建/接管所有 TUN，设置 MTU。
+3. 配置接口地址、路由和转发开关（可由 daemon 或外部脚本完成）。
+4. 启动 conntrack GC、forward worker、出口队列和 trace 刷盘。
+5. 应用 `-L/-R` 端口映射，并把需要发布的映射注册到 nexus。
+6. 收到 `SIGINT`/`SIGTERM` 后停止接入、等待优雅关闭，超时后强制 RST。
+
+### 6.3 systemd 草案（CLI 落地后）
+
+```ini
+[Unit]
+Description=fwdstack user-space forwarding stack
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/fwdstack
+StateDirectory=fwdstack
+ExecStart=/usr/local/bin/fwdstack --config /etc/fwdstack/config.yaml
+Restart=on-failure
+RestartSec=2s
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+该 unit 依赖尚不存在的 `--config` 参数和配置文件格式，仅作为部署目标记录。
+`StateDirectory` 为 trace 等运行数据提供可写目录；配置模型见
+[TCP-FORWARDING.md](TCP-FORWARDING.md)。
+
+## 7. 可观测性
+
+### 7.1 trace
+
+当前 trace 已接入 IP/路由/ICMP/UDP/native TCP 等已实现路径：
+
+```go
+tr, err := trace.New(trace.Config{Path: "./out/trace.ndjson"})
+if err != nil {
+	return err
+}
+defer tr.Close()
+```
+
+`config.Config` 对应字段为 `Trace bool` 和 `TracePath string`；默认
+`./out/trace.ndjson`，`-` 表示只保留内存 ring。查询示例：
+
+```sh
+jq 'select(.event | startswith("tcp."))' out/*.ndjson
+```
+
+事件清单见 [TRACE.md](TRACE.md)。
+
+### 7.2 native TCP 指标
+
+`eng.Stats()` 返回连接数、握手、注入/出站、重传、恢复、限流、空闲超时、RST
+和优雅关闭计数。字段含义与运维建议见 [TCP-TERM.md](TCP-TERM.md) 第 8 节。
+
+### 7.3 基准
+
+```sh
+GOMAXPROCS=1 taskset -c 19 \
+  go test ./bench/ -run '^$' -bench BenchmarkTCPThroughput \
+  -benchmem -benchtime=2s -count=7
+```
+
+基准使用假时钟和内存 sink，不覆盖真实 TUN/系统调用/网卡，不能作为生产容量
+承诺。完整方法见 [benchmarks.md](benchmarks.md)。
+
+## 8. 已知阻塞与上线检查
+
+上线前至少确认：
+
+- [ ] `cmd/fwdstack` 不再是 stub，且能解析配置、处理信号。
+- [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、hostpath、portmap 已实现。
+- [ ] 有真实 TUN 端到端测试，而不只是内存 sink 基准。
+- [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
+- [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。
+- [ ] trace 路径可写，磁盘满时有降级策略。
+- [ ] 明确 IPv6 只透传、不做 NAT66 的产品限制。
+
+故障现象与排查步骤见 [FAQ.md](FAQ.md)。

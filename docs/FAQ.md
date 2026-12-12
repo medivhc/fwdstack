@@ -1,0 +1,305 @@
+# 常见问题与故障排查（FAQ）
+
+> 本文对应当前 `main`。如果现象与“未实现”有关，先看第 1 节；如果是 TUN、
+> TCP 或性能问题，按对应小节排查。
+
+## 1. 状态与运行
+
+### Q1：运行 `go run ./cmd/fwdstack` 只输出 `fwdstack: not implemented`？
+
+这是当前预期行为。`cmd/fwdstack/run()` 仍返回 `errs.ErrNotImplemented`；
+CLI、配置加载和 `forward.Engine` 还没有落地。现在请把 fwdstack 当作库使用，
+或运行测试/基准。
+
+### Q2：`go test ./...` 通过，是否说明整个转发栈可用？
+
+不是。测试覆盖的是已经实现的包（IP、路由、ICMP、UDP、TUN、native TCP 等）。
+`cmd`、`config.Load/Validate`、`forward`、`conntrack`、`nat`、`hostpath`、
+`portmap`、`queue`、`stats` 仍是 stub，有些方法会返回
+`fwdstack: not implemented`，有些会直接 `panic`。
+
+### Q3：哪些能力现在可以真正使用？
+
+- Linux TUN 收发：`internal/tunio`
+- IP 解析/校验、IPv4 分片重组、路由、ICMP、UDP 本地复用器
+- native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
+- trace、基准
+
+详见 [README](../README.md) 的能力表和
+[TCP-FORWARDING.md](TCP-FORWARDING.md)。
+
+### Q4：能否用配置文件启动？
+
+不能。`config.Load(path)` 和 `Config.Validate()` 都返回
+`ErrNotImplemented`。当前只能在 Go 程序内构造 `config.Config`，且不要期待
+`PortMap` 等字段会自动生效。
+
+### Q5：`forward.Engine.Ingest` 为什么直接 panic？
+
+它仍是 stub：
+
+```go
+func (e *Engine) Ingest(...) Verdict { panic(errs.ErrNotImplemented) }
+```
+
+`Run`、`AddInterface`、`RemoveInterface`、`Close` 返回
+`ErrNotImplemented`，`Snapshot` 也会 panic。当前不要在生产路径调用
+`forward.Engine`。
+
+### Q6：gVisor 对照在哪里？
+
+`internal/tcpterm/gvisor.New` 仍返回 `errs.ErrNotImplemented`。
+`BenchmarkTCPStackComparison/gvisor` 会以 `SKIP` 结束，不会产生数字。
+当前可用实现是 `internal/tcpterm/native`。
+
+## 2. 构建与测试
+
+### Q7：最低 Go 版本是多少？
+
+`go.mod` 声明 `go 1.22`。CI/开发机建议使用 1.22 或更新版本。`tunio` 的 TUN
+实现只支持 Linux；其它平台会得到
+`tunio: TUN devices are only implemented on linux`。
+
+### Q8：构建时找不到 `medivhc/tracekit`？
+
+仓库通过 `replace` 把 `medivhc/tracekit` 映射到
+`github.com/medivhc/tracekit v0.1.0`。确保能访问 Go module proxy 或已有模块
+缓存；离线环境请预先 `go mod download`。
+
+### Q9：提交前要跑什么？
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./...
+```
+
+数据面改动还应附基准前后对比，方法见 [benchmarks.md](benchmarks.md)。
+
+## 3. TUN 与权限
+
+### Q10：`open /dev/net/tun: no such file or directory`
+
+内核没有 TUN 设备或容器没有映射设备：
+
+```sh
+sudo modprobe tun
+ls -l /dev/net/tun
+```
+
+容器运行时需要 `--device /dev/net/tun` 和 `NET_ADMIN`。
+
+### Q11：`TUNSETIFF: operation not permitted`
+
+进程没有 root 或 `CAP_NET_ADMIN`。二选一：
+
+- 以 root 运行；
+- 给进程授予 `CAP_NET_ADMIN`（以及需要时的 `CAP_NET_RAW`）。
+
+只设置 `CAP_NET_ADMIN` 而 `/dev/net/tun` 不可访问仍会失败。
+
+### Q12：`tunio: multi-queue TUN is not supported in the MVP`
+
+当前 `tunio.Config.MultiQueue` 必须为 `false`。MVP 的 `BatchSize()` 固定为 1，
+没有多队列实现。
+
+### Q13：`tunio: short virtio-net header` / `operation not supported`
+
+启用 `VnetHdr: true` 但内核或设备不支持 `IFF_VNET_HDR`。可以：
+
+- 改用 `VnetHdr: false`；
+- 或确认内核版本和 TUN 设备支持该特性。
+
+`tunio.Read` 会自动剥掉 virtio-net header，上层应始终按完整 IP 包处理。
+
+### Q14：TUN 起来了，但地址/路由不通？
+
+`tunio.Open` 只创建/接管设备和设置 MTU，不配置地址、路由或
+`net.ipv4.ip_forward`。需要外部完成：
+
+```sh
+sudo ip addr add 10.0.0.1/24 dev tun0
+sudo ip link set tun0 up
+sudo ip route add 10.0.0.0/24 dev tun0
+```
+
+如果需要转发，还要确认内核转发开关和防火墙策略。
+
+## 4. native TCP 终结
+
+### Q15：握手一直超时，`Dial` 返回 `tcp: timeout`
+
+按顺序检查：
+
+1. **sink 是否设置**：`SetSink` 必须在 `Dial`/`Inject` 前调用；未设置时出站包
+   会得到 `ErrNoSink`，握手无法推进。sink 返回错误也会阻止后续握手，检查
+   `HandshakeErr` 和 listener/连接状态。
+2. **SYN 是否真的写出**：sink 应把 `b.Bytes()` 写成完整 IP 包；返回错误会阻止
+   后续握手。
+3. **SYN-ACK 是否注入**：对端回复的包必须通过 `eng.Inject` 送回；只写不读会
+   一直重传直到超时。
+4. **地址/端口是否匹配**：`Dial` 的 `local`/`remote` 必须和对端看到的一致；
+   listener 是精确地址匹配，不做通配绑定。
+5. **包是否被丢弃**：检查 `Stats()` 的 `InjectDrops`、`Dropped`、
+   `RateLimited`、`HandshakeErr`。
+
+### Q16：`Accept` 一直阻塞
+
+`Accept` 依赖入站 SYN 被 `Inject` 到引擎，并完成三次握手。常见原因：
+
+- TUN 读循环没有把 TCP 包交给 `Inject`；
+- 包的目的地址和 `Listen` 的地址不完全一致；
+- 入站包分片、校验和错误或不是 TCP；
+- backlog 已满且没有及时 `Accept`；
+- 被 `ConnRate`/`MaxConnsPerListener`/`MaxConns` 拒绝（看 `Stats()`）。
+
+### Q17：`tcp: no packet sink`（`ErrNoSink`）
+
+在 `Dial`/`Inject` 之前调用：
+
+```go
+eng.SetSink(func(b *pkt.Buffer) error { ... })
+```
+
+并确保 sink 返回的错误被处理；持续返回错误会让握手/数据传输失败。
+
+### Q18：`tcp: no matching connection`（`ErrNoConn`）
+
+入站包不属于任何已建立连接或 listener。可能是：
+
+- 普通转发流量被误注入 native 引擎；
+- listener 尚未注册或地址不匹配；
+- 连接已关闭/TIME_WAIT 回收；
+- 四元组方向反了（`Inject` 按入站方向 `peer -> local` 查找）。
+
+可以用 `eng.Match(tuple)` 先判断四元组是否归引擎处理，再决定是否 `Inject`。
+
+### Q19：`tcp: fragmented packet`（`ErrFragment`）
+
+native 引擎要求完整、未分片的 IP 包。IPv4 分片先交给
+`internal/ip` 的 `Reassembler`，完成后再 `Inject`。IPv6 当前不做分片重组，
+分片 TCP 不应进入 native 引擎。
+
+### Q20：`tcp: bad checksum` / `tcp: malformed segment`
+
+- IPv4 头或 TCP 校验和错误：检查构包代码是否在改地址/端口后重算校验和。
+- 截断包、IHL/长度非法：先经过 `ip.Parse` 校验，不要把 TUN 读到的半包或
+  以太网帧直接注入。
+- `Inject` 只接受 IP 包，不处理 Ethernet/ARP。
+
+### Q21：连接很快被关闭，`Read` 返回 `ErrReset`/`ErrTimeout`/`ErrIdleTimeout`
+
+可能原因：
+
+- 对端发了 RST；
+- `IdleTimeout` 到期（默认 10 分钟），引擎会发 RST 并返回 `ErrIdleTimeout`；
+- 重传超过 `MaxRetransmits`（默认 8）；
+- `Engine.Close` 的 `ShutdownGrace` 到期后强制 RST；
+- 限流或连接上限拒绝新连接。
+
+检查 `Stats()` 的 `IdleTimeouts`、`Resets`、`Retransmits`、`RateLimited`。
+
+### Q22：内存占用比预期高
+
+`RecvBuffer`/`SendBuffer` 默认各 1 MiB，`MaxConns` 默认 1024。缓存按实际读写
+增长，但上界约为：
+
+```
+MaxConns × (RecvBuffer + SendBuffer)
+```
+
+小内存设备应同时降低缓冲和连接上限，例如：
+
+```go
+cfg.RecvBuffer = 128 << 10
+cfg.SendBuffer = 128 << 10
+cfg.MaxConns = 512
+cfg.MaxConnsPerListener = 128
+```
+
+### Q23：为什么限制 `ConnRate` 后客户端收到 RST？
+
+`ConnRate`/`ConnBurst` 的令牌桶只作用于新的入站 SYN。超限时引擎会回 RST、
+递增 `RateLimited` 和 `Dropped`，并返回 `ErrRateLimited`。这是预期的保护行为；
+需要更多余量时调大速率/突发，或让上层做排队。
+
+### Q24：`tcp: address already in use`（`ErrAddrInUse`）
+
+同一 `Listen` 地址重复注册，或本地主动连接的 tuple 冲突。listener 是精确匹配，
+不支持 `SO_REUSEPORT`；先关闭旧 listener 或换端口。
+
+## 5. 转发、NAT 与端口映射
+
+### Q25：`-L/-R` 配置了但没有监听/转发
+
+当前 `portmap.NewManager(...).Apply` 返回 `ErrNotImplemented`，
+`Status` 会 panic；`forward`/`conntrack`/`nat`/`hostpath` 也都还是 stub。
+配置示例只描述字段形状和预期语义，不能直接运行。参见
+[TCP-FORWARDING.md](TCP-FORWARDING.md)。
+
+### Q26：TCP 转发包为什么不能直接注入 native 引擎？
+
+native 是**本地终结**平面，不是转发平面。普通转发 TCP 只需要
+conntrack/NAT/路由，不应参与 TCP 状态机；这部分属于尚未实现的
+`forward.Engine`。只有目的地址属于本机 listener 或本地 `Dial` 的流量才应
+进入 native。
+
+### Q27：支持 NAT66 / IPv6 共享地址吗？
+
+不支持。转发面当前设计是 IPv4 NAT44；IPv6 只计划透传，不做 NAT66/NAT64，
+也不做 IPv6 分片重组。IPv6-only 网络不能依赖 fwdstack 做地址共享。
+native TCP 终结本身可以处理 IPv6 连接，但这不提供 IPv6 NAT。
+
+## 6. 性能与基准
+
+### Q28：基准数字能代表生产吞吐吗？
+
+不能。`bench/` 和 `internal/tcpterm/native` 的基准使用假时钟和内存 sink，
+不包含 TUN 系统调用、路由、队列和真实网卡。它们用于相对回归，不是容量承诺。
+方法和当前数字见 [benchmarks.md](benchmarks.md)。
+
+### Q29：为什么并发扩展没有随核数线性增长？
+
+P2 基准中 4 worker 达到峰值，更多 worker 反而回落；每个 worker 仍保持固定
+分配数，瓶颈更像堆分配/GC/内存带宽，而不是 CPU 核数。优化方向见
+[benchmarks.md](benchmarks.md) 第 6 节。
+
+### Q30：怎么复现文档里的数字？
+
+使用相同的 CPU 亲和性、`GOMAXPROCS`、`-benchtime` 和 `-count`：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 \
+  go test ./bench/ -run '^$' -bench BenchmarkTCPThroughput \
+  -benchmem -benchtime=2s -count=7
+```
+
+共享开发机负载会显著影响结果；比较时取多轮中位数。
+
+## 7. Trace 与日志
+
+### Q31：trace 文件在哪里？
+
+`config.Config.TracePath` 默认为 `./out/trace.ndjson`；空字符串也使用该默认值，
+`-` 表示只保留内存 ring。tracekit 使用不可变分段文件，不做原地追加。详见
+[TRACE.md](TRACE.md)。
+
+### Q32：为什么没有 trace 输出？
+
+- 没有注入 `*trace.Tracer`，或 `config.Trace` 没有打开；
+- 路径不可写；
+- 只触发了未接入 trace 的 stub 路径（例如 `forward`/NAT）；
+- 进程还没到异步刷盘周期就退出了，确保调用 `tr.Close()`。
+
+## 8. 其它
+
+### Q33：支持 Windows/macOS 吗？
+
+数据面目标是 Linux。`tunio` 在非 Linux 平台返回明确错误；Windows/macOS 不在
+当前范围内。
+
+### Q34：发现文档与实现不一致怎么办？
+
+以源码为准，并在 issue/PR 中指出具体文件和行号。本文档只描述当前 `main`
+可验证的行为；规划中的 CLI/配置格式会明确标注“未实现”。
