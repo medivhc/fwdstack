@@ -328,7 +328,7 @@ func TestZeroWindowProbeAndWindowReopen(t *testing.T) {
 	deliver(t, srv.out, cli.e)
 
 	cc.mu.Lock()
-	win, buffered, nxt := cc.sendWindowLocked(), len(cc.writeBuf), cc.sndNxt
+	win, buffered, nxt := cc.sendWindowLocked(), len(cc.writeBuf)-cc.writeOff, cc.sndNxt
 	cc.mu.Unlock()
 	if win != 0 {
 		t.Fatalf("send window = %d, want 0", win)
@@ -630,5 +630,191 @@ func TestSequenceWraparoundDataTransfer(t *testing.T) {
 	}
 	if !bytes.Equal(got, again) {
 		t.Fatal("post-wrap payload mismatch")
+	}
+}
+
+// TestBufferReuseAcrossWrites drives many sequential write/read/ACK rounds so
+// the receive-buffer, send-buffer and outSeg free lists are reused repeatedly.
+func TestBufferReuseAcrossWrites(t *testing.T) {
+	cli := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	srv := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	cc, sc, _ := establish(t, cli, srv)
+
+	for i := 0; i < 64; i++ {
+		payload := bytes.Repeat([]byte{byte('a' + i%26)}, 17+i%40)
+		if _, err := cc.Write(payload); err != nil {
+			t.Fatalf("round %d Write: %v", i, err)
+		}
+		cli.out.waitPackets(t)
+		deliver(t, cli.out, srv.e)
+
+		got := make([]byte, len(payload))
+		if _, err := io.ReadFull(sc, got); err != nil {
+			t.Fatalf("round %d ReadFull: %v", i, err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("round %d payload mismatch", i)
+		}
+
+		srv.out.waitPackets(t)
+		deliver(t, srv.out, cli.e)
+	}
+}
+
+// TestPartialReadThenAppend leaves unread bytes in the receive buffer while a
+// new segment arrives, exercising append-after-partial-read reuse.
+func TestPartialReadThenAppend(t *testing.T) {
+	cli := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	srv := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	cc, sc, _ := establish(t, cli, srv)
+
+	first := bytes.Repeat([]byte("a"), 64)
+	if _, err := cc.Write(first); err != nil {
+		t.Fatalf("Write first: %v", err)
+	}
+	cli.out.waitPackets(t)
+	deliver(t, cli.out, srv.e)
+
+	head := make([]byte, 32)
+	if _, err := io.ReadFull(sc, head); err != nil {
+		t.Fatalf("Read head: %v", err)
+	}
+	if !bytes.Equal(head, first[:32]) {
+		t.Fatalf("head = %q", head)
+	}
+
+	second := bytes.Repeat([]byte("b"), 64)
+	if _, err := cc.Write(second); err != nil {
+		t.Fatalf("Write second: %v", err)
+	}
+	cli.out.waitPackets(t)
+	deliver(t, cli.out, srv.e)
+
+	got := make([]byte, 96)
+	if _, err := io.ReadFull(sc, got); err != nil {
+		t.Fatalf("Read tail+second: %v", err)
+	}
+	want := append(append([]byte(nil), first[32:]...), second...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("tail+second = %q, want %q", got, want)
+	}
+}
+
+// TestRetransmitAfterAdditionalWrite appends a second write while the first is
+// unacknowledged, then partially ACKs and retransmits. This guards the
+// zero-copy segment view against send-buffer aliasing.
+func TestRetransmitAfterAdditionalWrite(t *testing.T) {
+	cli := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	srv := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	cc, sc, _ := establish(t, cli, srv)
+
+	first := bytes.Repeat([]byte("1"), 128)
+	if _, err := cc.Write(first); err != nil {
+		t.Fatalf("Write first: %v", err)
+	}
+	cli.out.waitPackets(t)
+	firstPkts := cli.out.take()
+	if len(firstPkts) != 2 {
+		t.Fatalf("first write produced %d segments, want 2", len(firstPkts))
+	}
+
+	second := bytes.Repeat([]byte("2"), 64)
+	if _, err := cc.Write(second); err != nil {
+		t.Fatalf("Write second: %v", err)
+	}
+	cli.out.waitPackets(t)
+	secondPkts := cli.out.take()
+	if len(secondPkts) != 1 {
+		t.Fatalf("second write produced %d segments, want 1", len(secondPkts))
+	}
+
+	cc.mu.Lock()
+	base := cc.sndUna
+	cc.mu.Unlock()
+	part, err := buildTCPPacket(serverAddr, clientAddr, 1, base+64, flagACK, 65535, nil, nil, 1)
+	if err != nil {
+		t.Fatalf("build partial ACK: %v", err)
+	}
+	if err := cli.e.Inject(part); err != nil {
+		t.Fatalf("Inject partial ACK: %v", err)
+	}
+
+	cli.clock.Advance(2 * time.Second)
+	cli.e.Tick(cli.clock.Now())
+	cli.out.waitPackets(t)
+	retries := cli.out.take()
+	if len(retries) != 2 {
+		t.Fatalf("retransmit produced %d segments, want 2", len(retries))
+	}
+
+	if err := srv.e.Inject(firstPkts[0]); err != nil {
+		t.Fatalf("Inject first segment: %v", err)
+	}
+	for _, b := range retries {
+		if err := srv.e.Inject(b); err != nil {
+			t.Fatalf("Inject retry: %v", err)
+		}
+	}
+
+	want := append(append([]byte(nil), first...), second...)
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(sc, got); err != nil {
+		t.Fatalf("ReadFull: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("payload after append+retransmit mismatch: got %d bytes", len(got))
+	}
+}
+
+// TestSendBufferCompactionKeepsMemoryBounded keeps one segment outstanding
+// while acknowledging the rest, so the unacked queue never drains. The send
+// buffer must compact instead of retaining every acknowledged byte.
+func TestSendBufferCompactionKeepsMemoryBounded(t *testing.T) {
+	cli := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	srv := newTestStack(t, func(c *Config) { c.MSS = 64 })
+	cc, _, _ := establish(t, cli, srv)
+
+	var last []byte
+	var peak int
+	for i := 0; i < 2000; i++ {
+		last = bytes.Repeat([]byte{byte('a' + i%26)}, 64)
+		if _, err := cc.Write(last); err != nil {
+			t.Fatalf("round %d Write: %v", i, err)
+		}
+		cli.out.waitPackets(t)
+		// The data is deliberately not delivered; cumulative ACKs drive the
+		// window forward and leave only the newest segment outstanding.
+		cli.out.take()
+
+		cc.mu.Lock()
+		ack := cc.sndNxt - 64
+		if n := len(cc.writeBuf); n > peak {
+			peak = n
+		}
+		cc.mu.Unlock()
+
+		b, err := buildTCPPacket(serverAddr, clientAddr, 1, ack, flagACK, 65535, nil, nil, uint16(i+1))
+		if err != nil {
+			t.Fatalf("round %d build ACK: %v", i, err)
+		}
+		if err := cli.e.Inject(b); err != nil {
+			t.Fatalf("round %d Inject ACK: %v", i, err)
+		}
+	}
+	if limit := compactWriteBufAt + 4*64; peak > limit {
+		t.Fatalf("send buffer peaked at %d bytes, want <= %d", peak, limit)
+	}
+
+	// Compaction repoints outstanding segment data. Force an RTO and check the
+	// retransmission still carries the last payload intact.
+	cli.clock.Advance(2 * time.Second)
+	cli.e.Tick(cli.clock.Now())
+	cli.out.waitPackets(t)
+	retries := cli.out.take()
+	if len(retries) != 1 {
+		t.Fatalf("RTO after compaction emitted %d packets, want 1", len(retries))
+	}
+	if seg := parsePacket(t, retries[0]); !bytes.Equal(seg.data, last) {
+		t.Fatalf("retransmitted data = %q, want %q", seg.data, last)
 	}
 }

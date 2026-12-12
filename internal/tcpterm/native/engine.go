@@ -244,7 +244,7 @@ func (e *Engine) Dial(ctx context.Context, local, remote netip.AddrPort) (tcpter
 
 	now := e.cfg.Now()
 	c.mu.Lock()
-	c.unacked = append(c.unacked, &outSeg{seq: iss, flags: flagSYN, sentAt: now})
+	c.unacked = append(c.unacked, c.newOutSegLocked(iss, flagSYN, nil, now))
 	c.queueSegmentLocked(flagSYN, iss, 0, nil)
 	c.mu.Unlock()
 	c.flushOut()
@@ -370,7 +370,7 @@ func (e *Engine) Inject(b *pkt.Buffer) error {
 			nc.sndWnd = uint32(seg.window) << nc.sndWndScale
 			nc.sndUna = iss
 			nc.sndNxt = iss + 1
-			nc.unacked = append(nc.unacked, &outSeg{seq: iss, flags: flagSYN | flagACK, sentAt: now})
+			nc.unacked = append(nc.unacked, nc.newOutSegLocked(iss, flagSYN|flagACK, nil, now))
 			nc.queueSegmentLocked(flagSYN|flagACK, iss, nc.rcvNxt, nil)
 			e.conns[key] = nc
 			e.stats.Conns.Add(1)
