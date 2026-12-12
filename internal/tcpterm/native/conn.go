@@ -1157,7 +1157,17 @@ func (c *conn) Write(p []byte) (int, error) {
 		}
 		space := c.stack.cfg.SendBuffer - c.sendBufferedLocked()
 		if space <= 0 {
-			c.cond.Wait()
+			// Put already-queued segments on the wire before sleeping. The
+			// sink is never called with the connection lock held, so release
+			// it, flush, then re-check under the lock before waiting. This
+			// avoids a self-deadlock when Write itself filled the send buffer
+			// and no timer tick happens to flush it.
+			c.mu.Unlock()
+			c.flushOut()
+			c.mu.Lock()
+			if c.stack.cfg.SendBuffer-c.sendBufferedLocked() <= 0 {
+				c.cond.Wait()
+			}
 			continue
 		}
 		n := minInt(space, len(p))

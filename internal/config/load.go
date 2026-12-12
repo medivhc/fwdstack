@@ -32,9 +32,21 @@ func Load(path string) (Config, error) {
 	if info.Size() > maxConfigBytes {
 		return Config{}, fmt.Errorf("config %s: file is %d bytes, limit is %d", path, info.Size(), maxConfigBytes)
 	}
-	data, err := os.ReadFile(path)
+
+	// Read through a limit rather than relying on Stat size alone: a special
+	// file (pipe, procfs entry) or a file that grows between Stat and Read
+	// must not be able to exhaust memory before Parse sees it.
+	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if len(data) > maxConfigBytes {
+		return Config{}, fmt.Errorf("config %s: file exceeds limit of %d bytes", path, maxConfigBytes)
 	}
 	cfg, err := Parse(data)
 	if err != nil {
@@ -145,6 +157,12 @@ func (c Config) normalized() Config {
 		for j := range c.Ifaces[i].Addrs {
 			c.Ifaces[i].Addrs[j] = strings.TrimSpace(c.Ifaces[i].Addrs[j])
 		}
+		if len(c.Ifaces[i].Addrs) == 0 {
+			// Write emits an empty sequence for non-omitempty slices; keep an
+			// omitted sequence and an explicit empty one identical so
+			// Write -> Parse is a fixed point.
+			c.Ifaces[i].Addrs = nil
+		}
 		if c.Ifaces[i].MTU == 0 {
 			c.Ifaces[i].MTU = DefaultMTU
 		}
@@ -158,6 +176,9 @@ func (c Config) normalized() Config {
 		c.Queues[i].Kind = strings.ToLower(strings.TrimSpace(c.Queues[i].Kind))
 		if c.Queues[i].Limit == 0 {
 			c.Queues[i].Limit = DefaultQueueLimit
+		}
+		if len(c.Queues[i].Raw) == 0 {
+			c.Queues[i].Raw = nil
 		}
 	}
 	for i := range c.PortMap {

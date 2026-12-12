@@ -57,7 +57,11 @@ go build -o fwdstack ./cmd/fwdstack
   `dnat.proto`、`port_map.proto`、`port_map.direction`、`ifaces[].queue`、
   `queues[].kind`。
 - `time.Duration` 字段使用 Go 时间字符串：`500ms`、`2s`、`5m`、`120h`。
-- 空文件或只有注释的文件等价于全部使用默认值。
+- 空文件、只有注释的文件、`null` 或单个 `---` 文档等价于全部使用默认值；多文档
+  仍会被拒绝。
+- 对“0 表示使用默认值”的字段（`ifaces[].mtu`、`queues[].limit`、
+  `nat.port_min`、`nat.port_max`），显式写 0 与省略等价，不能用来表达“禁用”。
+- `icmp.burst` 省略时保留默认 100；显式写 `0` 才从 `icmp.rate` 推导。
 
 ## 4. 顶层结构
 
@@ -222,3 +226,7 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 - 不管理凭据；配置文件不应包含密钥。
 - `queues` 和 `port_map` 目前只完成配置契约，运行时实现仍在后续工作包。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
+
+配置契约由 `internal/config/contract_test.go` 和
+`cmd/fwdstack/cli_contract_test.go` 固定；本轮审查发现的边界问题与修复记录见
+[CONTRACT-REVIEW.md](CONTRACT-REVIEW.md)。
