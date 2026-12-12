@@ -7,6 +7,11 @@ versioning; dates are UTC.
 
 ### Added
 
+- P19 发布前 E2E：新增 `scripts/release-e2e.sh`，按“构建 → 冒烟 → 示例拓扑
+  连通 → 产出报告”串起 `release.sh`、`smoke-xplat.sh`、`chaos-drill.sh` 和
+  `e2e-product.sh`，拓扑阶段直接使用发布归档内的 `fwdstack-demo`；报告写入
+  `out/release-e2e/`，并新增 `docs/release-e2e.md` 记录阶段、环境变量和实跑
+  结果。`e2e-product.sh` 新增 `DEMO=` 覆盖，`release.sh` 打包并校验新脚本。
 - W-40 跨平台：Windows Wintun packet-ring 后端（纯 Go syscall，无 cgo）、Android
   `VpnService` fd 接入与 `ReplaceFD` 生命周期重建、共享
   `internal/tunio/tundev` 包边界封装、Windows QPC 单调时钟、

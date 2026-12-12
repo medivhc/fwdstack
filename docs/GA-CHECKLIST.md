@@ -69,6 +69,8 @@ grep -n 'Version =' internal/version/version.go
 
 ## 6. 真实 TUN 与 staging 演练
 
+- [ ] `sudo ./scripts/release-e2e.sh` 全绿，报告已归档到
+      [release-e2e.md](release-e2e.md)（构建、冒烟、示例拓扑一次留证）。
 - [ ] `sudo ./scripts/e2e-product.sh` 通过，`out/e2e-baseline.json` 已更新。
 - [ ] staging 节点断连演练通过，记录恢复时间。
 - [ ] staging `tc netem` 抖动演练通过，确认 throttle 告警和回滚命令。
