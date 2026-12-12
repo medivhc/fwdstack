@@ -1,6 +1,7 @@
 # 基准测试（docs/benchmarks.md）
 
-> 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照。
+> 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照、
+> W-P2 增加自动回归门禁与 TUN e2e。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 
@@ -61,6 +62,8 @@ go test ./bench/ -run '^$' -bench BenchmarkTCPStackComparison -benchtime=1x -v
 说明：`forward.Engine.Ingest` 目前仍是 `ErrNotImplemented`，完整路由/NAT/TUN
 管线尚未接通。因此本节基准覆盖的是已经可用的数据面算子：IP 分片重组、
 ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和真实网卡。
+P2 的 TUN e2e（`scripts/e2e-tcp-proxy.sh`）验证真实进程路径的正确性，但当前
+脚本不是吞吐基准，数字不计入本节。
 
 ## 3. 跨包基准（bench/）
 
@@ -239,6 +242,38 @@ gVisor 数字。adapter 落地后可直接复用同一入口补齐该行。
 3. 关注 `allocs/op`：热路径新增分配比 ns/op 波动更值得阻断。
 4. 新增基准必须带 `b.ReportAllocs()`；数据面基准尽量使用 `b.SetBytes()`。
 5. `bench/` 中的 TCP 基准使用假时钟，不能替代真实 TUN/网卡端到端压测。
+
+5. `bench/` 中的 TCP 基准使用假时钟，不能替代真实 TUN/网卡端到端压测。
+
+### 7.1 自动回归门禁
+
+`bench/gate_test.go` 与 `internal/tcpterm/native/gate_test.go` 把 §3/§5 的
+P1/W-13 基线固化为可执行阈值，`go test` 会直接运行：
+
+```sh
+# 两个包的阈值测试一起跑（约 6 秒）
+go test ./bench/ ./internal/tcpterm/native/ -run TestPerformanceGate -count=1 -v
+
+# 普通全量测试同样会执行门禁；-short 可跳过
+go test ./... -count=1
+go test -short ./...
+```
+
+判定规则：
+
+| 指标 | 预算 | 说明 |
+|---|---|---|
+| `allocs/op` | P1/W-13 基线 × 1.25（向上取整） | 确定性指标，主要阻断线 |
+| `B/op` | P1/W-13 基线 × 1.5 | 分配字节明显增长即失败 |
+| `ns/op` | P1/W-13 基线 × 4–10 | 共享开发机噪声大，只拦截数量级劣化 |
+
+- 门禁固定使用 P1/W-13 基线，不随 P2 场景基准或主机噪声漂移。
+- 门禁默认把 `-benchtime` 缩短到 `300ms`；显式传入 `-benchtime=2s` 会覆盖，
+  用于复测真实数字。
+- `-short` 与 `-race` 下自动跳过门禁（`-race` 会放大耗时和分配，不能作为
+  性能基线）。
+- `TCPConcurrentThroughput` 的 ns/op 依赖 `GOMAXPROCS`，门禁只检查分配。
+- 阈值不是性能目标，而是“明显劣化即失败”的护栏；优化后的数字仍应更新本页表格。
 
 ## 8. 后续基准计划
 
