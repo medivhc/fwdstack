@@ -33,9 +33,11 @@ type SystemClock struct{}
 // NewSystemClock returns the production clock.
 func NewSystemClock() Clock { return &SystemClock{} }
 
-// Now returns the current monotonic time in nanoseconds.
+// Now returns the current monotonic time in nanoseconds. The platform layer
+// uses Go's monotonic runtime clock and QueryPerformanceCounter on Windows, so
+// wall-clock adjustments cannot move forwarding deadlines backwards.
 func (c *SystemClock) Now() Timestamp {
-	return time.Now().UnixNano()
+	return monotonicNow()
 }
 
 // WaitUntil blocks until deadline or ctx is done.

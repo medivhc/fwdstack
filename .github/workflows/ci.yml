@@ -38,3 +38,54 @@ jobs:
 
       - name: checksum
         run: cd dist && sha256sum -c ./*.sha256
+
+  cross-platform:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-amd64
+            runner: windows-latest
+            goos: windows
+            goarch: amd64
+            native_tests: true
+          - name: android-arm64
+            runner: ubuntu-latest
+            goos: android
+            goarch: arm64
+            native_tests: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "0"
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+
+      - name: build
+        run: go build ./...
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test (native)
+        if: matrix.native_tests
+        # Performance gates have Linux-calibrated ns/op budgets; -short runs
+        # the full functional suite and skips only those machine-specific gates.
+        run: go test -short ./... -count=1
+
+      - name: test compile (cross, cannot execute)
+        if: ${{ !matrix.native_tests }}
+        run: go test -exec=true -count=1 ./...

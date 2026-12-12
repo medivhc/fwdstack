@@ -11,6 +11,7 @@
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
+| [PLATFORMS.md](PLATFORMS.md) | Linux/Windows/Android 平台矩阵、Wintun/VpnService fd 接入、路径/权限/信号差异 |
 
 最短自检路径（不需要 root/TUN）：
 
