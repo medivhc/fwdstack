@@ -1,8 +1,9 @@
 # 跨模块契约矩阵
 
 > 历史分支：`p11-contract-tests`（基于 `main` `2f353d3`）；P13 增补
-> Windows/Android 适配层契约；P14 增补 Android fd 默认值与兼容路径。
-> 日期：2026-12-12
+> Windows/Android 适配层契约；P14 增补 Android fd 默认值与兼容路径；
+> P16 增补 linux/darwin TCP/UDP 转发一致性用例与 0 长度/超大包/并发同源端口
+> 边界。日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
 > `stats` 和 gVisor adapter 仍是 stub，不在本轮契约断言范围内。
@@ -13,6 +14,8 @@
 |---|---|---|---|---|
 | IP → ICMP | `ip.Parse` | `icmp.Handler.Handle` | 协议号必须与 IP 版本匹配；分片必须先重组；错误包被消费并返回 sentinel，绝不 panic、不回包 | `TestContractICMPRejectsProtocolFamilyMismatch`、`TestContractICMPFragmentWaitsForReassembly` |
 | IP → UDP | `ip.Parse` | `udp.Mux.Deliver` | `Info.L4Off/L4Len` 是唯一的传输层视图；扩展头之后仍能按目的地址和端口精确匹配；校验和语义与 IP 版本一致 | `TestContractIPv6ExtensionHeadersReachUDPMux`，以及 `internal/udp` 既有用例 |
+| UDP 跨平台转发 | `udp.Mux` | 本机 endpoint / egress `Tx` | linux（10 B virtio-net headroom）与 darwin（无 headroom）必须给出同样的交付、源地址和边界行为；0 长度、最大 IPv4 数据报、超长长度字段、短读缓冲截断、并发同源端口均固定 | `TestXplatUDPForwardingContract`、`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、`TestXplatUDPConcurrentBindSameSourcePort` |
+| TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort` |
 | IPv4 重组 → UDP | `ip.Reassembler` | `udp.Mux.Deliver` | 乱序分片完成后得到非分片、校验和有效的完整包；调用 `Deliver` 不转移 buffer 所有权 | `TestContractIPv4ReassemblyFeedsUDPMux` |
 | IPv4 重组 → TCP | `ip.Reassembler` | `tcpterm/native.Inject` | 重组后的 SYN 必须能被 native 引擎接受；SYN-ACK 是校验和有效的 IPv4/TCP 包，五元组与监听地址一致 | `TestContractReassembledTCPHandshakeReachesNativeEngine` |
 | buffer 池 → 重组器 | `pkt.Pool` | `ip.Reassembler` | 输入分片由重组器消费并归还；完成包是新所有权的池对象，调用方使用后归还；`Outstanding()` 可检测泄漏 | `TestContractIPv4ReassemblyFeedsUDPMux`、`TestContractICMPFragmentWaitsForReassembly` |
@@ -40,6 +43,12 @@
 # 只跑跨模块契约
 go test ./internal/contracts -count=1
 
+# P16 linux/darwin TCP/UDP 转发一致性用例（含 0 长度/超大包/并发同源端口）
+go test ./internal/contracts -run Xplat -count=1
+go test -race ./internal/contracts -run Xplat -count=1
+# darwin 原生执行由 macos-latest CI job 覆盖；本地交叉只编译测试二进制：
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./internal/contracts
+
 # P13 跨平台适配层契约
 go test ./internal/wintun -run TestContract -count=1
 go test ./internal/tunio/tundev -run TestContractAndroid -count=1
@@ -54,6 +63,16 @@ go test ./...
 go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp -count=1
 ```
 
+### 3.1 P16 跨平台用例的组织方式
+
+`internal/contracts/xplat_forward_test.go` 把“平台差异”收敛成两个显式的
+`xplatTarget`：linux 带 10 B virtio-net headroom，darwin 无 headroom。每个用例
+在两套 target 下各跑一遍，断言相同的交付、分段和错误语义，因此数据面若意外
+依赖宿主机 GOOS 或 buffer 偏移会被立即发现。用例不打开真实 TUN，也不要求
+root；linux 在主 CI 原生执行，darwin 由 `macos-latest` runner 原生执行，同时
+`scripts/cross-check.sh` 在 Linux 上编译 darwin/arm64 测试二进制防止 build tag
+漂移。
+
 ## 4. 未覆盖边界
 
 - `forward.Ingest` 尚未实现，因此“解析 → 重组 → 本地/转发判定 → 路由”的总顺序只能由上述相邻边界的组合间接约束。
@@ -61,3 +80,4 @@ go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp 
 - `queue` 是 stub，`Enqueue` 消费 buffer、满队列丢弃和 `NextDeadline` 语义尚未固定。
 - `portmap`、`hostpath`、`stats` 和 gVisor adapter 仍是 stub；实现落地后应在本文矩阵中增加对应行和测试入口。
 - Wintun 契约在 Linux 上验证配置/包边界并由交叉编译覆盖 Windows 测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
+- darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

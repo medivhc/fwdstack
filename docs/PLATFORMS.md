@@ -1,8 +1,9 @@
 # 平台支持：Linux / Windows / Android
 
-> 状态：W-40 落地（2026-12-12）。本文说明三个平台的 TUN 后端、构建/测试矩阵、
-> 路径/权限/信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。
-> 数据面本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
+> 状态：W-40 落地（2026-12-12）；P16 增补 linux/darwin TCP/UDP 转发一致性
+> 契约（2026-12-13）。本文说明三个平台的 TUN 后端、构建/测试矩阵、路径/权限/
+> 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
+> 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
 
 ## 1. 支持矩阵
 
@@ -11,6 +12,7 @@
 | linux/amd64、linux/arm64 | `/dev/net/tun`，可选 `IFF_VNET_HDR` | 原生 `go build`/`go test` | root 或 `CAP_NET_ADMIN` | 完整支持 |
 | windows/amd64 | Wintun DLL（`wintun.dll`，纯 Go syscall，无 cgo） | 原生 Windows CI `go build`/`go test -short` | 与二进制同架构的 `wintun.dll`；创建适配器通常需要 Administrator | 数据面可用 |
 | android/arm64 | `VpnService.establish()` 返回的 fd | 交叉编译 + 测试二进制编译（CI 不执行 arm64 二进制） | Android 应用持有 `VpnService` 同意；无需 root | 库嵌入可用 |
+| darwin/arm64 | 无（未实现 `tun_darwin`/NetworkExtension） | macOS CI 原生 `go build`/`go test -short`；Linux 上只交叉编译 | — | 仅构建；TCP/UDP 数据面与 linux 走同一套一致性契约 |
 | 其它 GOOS | 无 | 可编译，`tunio.Open`/`FromFD` 返回明确错误 | — | 仅构建 |
 
 “数据面可用”指 `tunio.Device` 已能收发完整 IP 包；`forward`、`conntrack`、`nat`、
@@ -27,10 +29,13 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -exec=true -count=1 ./...
 CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./...
 CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -count=1 ./...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./...
 ```
 
 `-exec=true` 只编译测试二进制，不执行目标平台代码；Windows 在
-`windows-latest` 上原生执行 `go test`，Android 需要设备/模拟器，CI 只验证编译。
+`windows-latest`、darwin 在 `macos-latest` 上原生执行 `go test -short`，Android
+需要设备/模拟器，CI 只验证编译。
 
 发布前可运行一条更完整的跨平台冒烟（不需要 Windows/Android 设备）：
 
@@ -39,8 +44,15 @@ CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -count=1 ./...
 ```
 
 它会串联 `cross-check.sh`、Linux 平台身份测试、Wintun/Android 共享契约测试、
-`-platform-info` 字段和版本文档一致性检查。安装步骤见
-[INSTALL.md](INSTALL.md)。
+`-platform-info` 字段和版本文档一致性检查。linux/darwin 的 TCP/UDP 转发一致性
+（含 0 长度、超大包、并发同源端口）单独运行：
+
+```sh
+go test ./internal/contracts -run Xplat -count=1
+```
+
+安装步骤见 [INSTALL.md](INSTALL.md)，契约矩阵见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)。
 
 查看当前平台选中的后端、路径和关机信号：
 

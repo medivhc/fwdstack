@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cross-compile fwdstack for the supported non-Linux targets and compile every
-# test binary. Android test binaries cannot execute on the CI host, so
-# -exec=true checks compilation without running the tests; Windows runs its
-# tests natively on the windows-latest runner.
+# test binary. Android and darwin test binaries cannot execute on a Linux CI
+# host, so -exec=true checks compilation without running the tests; Windows runs
+# its tests natively on windows-latest and darwin on macos-latest.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -13,7 +13,7 @@ if ! command -v go >/dev/null 2>&1 && [[ -x /usr/local/go/bin/go ]]; then
 fi
 command -v go >/dev/null 2>&1 || { echo "cross-check: go not found" >&2; exit 1; }
 
-TARGETS=${TARGETS:-"windows/amd64 android/arm64"}
+TARGETS=${TARGETS:-"windows/amd64 android/arm64 darwin/arm64"}
 for target in $TARGETS; do
     GOOS=${target%/*}
     GOARCH=${target#*/}

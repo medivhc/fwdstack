@@ -2,16 +2,18 @@
 # Cross-platform release smoke test.
 #
 # This is the fast, repeatable check used before cutting a release when the
-# change touches Windows Wintun, Android VpnService, platform directories or
-# signals. It deliberately exercises both the compiled targets and the host
-# platform identity without needing a Windows machine, a TUN device or root.
+# change touches Windows Wintun, Android VpnService, darwin build targets,
+# platform directories or signals. It deliberately exercises both the compiled
+# targets and the host platform identity without needing a Windows/Mac machine,
+# a TUN device or root.
 #
 #   ./scripts/smoke-xplat.sh
 #   SMOKE_TARGETS="windows/amd64" ./scripts/smoke-xplat.sh
 #
 # The full test matrix still runs in CI: native short tests on windows-latest
-# and test-binary compilation for android/arm64. Real Wintun/Android acceptance
-# remains a device/runner checklist in docs/PLATFORMS.md.
+# and macos-latest, and test-binary compilation for android/arm64. Real
+# Wintun/Android acceptance remains a device/runner checklist in
+# docs/PLATFORMS.md.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -27,6 +29,7 @@ required=(
     CHANGELOG.md
     VERSION
     docs/PLATFORMS.md
+    docs/CONTRACT-MATRIX.md
     docs/INSTALL.md
     docs/RELEASE-NOTES-xplat.md
     docs/RELEASE.md
@@ -37,13 +40,13 @@ for path in "${required[@]}"; do
 done
 
 echo "smoke-xplat: cross-compiling and compiling tests for non-host targets"
-SMOKE_TARGETS=${SMOKE_TARGETS:-"windows/amd64 android/arm64"}
+SMOKE_TARGETS=${SMOKE_TARGETS:-"windows/amd64 android/arm64 darwin/arm64"}
 TARGETS="$SMOKE_TARGETS" ./scripts/cross-check.sh
 
-echo "smoke-xplat: host platform and adapter contract tests"
+echo "smoke-xplat: host platform, adapter and linux/darwin forwarding contracts"
 CGO_ENABLED=0 go test -short -count=1 \
-    -run 'TestPlatformSmoke|TestContract' \
-    ./internal/platform ./internal/tunio/... ./internal/wintun
+    -run 'TestPlatformSmoke|TestContract|TestXplat' \
+    ./internal/platform ./internal/tunio/... ./internal/wintun ./internal/contracts
 
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)

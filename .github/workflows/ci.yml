@@ -63,6 +63,11 @@ jobs:
             goos: android
             goarch: arm64
             native_tests: false
+          - name: darwin-arm64
+            runner: macos-latest
+            goos: darwin
+            goarch: arm64
+            native_tests: true
     defaults:
       run:
         shell: bash
