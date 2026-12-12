@@ -115,6 +115,15 @@ sudo ./scripts/e2e-product.sh
 的最小自检；`sudo ./scripts/e2e-product.sh` 只在发布前或网络栈改动后执行。
 所有结果与基线入口见下文「验证报告与基线」。
 
+发布前可以直接跑一条命令，把构建、冒烟、真实 TUN 三路径和报告一次做完：
+
+```sh
+sudo ./scripts/release-e2e.sh
+```
+
+阶段、环境变量和最近一次实跑记录见
+[docs/release-e2e.md](docs/release-e2e.md)。
+
 ## 最小嵌入示例：native TCP 终结
 
 native TCP 引擎已经可以独立完成 listener、三次握手、数据收发和 FIN 关闭。
@@ -173,11 +182,13 @@ for {
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
+| [docs/release-e2e.md](docs/release-e2e.md) + `scripts/release-e2e.sh` | 发布前一键 E2E（构建→冒烟→示例拓扑→报告）的阶段、报告字段与实跑记录 |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 
 本地复跑入口：`go test ./...`（含性能门禁）、`./scripts/chaos-drill.sh`、
 `sudo ./scripts/e2e-product.sh`（写入 `out/e2e-baseline.json`，不覆盖提交的
-`docs/e2e-baseline.json`）。完整分类索引见 [docs/README.md](docs/README.md)。
+`docs/e2e-baseline.json`），或发布前一次性运行 `sudo ./scripts/release-e2e.sh`。
+完整分类索引见 [docs/README.md](docs/README.md)。
 
 ## 文档
 

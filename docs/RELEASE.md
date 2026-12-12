@@ -132,6 +132,16 @@ sudo ./scripts/e2e-product.sh
 sha256sum -c dist/*.sha256
 ```
 
+以上检查可以一次跑完并留档：
+
+```sh
+sudo ./scripts/release-e2e.sh
+```
+
+脚本按“构建 → 冒烟 → 示例拓扑连通 → 产出报告”执行，报告写入
+`out/release-e2e/release-e2e-report.{md,json}`；阶段、环境变量和一次完整实跑
+记录见 [release-e2e.md](release-e2e.md)。
+
 混沌演练（节点断连、网络抖动、磁盘满）和 staging 真实故障注入步骤见
 [CHAOS.md](CHAOS.md)；完整 GA 签收项见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。
 
@@ -152,6 +162,8 @@ CLI 塞进 wheel 冒充发布物。
 
 P7 GA 的完整签收表见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。发布前至少确认：
 
+- [ ] `sudo ./scripts/release-e2e.sh` 全绿，报告已归档到
+      [release-e2e.md](release-e2e.md)。
 - [ ] `VERSION` 与 `CHANGELOG.md` 新条目一致。
 - [ ] `go test ./... -count=1` 全绿（含性能门禁）。
 - [ ] `./scripts/smoke-xplat.sh` 通过（cross-check、平台冒烟、契约测试、

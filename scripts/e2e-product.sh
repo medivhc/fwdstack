@@ -61,8 +61,11 @@ fail() {
 for cmd in ip ping curl python3 sha256sum; do
     command -v "$cmd" >/dev/null 2>&1 || fail "missing command: $cmd"
 done
-if [[ ! -x "$ROOT/bin/fwdstack-demo" ]]; then
-    command -v "$GO" >/dev/null 2>&1 || fail "missing command: go (or provide bin/fwdstack-demo)"
+if [[ -n "${DEMO:-}" ]] && [[ ! -x "$DEMO" ]]; then
+    fail "DEMO is not executable: $DEMO"
+fi
+if [[ -z "${DEMO:-}" ]] && [[ ! -x "$ROOT/bin/fwdstack-demo" ]]; then
+    command -v "$GO" >/dev/null 2>&1 || fail "missing command: go (or provide bin/fwdstack-demo / DEMO=...)"
 fi
 ip link show "$TUN" >/dev/null 2>&1 && fail "interface $TUN already exists; set TUN=... to a free name"
 ip route show | grep -qE "^${STACK_IP%.*}\.0/24" && fail "route for ${STACK_IP%.*}.0/24 already exists"
@@ -81,7 +84,11 @@ for _ in $(seq 1 100); do
     sleep 0.05
 done
 
-if [[ -x "$ROOT/bin/fwdstack-demo" ]]; then
+if [[ -n "${DEMO:-}" ]]; then
+    # Callers can point at an already built binary, e.g. the fwdstack-demo
+    # unpacked from the release tarball by scripts/release-e2e.sh.
+    :
+elif [[ -x "$ROOT/bin/fwdstack-demo" ]]; then
     DEMO="$ROOT/bin/fwdstack-demo"
 else
     DEMO="$WORK/fwdstack-demo"

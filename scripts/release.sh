@@ -55,7 +55,8 @@ cp README.md CHANGELOG.md VERSION "$PKGROOT/"
 cp -a docs examples "$PKGROOT/"
 mkdir -p "$PKGROOT/scripts"
 cp scripts/e2e-product.sh scripts/chaos-drill.sh \
-    scripts/cross-check.sh scripts/smoke-xplat.sh "$PKGROOT/scripts/"
+    scripts/cross-check.sh scripts/smoke-xplat.sh scripts/release-e2e.sh \
+    "$PKGROOT/scripts/"
 
 cat >"$PKGROOT/RELEASE-METADATA.txt" <<EOF
 version=$VERSION
@@ -100,6 +101,7 @@ grep -Fqx "cgo=false" <<<"$PLATFORM_INFO" || { echo "release: release binary is 
 [[ -x "$UNPACKED/scripts/chaos-drill.sh" ]] || { echo "release: chaos drill script missing" >&2; exit 1; }
 [[ -x "$UNPACKED/scripts/cross-check.sh" ]] || { echo "release: cross-check script missing" >&2; exit 1; }
 [[ -x "$UNPACKED/scripts/smoke-xplat.sh" ]] || { echo "release: xplat smoke script missing" >&2; exit 1; }
+[[ -x "$UNPACKED/scripts/release-e2e.sh" ]] || { echo "release: release-e2e checklist script missing" >&2; exit 1; }
 [[ -f "$UNPACKED/docs/CHAOS.md" ]] || { echo "release: chaos documentation missing" >&2; exit 1; }
 [[ -f "$UNPACKED/docs/GA-CHECKLIST.md" ]] || { echo "release: GA checklist missing" >&2; exit 1; }
 [[ -f "$UNPACKED/docs/INSTALL.md" ]] || { echo "release: install documentation missing" >&2; exit 1; }
