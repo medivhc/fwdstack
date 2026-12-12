@@ -12,6 +12,10 @@ versioning; dates are UTC.
   `internal/tunio/tundev` 包边界封装、Windows QPC 单调时钟、
   `-platform-info` 平台差异输出、`scripts/cross-check.sh` 与
   windows/amd64、android/arm64 CI 矩阵；新增 `docs/PLATFORMS.md`。
+- P15 跨平台发布准备：新增 `scripts/smoke-xplat.sh`（cross-check、平台身份
+  冒烟、Wintun/Android 契约、`-platform-info` 和版本文档一致性），补齐
+  Linux/Windows/Android 平台身份冒烟测试；新增 `docs/INSTALL.md` 和
+  `docs/RELEASE-NOTES-xplat.md`。
 
 ### Changed
 
@@ -21,6 +25,9 @@ versioning; dates are UTC.
   基线」入口；已知限制记录 `route.Lookup` 线性扫描在 1024 条规则下的吞吐衰减。
 - `docs/benchmarks.md`、`docs/E2E.md` 补齐基准/验收报告与参考基线入口；
   FAQ、DEPLOYMENT、TCP-FORWARDING 的状态说明对齐到 P8（0.7.0）。
+- `docs/RELEASE.md`、`README.md`、`docs/README.md` 和 `docs/PLATFORMS.md`
+  接入跨平台安装/冒烟入口；发布归档补充 `cross-check.sh`、`smoke-xplat.sh`
+  和跨平台文档。
 
 ## [0.7.0] - 2026-12-12
 
