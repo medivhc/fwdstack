@@ -1,7 +1,7 @@
 # 基准测试（docs/benchmarks.md）
 
 > 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照、
-> W-P2 增加自动回归门禁与 TUN e2e。
+> W-P2 增加自动回归门禁与 TUN e2e、P6 增加发布工程与三路径实网验收。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 
@@ -16,6 +16,10 @@ go test ./bench/ -run '^$' -bench . -benchmem
 
 # 只跑 TCP 终结层历史基准
 go test ./internal/tcpterm/native/ -run '^$' -bench . -benchmem -count=1
+
+# P5 配置加载/校验基准（P6 门禁的一部分）
+GOMAXPROCS=1 taskset -c 19 go test ./internal/config/ -run '^$' \
+  -bench . -benchmem -benchtime=2s -count=7
 
 # 固定单核，取多轮中位数（本文单核数字使用的方式）
 GOMAXPROCS=1 taskset -c 19 \
@@ -62,8 +66,9 @@ go test ./bench/ -run '^$' -bench BenchmarkTCPStackComparison -benchtime=1x -v
 说明：`forward.Engine.Ingest` 目前仍是 `ErrNotImplemented`，完整路由/NAT/TUN
 管线尚未接通。因此本节基准覆盖的是已经可用的数据面算子：IP 分片重组、
 ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和真实网卡。
-P2 的 TUN e2e（`scripts/e2e-tcp-proxy.sh`）验证真实进程路径的正确性，但当前
-脚本不是吞吐基准，数字不计入本节。
+P2 的 TUN e2e（`scripts/e2e-tcp-proxy.sh`）验证真实 TCP 进程路径；P6 的
+`scripts/e2e-product.sh` 进一步覆盖 ICMP echo、UDP echo 和 TCP 代理。两者都
+不是吞吐基准，数字不计入本节。
 
 ## 3. 跨包基准（bench/）
 
@@ -241,18 +246,19 @@ gVisor 数字。adapter 落地后可直接复用同一入口补齐该行。
 2. 单次回归超过 20% 时先排除机器噪声，再用 `-count=7` 复测取中位数。
 3. 关注 `allocs/op`：热路径新增分配比 ns/op 波动更值得阻断。
 4. 新增基准必须带 `b.ReportAllocs()`；数据面基准尽量使用 `b.SetBytes()`。
-5. `bench/` 中的 TCP 基准使用假时钟，不能替代真实 TUN/网卡端到端压测。
-
-5. `bench/` 中的 TCP 基准使用假时钟，不能替代真实 TUN/网卡端到端压测。
+5. `bench/` 中的 TCP 基准使用假时钟，不能替代真实 TUN/网卡端到端压测；
+   真实 TUN 三路径验收见 [E2E.md](E2E.md)。
 
 ### 7.1 自动回归门禁
 
-`bench/gate_test.go` 与 `internal/tcpterm/native/gate_test.go` 把 §3/§5 的
-P1/W-13 基线固化为可执行阈值，`go test` 会直接运行：
+`bench/gate_test.go`、`internal/tcpterm/native/gate_test.go` 与
+`internal/config/gate_test.go` 把 §3/§5 的 P1/W-13 基线以及 P5 配置基线
+固化为可执行阈值，`go test` 会直接运行：
 
 ```sh
-# 两个包的阈值测试一起跑（约 6 秒）
-go test ./bench/ ./internal/tcpterm/native/ -run TestPerformanceGate -count=1 -v
+# 三个包的阈值测试一起跑
+go test ./bench/ ./internal/tcpterm/native/ ./internal/config/ \
+  -run TestPerformanceGate -count=1 -v
 
 # 普通全量测试同样会执行门禁；-short 可跳过
 go test ./... -count=1
@@ -267,13 +273,43 @@ go test -short ./...
 | `B/op` | P1/W-13 基线 × 1.5 | 分配字节明显增长即失败 |
 | `ns/op` | P1/W-13 基线 × 4–10 | 共享开发机噪声大，只拦截数量级劣化 |
 
-- 门禁固定使用 P1/W-13 基线，不随 P2 场景基准或主机噪声漂移。
+- `bench/` 与 `native` 门禁固定使用 P1/W-13 基线，`internal/config` 门禁使用
+  P5 基线；都不随 P2 场景基准或主机噪声漂移。
 - 门禁默认把 `-benchtime` 缩短到 `300ms`；显式传入 `-benchtime=2s` 会覆盖，
   用于复测真实数字。
 - `-short` 与 `-race` 下自动跳过门禁（`-race` 会放大耗时和分配，不能作为
   性能基线）。
 - `TCPConcurrentThroughput` 的 ns/op 依赖 `GOMAXPROCS`，门禁只检查分配。
 - 阈值不是性能目标，而是“明显劣化即失败”的护栏；优化后的数字仍应更新本页表格。
+
+### 7.2 P5 配置基线
+
+P5 引入 YAML 加载、默认值合并和聚合校验后，P6 增加
+`internal/config/bench_test.go` 与 `internal/config/gate_test.go`。配置不在
+报文热路径上，但启动解析失败和校验回退会影响部署体验，因此纳入门禁。
+
+测量方式（单核、7 轮）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/config/ -run '^$' \
+  -bench . -benchmem -benchtime=2s -count=7
+```
+
+| 基准 | 覆盖路径 | P5 基线 ns/op | 吞吐 | B/op | allocs/op |
+|---|---|---:|---:|---:|---:|
+| `BenchmarkParse` | 2 接口 + 路由 + NAT + TCP + 2 端口映射的完整 YAML 解析、默认值与校验 | 170,941 | 7.98 MB/s | 52,829 | 1,077 |
+| `BenchmarkValidate` | 已解析配置的完整语义校验 | 3,509 | — | 576 | 31 |
+
+门禁预算：
+
+| 指标 | Parse | Validate |
+|---|---|---|
+| `ns/op` | 基线 × 3 | 基线 × 4 |
+| `B/op` | 基线 × 1.5 | 基线 × 1.5 |
+| `allocs/op` | 基线 × 1.25（向上取整） | 基线 × 1.25（向上取整） |
+
+ns/op 预算比数据面更宽，因为配置解析只发生在启动/控制面，且共享开发机抖动
+明显；`allocs/op` 和 `B/op` 是主要阻断线。
 
 ## 8. 后续基准计划
 

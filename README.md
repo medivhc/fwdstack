@@ -5,13 +5,14 @@ fwdstack 是一个面向 Linux TUN 的 Go 用户态 L3/L4 网络栈。它把 IP
 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是在单个进程内完成手机
 VPN、边缘网关或容器网络的数据面。
 
-> **当前状态（2026-12-12，阶段 5）**
+> **当前状态（2026-12-12，阶段 6）**
 >
 > IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子已经有实现和测试；
-> 配置加载、默认值、聚合校验和 CLI 配置检查已经可用。但
+> 配置加载、默认值、聚合校验和 CLI 配置检查已经可用；P6 还补齐了版本元数据、
+> tar.gz 发布归档、SHA-256 校验和真实 TUN 三路径验收。但
 > `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > stub。**当前版本还不能作为完整的转发守护进程运行，但已经可以在启动前严格
-> 校验部署配置。**
+> 校验部署配置，并对 ICMP/UDP/TCP 做端到端验收。**
 
 ## 现在能用什么
 
@@ -27,6 +28,9 @@ VPN、边缘网关或容器网络的数据面。
 | 结构化 trace（NDJSON） | 可用 | `internal/trace` |
 | 配置默认值、YAML 加载、聚合校验、有效配置回显 | 可用 | `internal/config` |
 | CLI 配置检查与打印 | 可用 | `cmd/fwdstack` |
+| 版本/commit/构建时间元数据 | 可用 | `internal/version`、`cmd/fwdstack -version` |
+| tar.gz 发布归档与 SHA-256 | 可用 | `scripts/release.sh` |
+| 真实 TUN 三路径验收（ICMP/UDP/TCP） | 可用 | `cmd/fwdstack-demo`、`scripts/e2e-product.sh` |
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack` |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
@@ -62,7 +66,24 @@ $ go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config
 
 配置格式、默认值、校验规则和退出码见 [docs/CONFIG.md](docs/CONFIG.md)。
 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验后报告转发
-数据面尚未实现；当前请把 fwdstack 当作库来使用，或运行测试/基准。
+数据面尚未实现；当前请把 fwdstack 当作库来使用，或运行测试/基准/验收脚本。
+
+构建并验证发布归档：
+
+```sh
+./scripts/release.sh
+(cd dist && sha256sum -c ./*.sha256)
+```
+
+发布流程、元数据和安装步骤见 [docs/RELEASE.md](docs/RELEASE.md)。真实 TUN
+三路径验收需要 root：
+
+```sh
+sudo ./scripts/e2e-product.sh
+```
+
+它会验证 ICMP echo、UDP echo 和 TCP 代理，并写入
+`out/e2e-baseline.json`；断言和基线字段见 [docs/E2E.md](docs/E2E.md)。
 
 ## 最小嵌入示例：native TCP 终结
 
@@ -127,6 +148,8 @@ for {
 | [docs/TRACE.md](docs/TRACE.md) | tracekit 事件与 NDJSON 查询 |
 | [docs/RELIABILITY.md](docs/RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字与回归基线 |
+| [docs/E2E.md](docs/E2E.md) | 真实 TUN 三路径验收、断言与基线 |
+| [docs/RELEASE.md](docs/RELEASE.md) | 版本元数据、tar.gz 打包、校验和与安装 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 总体设计与决策记录 |
 
 ## 仓库结构
@@ -149,7 +172,9 @@ internal/portmap/          -L/-R 端口映射（stub）
 internal/forward/          转发总装（stub）
 internal/queue/            出口队列接口（stub）
 internal/trace/            tracekit 封装
+internal/version/          版本、commit、构建时间元数据
 bench/                     跨包基准
+scripts/                   发布打包与真实 TUN 验收
 docs/                      设计与使用文档
 ```
 
@@ -164,7 +189,8 @@ docs/                      设计与使用文档
   native TCP 可以处理 IPv6 连接，但不改变转发面的上述限制。
 - gVisor adapter 仍是 stub；native TCP 是当前唯一可用的终结实现。
 - `internal/tunio` 只支持 Linux；非 Linux 平台会返回明确错误。
-- 基准使用假时钟和内存 sink，不能替代真实 TUN/网卡端到端压测。
+- `bench/` 基准使用假时钟和内存 sink，不能替代真实 TUN/网卡端到端压测；
+  真实 TUN 三路径验收不等于生产容量承诺，见 [docs/E2E.md](docs/E2E.md)。
 
 ## 参与开发
 

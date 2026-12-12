@@ -1,7 +1,7 @@
 # 常见问题与故障排查（FAQ）
 
-> 本文对应当前 `main`。如果现象与“未实现”有关，先看第 1 节；如果是 TUN、
-> TCP 或性能问题，按对应小节排查。
+> 本文对应当前 P6。如果现象与“未实现”有关，先看第 1 节；如果是 TUN、
+> TCP、发布或性能问题，按对应小节排查。
 
 ## 1. 状态与运行
 
@@ -18,7 +18,11 @@
 
 ```sh
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+go run ./cmd/fwdstack -version
 ```
+
+`-version` 输出 `fwdstack <version> (commit <sha>, built <time>)`；源码构建
+显示 `0.6.0-dev (commit none, built unknown)`，发布归档显示实际注入值。
 
 ### Q2：`go test ./...` 通过，是否说明整个转发栈可用？
 
@@ -33,6 +37,8 @@ go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 - IP 解析/校验、IPv4 分片重组、路由、ICMP、UDP 本地复用器
 - native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
 - YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
+- 版本/commit/构建时间元数据、tar.gz 发布归档和 SHA-256 校验
+- 真实 TUN 三路径验收：ICMP echo、UDP echo、TCP 代理
 - trace、基准
 
 详见 [README](../README.md) 的能力表和
@@ -90,9 +96,17 @@ gofmt -l .
 go build ./...
 go vet ./...
 go test ./...
+./scripts/release.sh
 ```
 
 数据面改动还应附基准前后对比，方法见 [benchmarks.md](benchmarks.md)。
+发布前还应运行真实 TUN 验收：
+
+```sh
+sudo ./scripts/e2e-product.sh
+```
+
+断言和基线说明见 [E2E.md](E2E.md)，打包与校验见 [RELEASE.md](RELEASE.md)。
 
 ## 3. TUN 与权限
 
@@ -276,6 +290,9 @@ native TCP 终结本身可以处理 IPv6 连接，但这不提供 IPv6 NAT。
 不包含 TUN 系统调用、路由、队列和真实网卡。它们用于相对回归，不是容量承诺。
 方法和当前数字见 [benchmarks.md](benchmarks.md)。
 
+真实 TUN 三路径验收使用 `scripts/e2e-product.sh`，只确认 ICMP/UDP/TCP 路径
+可用和内容正确，也不代表生产吞吐；见 [E2E.md](E2E.md)。
+
 ### Q29：为什么并发扩展没有随核数线性增长？
 
 P2 基准中 4 worker 达到峰值，更多 worker 反而回落；每个 worker 仍保持固定
@@ -319,5 +336,5 @@ tracekit 使用不可变分段文件，不做原地追加。详见
 
 ### Q34：发现文档与实现不一致怎么办？
 
-以源码为准，并在 issue/PR 中指出具体文件和行号。本文档只描述当前 `main`
+以源码为准，并在 issue/PR 中指出具体文件和行号。本文档只描述当前 P6
 可验证的行为；规划中的 CLI/配置格式会明确标注“未实现”。

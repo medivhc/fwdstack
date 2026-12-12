@@ -1,6 +1,6 @@
 # TCP 转发与端口映射配置
 
-> 状态：与当前 `main` 对齐。native TCP 终结已经可用；**完整 TCP 转发快路径和
+> 状态：与当前 P6 对齐。native TCP 终结已经可用；**完整 TCP 转发快路径和
 > `-L/-R` 端口映射仍是 stub**。本文先说明两类 TCP 流量，再给出与当前
 > `internal/config` 类型一致的配置示例、已经可用的 native 引擎用法，以及规划中的
 > CLI 形态。不要把标注“未实现”的示例当成可直接启动的配置。
@@ -257,9 +257,15 @@ MaxConns × (RecvBuffer + SendBuffer) + 固定结构/报文开销
 
 ## 8. 校验与观测
 
-- 当前没有配置校验入口；手工构造配置时请自行检查端口范围、地址族和上限。
+- 配置校验入口从 P5 起已经可用，不是“手工检查”：
+  `fwdstack -config <file> -check-config` 会严格解析 YAML/JSON、合并默认值并
+  一次性报告全部错误；`config.Load`/`Config.Validate()` 提供同样的 Go API。
+  字段、范围和退出码见 [CONFIG.md](CONFIG.md)。
+- `port_map` 的 `id`/`direction`/`proto`/`bind`/`target` 会被校验，但通过校验
+  不代表运行时已经实现；`portmap.Manager.Apply` 仍是 stub。
 - `eng.Stats()` 提供连接数、握手、注入/出站、重传、恢复、限流、空闲超时、RST
   和优雅关闭计数。
 - trace 事件与字段见 [TRACE.md](TRACE.md)；native TCP 专属事件见
   [TCP-TERM.md](TCP-TERM.md) 第 8 节。
+- 真实 TUN 的 TCP 路径由 `scripts/e2e-product.sh` 验证，见 [E2E.md](E2E.md)。
 - 常见错误和处理见 [FAQ.md](FAQ.md)。

@@ -1,8 +1,9 @@
 # 部署与运行指南
 
-> 状态：与当前 `main` 对齐。fwdstack 目前是**库形态 + 配置检查工具**；配置加载
-> 与校验已落地，完整 daemon 和转发管线尚未落地。本文区分“现在可以做的验证/嵌入”
-> 和“daemon 完成后的目标部署形态”，避免把规划当成已实现能力。
+> 状态：与当前 P6 对齐。fwdstack 目前是**库形态 + 配置检查工具 + 发布归档**；
+> 配置加载、校验、版本元数据、tar.gz 打包和真实 TUN 三路径验收已落地，完整
+> daemon 和转发管线尚未落地。本文区分“现在可以做的验证/嵌入/发布”和
+> “daemon 完成后的目标部署形态”，避免把规划当成已实现能力。
 
 ## 1. 当前可运行形态
 
@@ -11,6 +12,9 @@
 | `go build ./...` / `go test ./...` | 可用 | 推荐的自检方式 |
 | `fwdstack -config <file> -check-config` | 可用 | 严格解析 YAML、合并默认值、一次性报告全部校验错误 |
 | `fwdstack -config <file> -print-config` | 可用 | 打印应用默认值后的有效配置 |
+| `fwdstack -version` | 可用 | 输出版本、commit 和构建时间 |
+| `scripts/release.sh` | 可用 | 构建 Linux tar.gz、SHA-256、解包 smoke test |
+| `fwdstack-demo` + 真实 TUN | 可用 | ICMP echo、UDP echo、TCP 代理三路径验收 |
 | 嵌入式 TCP 终结（`internal/tcpterm/native`） | 可用 | 需要调用方完成 TUN 收发和 `Inject` |
 | 完整 IP 转发 / NAT / 端口映射 | 否 | `forward`、`conntrack`、`nat`、`portmap` 仍是 stub |
 | 配置文件启动 daemon | 否 | 配置可校验，但 `forward.Engine` 尚未总装 |
@@ -18,13 +22,15 @@
 因此，当前“部署”主要是：
 
 1. 在 Linux 上准备 TUN 和 Go 工具链；
-2. 运行构建、测试和基准；
+2. 运行构建、测试、基准和发布打包；
 3. 用 `-check-config` 在部署前校验配置，用 `-print-config` 生成有效配置；
-4. 如果要在应用里使用 TCP 终结，按
+4. 用 `fwdstack-demo` 和 `scripts/e2e-product.sh` 做真实 TUN 三路径验收；
+5. 如果要在应用里使用 TCP 终结，按
    [TCP-FORWARDING.md](TCP-FORWARDING.md) 嵌入 `native` 引擎；
-5. 等待 `forward`、`portmap` 落地后再按第 6 节启动 daemon。
+6. 等待 `forward`、`portmap` 落地后再按第 6 节启动 daemon。
 
-配置格式与校验规则见 [CONFIG.md](CONFIG.md)。
+配置格式与校验规则见 [CONFIG.md](CONFIG.md)，发布流程见
+[RELEASE.md](RELEASE.md)，端到端验收见 [E2E.md](E2E.md)。
 
 ## 2. 环境要求
 
@@ -69,7 +75,27 @@ go test ./...
 
 # 部署前校验配置（不需要 TUN/root）
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+
+# 查看版本元数据；源码构建显示 0.6.0-dev (commit none, built unknown)
+go run ./cmd/fwdstack -version
 ```
+
+构建发布归档并做解包验证：
+
+```sh
+./scripts/release.sh
+(cd dist && sha256sum -c ./*.sha256)
+```
+
+发布流程、元数据字段和安装步骤见 [RELEASE.md](RELEASE.md)。
+
+真实 TUN 三路径验收（需要 root）：
+
+```sh
+sudo ./scripts/e2e-product.sh
+```
+
+覆盖 ICMP echo、UDP echo 和 TCP 代理；断言与基线格式见 [E2E.md](E2E.md)。
 
 只验证 TCP 终结层：
 
@@ -253,16 +279,19 @@ GOMAXPROCS=1 taskset -c 19 \
 ```
 
 基准使用假时钟和内存 sink，不覆盖真实 TUN/系统调用/网卡，不能作为生产容量
-承诺。完整方法见 [benchmarks.md](benchmarks.md)。
+承诺。完整方法见 [benchmarks.md](benchmarks.md)。真实 TUN 路径用
+`scripts/e2e-product.sh` 验证，见 [E2E.md](E2E.md)。
 
 ## 8. 已知阻塞与上线检查
 
 上线前至少确认：
 
 - [x] `cmd/fwdstack` 能严格解析并校验配置，支持 `-check-config`/`-print-config`。
+- [x] `fwdstack -version` 输出可注入的版本、commit 和构建时间。
+- [x] `scripts/release.sh` 能生成 tar.gz、SHA-256 并解包运行 smoke test。
+- [x] 有真实 TUN 端到端测试，覆盖 ICMP echo、UDP echo 和 TCP 代理。
 - [ ] `cmd/fwdstack` 能启动数据面、处理信号并优雅关闭。
 - [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、hostpath、portmap 已实现。
-- [ ] 有真实 TUN 端到端测试，而不只是内存 sink 基准。
 - [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。
 - [ ] trace 路径可写，磁盘满时有降级策略。
