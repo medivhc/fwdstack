@@ -6,14 +6,15 @@ L3/L4 网络栈。它把 IP
 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是在单个进程内完成手机
 VPN、边缘网关或容器网络的数据面。
 
-> **当前状态（2026-12-12，阶段 8，0.7.0）**
+> **当前状态（2026-12-13，阶段 8，0.7.0）**
 >
 > IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子已经有实现和测试；
 > 配置加载、默认值、聚合校验和 CLI 配置检查已经可用；P6 补齐了版本元数据、
 > tar.gz 发布归档、SHA-256 校验和真实 TUN 三路径验收；P7 增加节点断连、
 > 网络抖动、磁盘满的确定性混沌演练、降级决策、告警接入点和 GA 发布检查清单；
 > P8 增加 1/16/128/1024 条规则与 1–20 worker 的转发决策基准，把
-> `route.Lookup` 当前线性扫描的吞吐衰减固化为可回归指标。
+> `route.Lookup` 当前线性扫描的吞吐衰减固化为可回归指标；W-40/P15 增加
+> Windows Wintun、Android VpnService fd、跨平台冒烟和三平台安装文档。
 > 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > stub。**当前版本还不能作为完整的转发守护进程运行，但已经可以在启动前严格
 > 校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，并验证主要故障
@@ -55,10 +56,10 @@ VPN、边缘网关或容器网络的数据面。
 ## 快速开始
 
 要求 Go 1.22+；TUN 相关代码支持 Linux、Windows（Wintun）和 Android
-（VpnService fd），平台差异、安装与限制见 [docs/PLATFORMS.md](docs/PLATFORMS.md)。
-下面除 `sudo ./scripts/e2e-product.sh`
-外都不需要 root/TUN；P10 文档巡检已在 2026-12-12（commit `194c431`）按顺序
-完整走通这些命令。
+（VpnService fd），安装步骤见 [docs/INSTALL.md](docs/INSTALL.md)，平台差异与
+限制见 [docs/PLATFORMS.md](docs/PLATFORMS.md)。下面除
+`sudo ./scripts/e2e-product.sh` 外都不需要 root/TUN；P10 文档巡检已在
+2026-12-12（commit `194c431`）按顺序完整走通这些命令。
 
 ```sh
 git clone https://github.com/medivhc/fwdstack.git
@@ -82,15 +83,16 @@ $ go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config
 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验后报告转发
 数据面尚未实现；当前请把 fwdstack 当作库来使用，或运行测试/基准/验收脚本。
 
-构建并验证发布归档：
+构建并验证发布归档，同时跑一次跨平台冒烟：
 
 ```sh
+./scripts/smoke-xplat.sh
 ./scripts/release.sh
 (cd dist && sha256sum -c ./*.sha256)
 ```
 
-发布流程、元数据和安装步骤见 [docs/RELEASE.md](docs/RELEASE.md)。真实 TUN
-三路径验收需要 root：
+发布流程、元数据和安装步骤见 [docs/RELEASE.md](docs/RELEASE.md)，跨平台源
+安装见 [docs/INSTALL.md](docs/INSTALL.md)。真实 TUN 三路径验收需要 root：
 
 ```sh
 sudo ./scripts/e2e-product.sh
@@ -109,9 +111,9 @@ sudo ./scripts/e2e-product.sh
 内存回退；staging 的 `tc netem`、TUN down 和受限 tmpfs 步骤见
 [docs/CHAOS.md](docs/CHAOS.md)。
 
-以上四步（构建/测试、配置校验、发布归档、混沌演练）是每次提交前的最小自检；
-`sudo ./scripts/e2e-product.sh` 只在发布前或网络栈改动后执行。所有结果与
-基线入口见下文「验证报告与基线」。
+以上五步（构建/测试、配置校验、跨平台冒烟、发布归档、混沌演练）是每次提交前
+的最小自检；`sudo ./scripts/e2e-product.sh` 只在发布前或网络栈改动后执行。
+所有结果与基线入口见下文「验证报告与基线」。
 
 ## 最小嵌入示例：native TCP 终结
 
@@ -182,6 +184,7 @@ for {
 | 文档 | 内容 |
 |---|---|
 | [docs/README.md](docs/README.md) | 文档总索引：入门、运维、设计、验证报告与项目记录 |
+| [docs/INSTALL.md](docs/INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置格式、默认值、校验规则、CLI 与 Go API |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 | [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
@@ -195,6 +198,7 @@ for {
 | [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字与回归基线 |
 | [docs/E2E.md](docs/E2E.md) | 真实 TUN 三路径验收、断言与基线 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 版本元数据、tar.gz 打包、校验和与安装 |
+| [docs/RELEASE-NOTES-xplat.md](docs/RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界与验证矩阵 |
 | [docs/CHAOS.md](docs/CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单与签收表 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 总体设计与决策记录 |

@@ -54,7 +54,8 @@ CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
 cp README.md CHANGELOG.md VERSION "$PKGROOT/"
 cp -a docs examples "$PKGROOT/"
 mkdir -p "$PKGROOT/scripts"
-cp scripts/e2e-product.sh scripts/chaos-drill.sh "$PKGROOT/scripts/"
+cp scripts/e2e-product.sh scripts/chaos-drill.sh \
+    scripts/cross-check.sh scripts/smoke-xplat.sh "$PKGROOT/scripts/"
 
 cat >"$PKGROOT/RELEASE-METADATA.txt" <<EOF
 version=$VERSION
@@ -92,10 +93,18 @@ if [[ "$GOT_VERSION" != "fwdstack ${VERSION} (commit ${COMMIT}, built ${DATE})" 
     exit 1
 fi
 "$UNPACKED/bin/fwdstack" -config "$UNPACKED/examples/fwdstack.yaml" -check-config >/dev/null
+PLATFORM_INFO=$("$UNPACKED/bin/fwdstack" -platform-info)
+grep -Fqx "goos=linux" <<<"$PLATFORM_INFO" || { echo "release: platform-info goos mismatch" >&2; exit 1; }
+grep -Fqx "cgo=false" <<<"$PLATFORM_INFO" || { echo "release: release binary is not cgo-free" >&2; exit 1; }
 [[ -x "$UNPACKED/scripts/e2e-product.sh" ]] || { echo "release: e2e script missing" >&2; exit 1; }
 [[ -x "$UNPACKED/scripts/chaos-drill.sh" ]] || { echo "release: chaos drill script missing" >&2; exit 1; }
+[[ -x "$UNPACKED/scripts/cross-check.sh" ]] || { echo "release: cross-check script missing" >&2; exit 1; }
+[[ -x "$UNPACKED/scripts/smoke-xplat.sh" ]] || { echo "release: xplat smoke script missing" >&2; exit 1; }
 [[ -f "$UNPACKED/docs/CHAOS.md" ]] || { echo "release: chaos documentation missing" >&2; exit 1; }
 [[ -f "$UNPACKED/docs/GA-CHECKLIST.md" ]] || { echo "release: GA checklist missing" >&2; exit 1; }
+[[ -f "$UNPACKED/docs/INSTALL.md" ]] || { echo "release: install documentation missing" >&2; exit 1; }
+[[ -f "$UNPACKED/docs/PLATFORMS.md" ]] || { echo "release: platform documentation missing" >&2; exit 1; }
+[[ -f "$UNPACKED/docs/RELEASE-NOTES-xplat.md" ]] || { echo "release: xplat release notes missing" >&2; exit 1; }
 
 echo "release: packed  $TARBALL"
 echo "release: checksum $CHECKSUM"

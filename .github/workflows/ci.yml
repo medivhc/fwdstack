@@ -34,6 +34,9 @@ jobs:
           FWDSTACK_PERF_SCALE: "2"
         run: go test ./... -count=1
 
+      - name: cross-platform smoke
+        run: ./scripts/smoke-xplat.sh
+
       - name: deterministic chaos drills
         run: ./scripts/chaos-drill.sh
 

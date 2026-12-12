@@ -32,6 +32,16 @@ CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -count=1 ./...
 `-exec=true` 只编译测试二进制，不执行目标平台代码；Windows 在
 `windows-latest` 上原生执行 `go test`，Android 需要设备/模拟器，CI 只验证编译。
 
+发布前可运行一条更完整的跨平台冒烟（不需要 Windows/Android 设备）：
+
+```sh
+./scripts/smoke-xplat.sh
+```
+
+它会串联 `cross-check.sh`、Linux 平台身份测试、Wintun/Android 共享契约测试、
+`-platform-info` 字段和版本文档一致性检查。安装步骤见
+[INSTALL.md](INSTALL.md)。
+
 查看当前平台选中的后端、路径和关机信号：
 
 ```sh
@@ -229,7 +239,8 @@ CI 做构建与测试编译验证。跨平台安装包（Windows zip、Android A
 
 ## 8. 平台验收清单
 
-- [ ] `./scripts/cross-check.sh` 通过（windows/amd64、android/arm64、cgo=0）。
+- [ ] `./scripts/smoke-xplat.sh` 通过（内部执行 `cross-check.sh`、平台冒烟与
+      契约测试）。
 - [ ] `go run ./cmd/fwdstack -platform-info` 显示正确后端与目录。
 - [ ] Windows：放置同架构 `wintun.dll`，管理员 `tunio.Open` 成功，读写一个 IP 包。
 - [ ] Android：`VpnService.establish()` 后 `FromVpnService` 成功，`protect()` 已配对；

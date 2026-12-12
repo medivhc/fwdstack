@@ -1,13 +1,15 @@
 # fwdstack 文档索引
 
-> 状态：P10 文档迭代（2026-12-12，0.7.0）。根目录 [README](../README.md)
-> 提供产品定位、能力矩阵和快速开始；本页按使用场景索引其余文档与验收报告。
+> 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明。
+> 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
+> 场景索引其余文档与验收报告。
 
 ## 1. 入门与配置
 
 | 文档 | 内容 |
 |---|---|
 | [../README.md](../README.md) | 产品定位、当前能力矩阵、快速开始与已知限制 |
+| [INSTALL.md](INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
@@ -18,6 +20,7 @@
 ```sh
 go build ./... && go vet ./... && go test ./...
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+./scripts/smoke-xplat.sh
 ./scripts/release.sh && (cd dist && sha256sum -c ./*.sha256)
 ./scripts/chaos-drill.sh
 ```
@@ -52,6 +55,7 @@ sudo ./scripts/e2e-product.sh
 
 | 报告 / 产物 | 内容 |
 |---|---|
+| [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
 | [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8 数字、自动回归门禁与后续计划 |
 | [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
 | [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |
