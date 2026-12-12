@@ -34,6 +34,22 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
+func TestRunPlatformInfo(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-platform-info"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	got := stdout.String()
+	for _, want := range []string{"goos=", "goarch=", "cgo=", "tun_backend=", "config_dir=", "state_dir=", "shutdown_signals="} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stdout = %q, want %q", got, want)
+		}
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
 func TestRunNoArgsPrintsUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(nil, &stdout, &stderr); code != 2 {

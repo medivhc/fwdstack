@@ -24,12 +24,12 @@ import (
 	"os/signal"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/pkt"
+	"github.com/medivhc/fwdstack/internal/platform"
 	"github.com/medivhc/fwdstack/internal/tcpterm"
 	"github.com/medivhc/fwdstack/internal/tcpterm/native"
 	"github.com/medivhc/fwdstack/internal/tunio"
@@ -192,7 +192,7 @@ func run() error {
 	udpMux := udp.NewMux(udp.Config{}, &udpTx{link: lnk, st: st})
 	defer udpMux.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), platform.ShutdownSignals()...)
 	defer stop()
 
 	var handles sync.WaitGroup

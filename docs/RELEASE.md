@@ -33,9 +33,13 @@ fwdstack 0.7.0 (commit 1a2b3c4, built 2026-12-12T01:37:13Z)
 # 显式指定版本和输出目录
 ./scripts/release.sh 0.7.0 /tmp/fwdstack-dist
 
-# 交叉构建（只支持 linux/amd64、linux/arm64）
+# 交叉构建（发布归档只支持 linux/amd64、linux/arm64）
 GOARCH=arm64 ./scripts/release.sh
 ```
+
+Windows/Android 的构建与测试编译由 `.github/workflows/ci.yml` 的
+`cross-platform` 矩阵和 `scripts/cross-check.sh` 验证，不走本发布脚本；
+平台差异见 [PLATFORMS.md](PLATFORMS.md)。
 
 脚本执行以下步骤：
 
