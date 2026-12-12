@@ -28,6 +28,10 @@ jobs:
         run: go vet ./...
 
       - name: test
+        env:
+          # Shared GitHub runners are slower and noisier than the reference
+          # host. Widen only the timing budgets; B/op and allocs/op stay exact.
+          FWDSTACK_PERF_SCALE: "2"
         run: go test ./... -count=1
 
       - name: deterministic chaos drills
