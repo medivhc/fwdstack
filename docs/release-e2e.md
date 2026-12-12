@@ -79,7 +79,53 @@ Markdown 报告是同一份数据的阅读版，适合直接贴到发布 issue�
 
 ## 6. 本机实跑记录
 
-<!-- RELEASE-E2E-ARCHIVE -->
+下表是 `p19-release-e2e-iter` 上的一次完整运行（使用发布归档内的
+`fwdstack-demo`）。原始阶段日志、报告和 tar.gz 位于 `out/release-e2e/`，
+该目录已忽略、不提交；本节是留档摘要。
 
-_待填充：完整运行一次后，把 `out/release-e2e/release-e2e-report.md` 的关键
-字段和本机环境抄录到这里。_
+| 项目 | 值 |
+|---|---|
+| 分支 / 提交 | `p19-release-e2e-iter` / `44dfb70` |
+| 版本 | `0.7.0` |
+| 开始时间（UTC） | `2026-12-12T22:29:50Z` |
+| 主机 | `xc-pc-linux` / `Linux 5.15.0-139-generic` / `x86_64` / `go1.23.1` |
+| 结果 | **PASS** |
+
+### 6.1 阶段
+
+| 阶段 | 结果 | 耗时 | 说明 |
+|---|---|---|---|
+| build | pass | 8.6 s | gofmt/build/vet/test 全绿；`release.sh` 生成并解包校验归档 |
+| smoke | pass | 6.5 s | windows/amd64、android/arm64、darwin/arm64 交叉编译与测试编译；契约冒烟；断连/抖动/磁盘满演练 |
+| topology | pass | 1.1 s | 归档 demo 在 `fwdrel0` 上跑通 ICMP/UDP/TCP |
+
+### 6.2 发布产物
+
+```
+out/release-e2e/artifacts/fwdstack-0.7.0-linux-amd64.tar.gz
+sha256 1cce6b6c25ab9f9433dd3c57ac75e28496ab0418ab58e73bce329c45196d4fb1
+```
+
+`-version` 输出与元数据一致；归档内 `examples/fwdstack.yaml` 通过
+`-check-config`；`fwdstack-demo`、`release-e2e.sh` 及发布文档均可执行/存在。
+
+### 6.3 示例拓扑
+
+| 路径 | 结果 |
+|---|---|
+| ICMP | sent=5 received=5 loss=0.0% rtt_avg=0.052 ms |
+| UDP | sent=5 received=5 avg_rtt=0.044 ms |
+| TCP 小响应 | 40 B，逐字节一致 |
+| TCP 大响应 | 262144 B，0.0016 s，2097.152 Mb/s，sha256 `94096a53...e33f7809` |
+
+demo 退出统计：
+
+```text
+fwdstack-demo: stats accepted=2 conns=0 injected=188 outbound=202
+retransmits=0 dropped=0 icmp_replies=5 udp_echoes=5 udp_drops=0
+tcp_injected=188 parse_errors=0
+```
+
+RTT/吞吐只用于确认路径连通和数量级正常，不是容量承诺；不同主机和负载下
+数值会变化。复跑时执行 `sudo ./scripts/release-e2e.sh`，新报告会写到
+`out/release-e2e/release-e2e-report.{md,json}`。
