@@ -4,6 +4,7 @@ package tundev
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"syscall"
 	"testing"
@@ -125,5 +126,42 @@ func TestContractAndroidVpnFDOversizedPacketIsRejectedWithoutLosingSync(t *testi
 	n, err = dev.Read([][]byte{buf}, sizes, 0)
 	if err != nil || n != 1 || sizes[0] != 4 || string(buf[:sizes[0]]) != "next" {
 		t.Fatalf("Read after rejected packet = %d, %v, sizes=%v, buf=%q", n, err, sizes, buf)
+	}
+}
+
+// TestContractAndroidVpnFDDefaultsAndRejectedReplaceKeepCurrent pins the
+// VpnService fd defaults and the failed-replacement path: an empty name and a
+// zero MTU fall back to vpnfd<fd>/1500, and ReplaceFD with an invalid
+// descriptor must return an error without detaching or closing the descriptor
+// the live tunnel is still reading.
+func TestContractAndroidVpnFDDefaultsAndRejectedReplaceKeepCurrent(t *testing.T) {
+	fd, peer := socketpair(t)
+	defer syscall.Close(peer)
+	fdDev, err := NewFD(fd, "", 0)
+	if err != nil {
+		t.Fatalf("NewFD: %v", err)
+	}
+	if name, err := fdDev.Name(); err != nil || name != fmt.Sprintf("vpnfd%d", fd) {
+		t.Fatalf("default Name = %q, %v; want vpnfd%d", name, err, fd)
+	}
+	if mtu, err := fdDev.MTU(); err != nil || mtu != 1500 {
+		t.Fatalf("default MTU = %d, %v; want 1500", mtu, err)
+	}
+
+	dev := New(fdDev, Options{})
+	defer dev.Close()
+
+	if err := fdDev.ReplaceFD(-1); err == nil {
+		t.Fatal("ReplaceFD(-1) = nil, want invalid descriptor error")
+	}
+
+	if _, err := syscall.Write(peer, []byte("still-current")); err != nil {
+		t.Fatalf("write peer: %v", err)
+	}
+	buf := make([]byte, 32)
+	sizes := make([]int, 1)
+	n, err := dev.Read([][]byte{buf}, sizes, 0)
+	if err != nil || n != 1 || string(buf[:sizes[0]]) != "still-current" {
+		t.Fatalf("Read after rejected ReplaceFD = %d, %v, sizes=%v, buf=%q", n, err, sizes, buf)
 	}
 }

@@ -1,7 +1,7 @@
 # 跨模块契约矩阵
 
 > 历史分支：`p11-contract-tests`（基于 `main` `2f353d3`）；P13 增补
-> Windows/Android 适配层契约。
+> Windows/Android 适配层契约；P14 增补 Android fd 默认值与兼容路径。
 > 日期：2026-12-12
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -24,7 +24,7 @@
 | 配置 → CLI | `config.Load/Parse` | `cmd/fwdstack` | 聚合校验错误稳定；退出码 0/1/2 固定；`-print-config` 回灌可再次通过校验 | 既有 `internal/config/contract_test.go`、`cmd/fwdstack/cli_contract_test.go` |
 | Wintun 包 → tunio | `wintun.Adapter` | `tundev.PacketDevice` | 每次读写恰好一个完整 IP 包；包长上限 65535 B；ring 容量、MTU 和适配器名称在加载 DLL 前校验 | `TestContractWintunPacketAndRingBoundaries` |
 | Windows 配置 → Wintun | `tunio.Open` | `wintun.Open` | `MultiQueue`/`VnetHdr`/负 MTU/低于 Wintun 下限的 MTU/过长名称返回错误；`FromFD` 明确不支持 | `TestContractWindowsRejectsUnsupportedOptionsBeforeDLLLoad`、`TestContractWindowsFromFDIsExplicitlyUnsupported` |
-| VpnService fd → Device | Android `VpnService.establish` | `tunio.VpnDevice` / `tundev.PacketDevice` | 校验失败不接管 fd；`ReplaceFD` 保持 Device、名称、MTU 和事件通道并关闭旧 fd；超长包返回 `io.ErrShortBuffer` 且不破坏后续读取 | `TestContractAndroidValidationDoesNotConsumeFD`、`TestContractAndroidFromVpnServiceReplaceKeepsDevice`、`TestContractAndroidVpnFDReplaceThroughSharedWrapper`、`TestContractAndroidVpnFDOversizedPacketIsRejectedWithoutLosingSync` |
+| VpnService fd → Device | Android `VpnService.establish` | `tunio.VpnDevice` / `tundev.PacketDevice` | 校验失败不接管 fd；`ReplaceFD` 保持 Device、名称、MTU 和事件通道并关闭旧 fd；空名称/零 MTU 回退到 `vpnfd<fd>`/1500；兼容 `FromFD` 走同一 `VpnDevice`；非法 `ReplaceFD` 不接管当前 fd；超长包返回 `io.ErrShortBuffer` 且不破坏后续读取 | `TestContractAndroidValidationDoesNotConsumeFD`、`TestContractAndroidFromVpnServiceReplaceKeepsDevice`、`TestContractAndroidFromFDFallbackUsesVpnDevice`、`TestContractAndroidVpnFDReplaceThroughSharedWrapper`、`TestContractAndroidVpnFDDefaultsAndRejectedReplaceKeepCurrent`、`TestContractAndroidVpnFDOversizedPacketIsRejectedWithoutLosingSync` |
 
 ## 2. 本轮发现与修复
 
