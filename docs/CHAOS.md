@@ -137,7 +137,8 @@ ctrl := resilience.New(resilience.DefaultPolicy(), publisher, func(d resilience.
 约束：
 
 - `Publish` 不得在包热路径上阻塞；慢后端用缓冲队列或独立 goroutine；
-- `Fingerprint` 稳定标识同一故障，`Deduper` 按窗口抑制抖动刷屏；
+- `Fingerprint` 稳定标识同一故障，`Deduper` 按 `(Fingerprint, Name)` 在窗口内
+  抑制同一事件的抖动刷屏；raised 与 cleared 是不同事件，恢复告警不得被窗口吞掉；
 - 告警至少包含 `fault`、`component`、`interface`、`severity` 和人类可读
   `message`；
 - 恢复使用 `info` 级别 cleared 告警，便于值班人员确认恢复；

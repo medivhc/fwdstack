@@ -191,9 +191,13 @@ func (d *Deduper) Publish(a Alert) {
 		next.Publish(a)
 		return
 	}
-	key := a.Fingerprint
-	if key == "" {
-		key = a.Component + "/" + a.Name
+	// A fingerprint identifies the condition, but not the transition. Key by
+	// condition *and* event name so a window that coalesces repeated "raised"
+	// alerts still lets the matching "cleared" through; otherwise a recovery
+	// inside the window would be invisible to operators.
+	key := a.Component + "/" + a.Name
+	if a.Fingerprint != "" {
+		key = a.Fingerprint + "\x00" + a.Name
 	}
 	now := d.now
 	if now == nil {

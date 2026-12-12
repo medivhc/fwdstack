@@ -181,14 +181,48 @@ func NewHandler(cfg Config, tx Tx) Handler {
 
 // Handle processes an ICMP packet destined to the local stack.
 func (h *handler) Handle(b *pkt.Buffer, info ip.Info, now int64) (bool, error) {
+	// Fragments must be reassembled before any transport handler inspects the
+	// L4 header. Report "not handled" so the forwarder can feed the datagram to
+	// its reassembler instead of consuming a partial ICMP message here.
+	if info.IsFrag {
+		return false, nil
+	}
 	switch info.Proto {
 	case protoICMPv4:
+		if info.Version != ip.V4 {
+			h.familyMismatch(info, "icmpv4")
+			return true, ErrMalformed
+		}
 		return h.handleV4(b, info)
 	case protoICMPv6:
+		if info.Version != ip.V6 {
+			h.familyMismatch(info, "icmpv6")
+			return true, ErrMalformed
+		}
 		return h.handleV6(b, info)
 	default:
 		return false, nil
 	}
+}
+
+// familyMismatch records a protocol/version mismatch. Reply builders call the
+// netip As4/As16 accessors, which panic on the wrong address family, so a
+// mismatched packet must be rejected before any reply is constructed.
+func (h *handler) familyMismatch(info ip.Info, protocol string) {
+	if h.trace == nil {
+		return
+	}
+	family := "ipv4"
+	if info.Version == ip.V6 {
+		family = "ipv6"
+	}
+	h.observe(trace.LevelWarn, "icmp.handle.error",
+		trace.Str("reason", "family_mismatch"),
+		trace.Str("family", family),
+		trace.Str("protocol", protocol),
+		trace.Str("src", info.Src.String()),
+		trace.Str("dst", info.Dst.String()),
+	)
 }
 
 func (h *handler) handleV4(b *pkt.Buffer, info ip.Info) (bool, error) {
@@ -357,6 +391,17 @@ func (h *handler) SendError(kind ErrorKind, orig *pkt.Buffer, info ip.Info, mtu 
 			trace.Str("kind", kind.String()),
 		)
 		return ErrInvalidKind
+	}
+	// The reply builders select As4/As16 from info.Version. Reject an Info
+	// whose addresses do not belong to that family instead of panicking.
+	if (info.Version == ip.V4 && (!info.Src.Is4() || !info.Dst.Is4())) ||
+		(info.Version == ip.V6 && (!info.Src.Is6() || !info.Dst.Is6())) {
+		h.emitSpan(span, trace.LevelWarn, "icmp.error.invalid",
+			trace.Str("reason", "family_mismatch"),
+			trace.Str("src", info.Src.String()),
+			trace.Str("dst", info.Dst.String()),
+		)
+		return ErrMalformed
 	}
 	if h.suppressed(orig, info) {
 		h.emitSpan(span, trace.LevelWarn, "icmp.error_suppressed",
