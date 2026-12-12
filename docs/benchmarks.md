@@ -3,7 +3,9 @@
 > 状态：W-13 建立、W-14 更新、P1 建立跨包性能基线、P2 扩展 TCP 场景对照、
 > W-P2 增加自动回归门禁与 TUN e2e、W-15 数据面优化、P6 增加发布工程与三路径实网验收、
 > P8 增加转发规则规模与并发梯度、P12 把时间门禁改为可缩放的相对预算、
-P13 做全矩阵复测并复核门禁余量；补 Windows/Android 适配层契约测试（未新增基准数据，下文基线维持不变）。
+> P13 做全矩阵复测并复核门禁余量，同时补 Windows/Android 适配层契约测试；
+> P17 复跑全矩阵与 xplat smoke，并按本次实测校准三个性能门禁的参考值与
+> 分配预算。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -378,12 +380,15 @@ go test -short ./...
 
 | 指标 | 预算 | 说明 |
 |---|---|---|
-| `allocs/op` | P1/W-13 基线 × 1.25（向上取整） | 确定性指标，主要阻断线 |
-| `B/op` | P1/W-13 基线 × 1.5 | 分配字节明显增长即失败 |
-| `ns/op` | P1/W-13 基线 × 4–10 × `FWDSTACK_PERF_SCALE` | 共享开发机噪声大；慢机可用缩放变量显式放宽，详见 §9 |
+| `allocs/op` | P17 复校准基线 × 1.25（向上取整） | 确定性指标，主要阻断线 |
+| `B/op` | P17 复校准基线 × 1.5 | 分配字节明显增长即失败 |
+| `ns/op` | P17 复校准基线 × 2.5–20 × `FWDSTACK_PERF_SCALE` | 共享开发机噪声大；慢机可用缩放变量显式放宽，详见 §9 |
 
-- `bench/` 与 `native` 门禁固定使用 P1/W-13 基线，`internal/config` 门禁使用
-  P5 基线；都不随 P2 场景基准或主机噪声漂移。
+- `bench/`、`native` 与 `internal/config` 门禁使用 §12.6 的 P17 复校准基线；
+  参考值取自本机固定单核 5 轮中位数，不随 P2 场景基准或主机噪声漂移。
+- P17 把 `TCPThroughput`、`TCPManyConnections`、`TCPConcurrentThroughput`、
+  `TCPDataLoopback` 的分配基线从 W-15 优化前的 `6,432 B/op / 12 allocs/op`
+  收紧到 `1,760 B/op / 6 allocs/op`，并同步收紧 `Handshake` 的分配基线。
 - `FWDSTACK_PERF_SCALE` 默认 1.0，只放大 `ns/op` 预算；`B/op` 与 `allocs/op`
   保持确定性预算，不随机器缩放。
 - 门禁默认把 `-benchtime` 缩短到 `300ms`；显式传入 `-benchtime=2s` 会覆盖，
@@ -455,6 +460,9 @@ effective_ns = baseNS × nsFactor × FWDSTACK_PERF_SCALE
 - `-short` 与 `-race` 仍自动跳过门禁。
 
 ### 9.1 本机实测（2026-12-12，P12）
+
+> 本节保留 P12 的测量与门禁余量历史。P17 已在 §12.6 按 2026-12-13 实测
+> 刷新门禁参考值和分配预算，当前生效值以 §12.6 为准。
 
 环境与 §2 相同：i7-12700、20 vCPU、Linux amd64、go1.23.1。命令：
 
@@ -820,6 +828,9 @@ ok  github.com/medivhc/fwdstack/internal/config               0.793s
    但它相对固定参考基线只有 +4.6%，5 轮结果 354.2–355.4 ns 很稳定，且
    没有对应代码改动，归类为 P12 那次测量偏快的环境差异。
 
+> P17 已执行第 2 条分配收紧建议，并按 2026-12-13 实测刷新三个门禁的参考
+> 值；当前生效预算见 §12.6。本节其余结论保留为 P13 历史记录。
+
 ### 10.7 与 P12 同机结果对比
 
 取 §9.1 的 P12 实测（同机、`GOMAXPROCS=1 taskset -c 19`）与本次 §10.3
@@ -854,14 +865,6 @@ ok  github.com/medivhc/fwdstack/internal/config               0.793s
 - 综合门禁（15/15 通过）、同机对比（稳定用例 ±6%）和完整矩阵（61 项全部
   完成）三项证据，本分支未发现性能回退，因此不附最小复现测试。
 
-## 11. 相关报告与入口
-
-- [README.md](README.md)：文档总索引、快速开始与复跑约定。
-- [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
-  ICMP/UDP/TCP 三路径验收与仓库内参考基线。
-- [CHAOS.md](CHAOS.md)：P7 确定性故障演练、降级路径和 staging 注入步骤。
-- [GA-CHECKLIST.md](GA-CHECKLIST.md)：发布前必须复跑的门禁、证据命令与签收表。
-
 ## 11. 跨平台适配层契约测试（P13）
 
 P13 为 W-40 合入的 Windows Wintun 与 Android VpnService 适配层补充契约测试。
@@ -890,3 +893,356 @@ go test ./internal/tunio -run TestContractWindows -count=1 -v
 旧 fd 关闭、超长包返回 `io.ErrShortBuffer` 且不破坏后续读取，以及 Windows
 在加载 `wintun.dll` 前拒绝 `MultiQueue`/`VnetHdr`/非法 MTU/过长名称。
 它们不参与吞吐比较，也不放宽任何现有性能门禁。
+
+## 12. P17 性能门禁复校准（2026-12-13）
+
+> 本节数字全部来自 2026-12-13 本机实测。基线为 `origin/main` 的 `02dff71`
+> （`Merge p16-contract-xplat2`），分支 `p17-bench-recal` 从该提交新建。
+> 测量阶段没有修改生产代码、基准代码或门禁；完成采样后才按实测值更新
+> 三个 `TestPerformanceGate` 的参考基线和 `docs/benchmarks.md`。
+>
+> 自 P13 的 `9b0c698` 以来，合入的 P14/P15/P16 只增加跨平台冒烟、发布文档和
+> 平台契约测试，`bench/`、`internal/tcpterm/native`、`internal/config` 的
+> 基准入口没有变化，因此本轮重点是确认无回退、收紧已知的分配预算松弛，
+> 并复核 xplat smoke。
+
+### 12.1 环境与复现
+
+| 项 | 值 |
+|---|---|
+| 基线提交 | `02dff71`（`Merge p16-contract-xplat2`） |
+| 分支 | `p17-bench-recal`（测量阶段未改代码） |
+| CPU | 12th Gen Intel(R) Core(TM) i7-12700，20 个在线 vCPU（0-19） |
+| OS / 内核 | Ubuntu 20.04.6 LTS，Linux 5.15.0-139-generic，linux/amd64 |
+| Go | go1.23.1（仓库 `go.mod` 声明 go 1.22） |
+| 机器负载（`/proc/loadavg`） | 开始 3.46；整仓默认调度并行阶段峰值约 15；固定单核/并行复测阶段约 4–6 |
+| 采样 | 全矩阵、固定单核、并行/扩展均为 `-count=5`，表中为 5 轮中位数；疑似噪声项另做 `-count=7` 复测 |
+| xplat smoke | `./scripts/smoke-xplat.sh`，PASS |
+
+复现命令：
+
+```sh
+# ① 整仓完整矩阵：bench/ + internal/tcpterm/native + internal/config，各 5 轮
+go test ./... -run '^$' -bench . -benchmem -count=5 -timeout 30m
+
+# ② 固定单核，串行场景 5 轮（本文串行数字）
+GOMAXPROCS=1 taskset -c 19 \
+  go test ./bench/ ./internal/tcpterm/native/ ./internal/config/ -run '^$' \
+  -bench 'BenchmarkIPv4Reassembly|BenchmarkICMPEchoIPv4|BenchmarkICMPErrorIPv4|BenchmarkUDPLocalDeliverIPv4|BenchmarkTCPThroughput|BenchmarkTCPManyConnections|BenchmarkTCPConnect|BenchmarkTCPPayloadSizes|BenchmarkTCPBufferSizes|BenchmarkTCPStackComparison|BenchmarkHandshake|BenchmarkTCPDataLoopback|BenchmarkBuildTCPPacket|BenchmarkParseSegment|BenchmarkTokenBucketAllow|BenchmarkStatsSnapshot|BenchmarkParse$|BenchmarkValidate' \
+  -benchmem -count=5 -timeout 30m
+
+# ③ 并行/扩展场景 5 轮（20 worker，亲和性 0-19）
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench/ -run '^$' \
+  -bench 'BenchmarkForwardIPv4Scaling|BenchmarkTCPConcurrentThroughput|BenchmarkTCPConcurrentScaling|BenchmarkTCPConnect/WarmStackParallel' \
+  -benchmem -count=5 -timeout 30m
+
+# ④ 对 ③ 中变化 >5% 的项做 7 轮定向复测
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench/ -run '^$' \
+  -bench 'BenchmarkForwardIPv4Scaling/rules=(16|1024)/workers=(1|16|20)$' \
+  -benchmem -count=7 -timeout 10m
+
+# ⑤ 三个性能门禁（新基线）
+GOMAXPROCS=1 taskset -c 19 go test ./bench/ ./internal/tcpterm/native/ ./internal/config/ \
+  -run TestPerformanceGate -count=1 -v
+
+# ⑥ 跨平台冒烟
+./scripts/smoke-xplat.sh
+```
+
+说明：① 仍受 `go test` 包级并行影响，只用于确认 61 个基准全部完成、无 panic、
+分配数稳定；回归判断采用 ②③ 的固定亲和性数字。④ 只复测 ③ 中越线的子基准，
+避免把整组并行基准再跑一遍。
+
+### 12.2 整仓默认调度（`go test ./... -bench . -count=5`）
+
+61 个可运行基准/子基准全部完成，无失败；`BenchmarkTCPStackComparison/gvisor`
+仍按设计跳过（adapter 为 `ErrNotImplemented`）。下表为 5 轮中位数：
+
+<details>
+<summary>展开完整表格（61 行，含转发规则规模梯度）</summary>
+
+| benchmark | runs | median ns/op | median MB/s | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=1` | 5 | 48.1 | 25,543.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=2` | 5 | 23.6 | 52,037.8 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=4` | 5 | 11.9 | 103,311.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=8` | 5 | 6.0 | 203,340.8 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=16` | 5 | 4.5 | 273,441.7 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=20` | 5 | 4.5 | 272,129.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=1` | 5 | 118.1 | 10,396.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=2` | 5 | 59.6 | 20,616.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=4` | 5 | 30.0 | 40,988.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=8` | 5 | 15.2 | 81,076.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=16` | 5 | 11.5 | 106,552.4 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=20` | 5 | 12.3 | 99,845.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=1` | 5 | 593.0 | 2,070.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=2` | 5 | 297.3 | 4,130.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=4` | 5 | 150.1 | 8,181.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=8` | 5 | 84.9 | 14,461.7 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=16` | 5 | 65.9 | 18,645.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=20` | 5 | 66.6 | 18,429.4 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=1` | 5 | 4,343.0 | 282.8 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=2` | 5 | 2,221.0 | 552.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=4` | 5 | 1,114.0 | 1,102.2 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=8` | 5 | 570.7 | 2,151.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=16` | 5 | 515.5 | 2,382.3 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=20` | 5 | 513.8 | 2,390.0 | 0 | 0 |
+| `BenchmarkTCPStackComparison/native` | 5 | 2,404.0 | 607.3 | 1,760 | 6 |
+| `BenchmarkIPv4Reassembly` | 5 | 4,756.0 | 412.1 | 12,056 | 10 |
+| `BenchmarkICMPEchoIPv4` | 5 | 163.3 | 342.9 | 240 | 3 |
+| `BenchmarkICMPErrorIPv4` | 5 | 233.3 | — | 224 | 5 |
+| `BenchmarkUDPLocalDeliverIPv4` | 5 | 690.2 | 1,738.7 | 1,344 | 2 |
+| `BenchmarkTCPThroughput` | 5 | 2,400.0 | 608.4 | 1,760 | 6 |
+| `BenchmarkTCPManyConnections` | 5 | 3,146.0 | 464.0 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentThroughput` | 5 | 547.2 | 2,668.0 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=1` | 5 | 1,744.0 | 837.0 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=2` | 5 | 1,045.0 | 1,396.9 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=4` | 5 | 581.5 | 2,510.9 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=8` | 5 | 586.4 | 2,489.9 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=16` | 5 | 555.6 | 2,627.7 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=20` | 5 | 534.8 | 2,729.9 | 1,760 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=64` | 5 | 1,170.0 | 54.7 | 336 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=256` | 5 | 1,451.0 | 176.4 | 544 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=512` | 5 | 2,646.0 | 193.5 | 800 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=1024` | 5 | 2,224.0 | 460.4 | 1,376 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=1460` | 5 | 2,534.0 | 576.1 | 1,760 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=4096` | 5 | 6,375.0 | 642.5 | 5,088 | 18 |
+| `BenchmarkTCPPayloadSizes/bytes=8192` | 5 | 12,331.0 | 664.3 | 10,192 | 32 |
+| `BenchmarkTCPPayloadSizes/bytes=65536` | 5 | 134,125.0 | 488.6 | 359,555 | 214 |
+| `BenchmarkTCPBufferSizes/buf=16384` | 5 | 12,149.0 | 674.3 | 10,320 | 34 |
+| `BenchmarkTCPBufferSizes/buf=65536` | 5 | 12,615.0 | 649.4 | 10,320 | 34 |
+| `BenchmarkTCPBufferSizes/buf=262144` | 5 | 12,531.0 | 653.7 | 10,192 | 32 |
+| `BenchmarkTCPBufferSizes/buf=1048576` | 5 | 13,319.0 | 615.0 | 10,192 | 32 |
+| `BenchmarkTCPConnect/ColdStack` | 5 | 22,941.0 | — | 9,994 | 119 |
+| `BenchmarkTCPConnect/WarmStack` | 5 | 12,482.0 | — | 4,237 | 59 |
+| `BenchmarkTCPConnect/WarmStackParallel` | 5 | 1,460.0 | — | 4,275 | 59 |
+| `BenchmarkParse` | 5 | 105,684.0 | 12.9 | 52,911 | 1,077 |
+| `BenchmarkValidate` | 5 | 2,288.0 | — | 576 | 31 |
+| `BenchmarkHandshake` | 5 | 16,513.0 | — | 9,379 | 107 |
+| `BenchmarkTCPDataLoopback` | 5 | 2,090.0 | 698.5 | 1,760 | 6 |
+| `BenchmarkBuildTCPPacket` | 5 | 804.2 | 1,815.5 | 1,616 | 2 |
+| `BenchmarkTokenBucketAllow` | 5 | 2.0 | — | 0 | 0 |
+| `BenchmarkStatsSnapshot` | 5 | 3.7 | — | 0 | 0 |
+| `BenchmarkParseSegment` | 5 | 373.6 | 4,014.5 | 0 | 0 |
+
+</details>
+
+读法：
+
+- 本组使用默认 `GOMAXPROCS=20`，并受包级并行和共享机负载影响，绝对时间不能
+  与固定单核直接比较。例如本组 `BenchmarkIPv4Reassembly` 为 4,756 ns/op
+  （固定单核 6,384），`BenchmarkHandshake` 为 16,513 ns/op（固定单核 32,939），
+  而 `BenchmarkForwardIPv4Scaling/rules=128/workers=1` 为 593.0 ns/op
+  （并行组 557.6）。这组数字只作矩阵完成度信号，不作为回退证据。
+- `B/op` / `allocs/op` 与 ②③ 一致：TCP 热路径为 `1,760 B/op / 6 allocs/op`，
+  `Handshake` 为 `9,304–9,379 B/op / 107 allocs/op`，没有出现新的分配增长。
+- 转发规则梯度仍呈线性扫描特征：1→1024 条规则时，1 worker `ns/op` 从 48.1
+  升到 4,343.0，20 worker 聚合吞吐从 272,129.6 MB/s 降到 2,390.0 MB/s。
+
+### 12.3 固定单核串行场景（5 轮中位数）
+
+`GOMAXPROCS=1 taskset -c 19`，默认 `GOGC`。这组是本次门禁校准与串行回归
+判断采用的权威数字。
+
+| benchmark | runs | median ns/op | median MB/s | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| `BenchmarkTCPStackComparison/native` | 5 | 3,264.0 | 447.3 | 1,760 | 6 |
+| `BenchmarkIPv4Reassembly` | 5 | 6,384.0 | 307.0 | 12,056 | 10 |
+| `BenchmarkICMPEchoIPv4` | 5 | 241.1 | 232.2 | 240 | 3 |
+| `BenchmarkICMPErrorIPv4` | 5 | 336.2 | — | 224 | 5 |
+| `BenchmarkUDPLocalDeliverIPv4` | 5 | 964.7 | 1,243.9 | 1,344 | 2 |
+| `BenchmarkTCPThroughput` | 5 | 3,285.0 | 444.5 | 1,760 | 6 |
+| `BenchmarkTCPManyConnections` | 5 | 3,831.0 | 381.1 | 1,761 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=64` | 5 | 1,665.0 | 38.4 | 336 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=256` | 5 | 1,861.0 | 137.5 | 544 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=512` | 5 | 2,152.0 | 237.9 | 800 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=1024` | 5 | 2,747.0 | 372.8 | 1,376 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=1460` | 5 | 3,262.0 | 447.6 | 1,760 | 6 |
+| `BenchmarkTCPPayloadSizes/bytes=4096` | 5 | 8,413.0 | 486.9 | 5,088 | 18 |
+| `BenchmarkTCPPayloadSizes/bytes=8192` | 5 | 16,323.0 | 501.9 | 10,192 | 32 |
+| `BenchmarkTCPPayloadSizes/bytes=65536` | 5 | 166,064.0 | 394.6 | 359,547 | 214 |
+| `BenchmarkTCPBufferSizes/buf=16384` | 5 | 16,692.0 | 490.8 | 10,320 | 34 |
+| `BenchmarkTCPBufferSizes/buf=65536` | 5 | 16,754.0 | 488.9 | 10,320 | 34 |
+| `BenchmarkTCPBufferSizes/buf=262144` | 5 | 16,307.0 | 502.4 | 10,192 | 32 |
+| `BenchmarkTCPBufferSizes/buf=1048576` | 5 | 16,308.0 | 502.3 | 10,192 | 32 |
+| `BenchmarkTCPConnect/ColdStack` | 5 | 35,872.0 | — | 9,992 | 119 |
+| `BenchmarkTCPConnect/WarmStack` | 5 | 22,775.0 | — | 4,208 | 59 |
+| `BenchmarkTCPConnect/WarmStackParallel` | 5 | 17,731.0 | — | 4,208 | 59 |
+| `BenchmarkHandshake` | 5 | 32,939.0 | — | 9,304 | 107 |
+| `BenchmarkTCPDataLoopback` | 5 | 3,562.0 | 409.9 | 1,760 | 6 |
+| `BenchmarkBuildTCPPacket` | 5 | 1,300.0 | 1,123.5 | 1,616 | 2 |
+| `BenchmarkTokenBucketAllow` | 5 | 3.7 | — | 0 | 0 |
+| `BenchmarkStatsSnapshot` | 5 | 4.9 | — | 0 | 0 |
+| `BenchmarkParseSegment` | 5 | 701.0 | 2,139.8 | 0 | 0 |
+| `BenchmarkParse` | 5 | 167,980.0 | 8.1 | 52,829 | 1,077 |
+| `BenchmarkValidate` | 5 | 3,468.0 | — | 576 | 31 |
+
+
+读法：
+
+- 与 P13 §10.3 同条件比较，没有出现 >5% 的变慢；`BenchmarkICMPEchoIPv4`
+  （260.7 → 241.1 ns，−7.5%）和 `BenchmarkICMPErrorIPv4`（354.9 → 336.2 ns，
+  −5.3%）反而更快。其余串行项变化在 ±3.5% 内，最大的是
+  `BenchmarkTCPPayloadSizes/bytes=64`（+3.5%）和 `BenchmarkTCPManyConnections`
+  （+3.4%），均属共享机噪声范围。
+- TCP 热路径分配与 P13、W-15 一致：单连接和多连接均为 `1,760–1,761 B/op`、
+  `6 allocs/op`；`Handshake` 为 `9,304 B/op / 107 allocs/op`。
+- 吞吐仍在同一量级：1460B 单连接 444.5 MB/s（P13 449.7 MB/s，−1.2%），
+  128 连接 381.1 MB/s（P13 393.9 MB/s，−3.3%），64 KiB payload 394.6 MB/s
+  （P13 393.2 MB/s，+0.4%）。
+
+### 12.4 并行与扩展场景（5 轮中位数）
+
+`GOMAXPROCS=20 taskset -c 0-19`；`workers=N` 子基准内部再设 `GOMAXPROCS=N`。
+下表 20 worker 的 ns/op 是墙钟均值，吞吐为聚合值。
+
+| benchmark | runs | median ns/op | median MB/s | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=1` | 5 | 46.4 | 26,483.8 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=2` | 5 | 22.9 | 53,707.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=4` | 5 | 12.0 | 102,338.7 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=8` | 5 | 6.1 | 202,214.4 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=16` | 5 | 4.7 | 261,653.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1/workers=20` | 5 | 4.3 | 285,272.5 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=1` | 5 | 113.5 | 10,822.7 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=2` | 5 | 58.0 | 21,189.4 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=4` | 5 | 29.8 | 41,250.3 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=8` | 5 | 15.2 | 80,953.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=16` | 5 | 12.0 | 102,180.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=16/workers=20` | 5 | 12.4 | 98,653.0 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=1` | 5 | 557.6 | 2,202.2 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=2` | 5 | 284.2 | 4,321.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=4` | 5 | 144.2 | 8,514.7 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=8` | 5 | 75.0 | 16,382.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=16` | 5 | 61.3 | 20,045.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=128/workers=20` | 5 | 63.7 | 19,288.1 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=1` | 5 | 4,372.0 | 280.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=2` | 5 | 2,113.0 | 581.0 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=4` | 5 | 1,090.0 | 1,126.4 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=8` | 5 | 567.8 | 2,162.9 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=16` | 5 | 484.9 | 2,532.6 | 0 | 0 |
+| `BenchmarkForwardIPv4Scaling/rules=1024/workers=20` | 5 | 516.1 | 2,379.6 | 0 | 0 |
+| `BenchmarkTCPConcurrentThroughput` | 5 | 687.8 | 2,122.6 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=1` | 5 | 1,642.0 | 889.3 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=2` | 5 | 927.4 | 1,574.3 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=4` | 5 | 550.1 | 2,654.1 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=8` | 5 | 550.8 | 2,650.7 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=16` | 5 | 738.9 | 1,975.9 | 1,760 | 6 |
+| `BenchmarkTCPConcurrentScaling/workers=20` | 5 | 738.5 | 1,976.9 | 1,760 | 6 |
+| `BenchmarkTCPConnect/WarmStackParallel` | 5 | 1,351.0 | — | 4,288 | 59 |
+
+
+> **>5% 回退项复测**：5 轮初测有 3 个子基准相对 P13 超过 5%，用同亲和性
+> `-count=7` 定向复测后全部回到噪声内。
+
+| benchmark | P13 ns/op | P17 5 轮 | 变化 | P17 7 轮复测 | 复测/P13 | 分析 |
+|---|---:|---:|---:|---:|---:|---|
+| `ForwardIPv4Scaling/rules=16/workers=16` | 11.3 | 12.02 | +6.4% | 11.3 | 0.0% | 绝对值仅 0.7 ns；16 worker 调度抖动，复测无回退 |
+| `ForwardIPv4Scaling/rules=16/workers=20` | 11.4 | 12.45 | +9.2% | 11.2 | −1.8% | 绝对值仅 1.0 ns；共享缓存与调度噪声，复测无回退 |
+| `ForwardIPv4Scaling/rules=1024/workers=1` | 4,096 | 4,372 | +6.7% | 4,102 | +0.1% | 5 轮时前台负载较高；复测差 6 ns（0.1%），无代码改动 |
+
+说明：
+
+- 初测的 3 个越线项在 7 轮复测中分别回到 0.0%、−1.8%、+0.1%，且
+  `B/op` / `allocs/op` 始终为 0；P14–P16 没有修改 `internal/route` 或转发
+  基准代码，因此不构成可复现的性能回退，也不需要回退复现测试。
+- 20 worker 扩展比在 1024 条规则时为 8.47x（2,379.6 / 280.9 MB/s）；7 轮复测
+  下为 8.40x（2,515.0 / 299.4 MB/s）。结论与 §3.1 / P13 一致：瓶颈仍是共享
+  缓存/内存带宽与线性路由扫描，不是分配。
+- `BenchmarkTCPConcurrentScaling/workers=20` 为 738.5 ns/op，相对 P13 的
+  704.2 ns 高 4.9%，未越过 5% 线；`BenchmarkTCPConnect/WarmStackParallel`
+  为 1,351 ns/op（P13 1,358，−0.5%）。
+
+### 12.5 xplat smoke 复核
+
+`./scripts/smoke-xplat.sh` 在本次基线提交上 PASS，覆盖：
+
+- 默认交叉目标 `windows/amd64 android/arm64 darwin/arm64` 的
+  `go build` 与测试二进制编译；
+- `internal/platform`、`internal/tunio/...`、`internal/wintun`、
+  `internal/contracts` 的主机平台/适配层/linux-darwin 转发契约；
+- `fwdstack -platform-info` 字段：`goos=linux`、`goarch=amd64`、
+  `cgo=false`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、
+  `shutdown_signals=interrupt,terminated`；
+- `VERSION=0.7.0` 与 `docs/RELEASE.md`、`docs/RELEASE-NOTES-xplat.md` 一致。
+
+本机缓存命中时整条脚本耗时 3.49 s（仅记录，不作为阈值）。xplat smoke 是
+功能/交叉编译门禁，没有 ns/op 或分配阈值，因此**不进入**
+性能预算表，也不因本次校准放宽或收紧。真实 Wintun/Android 设备验收仍按
+`docs/PLATFORMS.md` 的 runner/设备清单执行。
+
+### 12.6 门禁复校准结果
+
+三个 `TestPerformanceGate` 在 `FWDSTACK_PERF_SCALE=1.0` 下全部通过（15/15）：
+
+```text
+ok  github.com/medivhc/fwdstack/bench                          3.746s
+ok  github.com/medivhc/fwdstack/internal/tcpterm/native       2.953s
+ok  github.com/medivhc/fwdstack/internal/config               0.835s
+```
+
+新参考值取 §12.3 的固定单核 5 轮中位数。`nsFactor` 按“尽量保持 P13 的
+有效 ns 预算、同时把参考基线刷新到本机实测”调整，避免在本机较慢的
+`Handshake` / `BuildTCPPacket` 上无意放宽，也避免对更快项过度收紧。
+`B/op` / `allocs/op` 同步更新为实测稳定值，仍然不随
+`FWDSTACK_PERF_SCALE` 缩放。
+
+| 门禁包 | 用例 | 参考 ns/op | 系数 | ns 预算 | P17 实测 ns/op | ns 余量 | B/op 参考 / 预算 | allocs 参考 / 预算 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| bench | IPv4Reassembly | 6,384 | ×4 | 25,536 | 6,384 | 4.00× | 12,056 / 18,084 | 10 / 13 |
+| bench | ICMPEchoIPv4 | 241.1 | ×6 | 1,446.6 | 241.1 | 6.00× | 240 / 360 | 3 / 4 |
+| bench | ICMPErrorIPv4 | 336.2 | ×6 | 2,017.2 | 336.2 | 6.00× | 224 / 336 | 5 / 7 |
+| bench | UDPLocalDeliverIPv4 | 964.7 | ×4 | 3,858.8 | 964.7 | 4.00× | 1,344 / 2,016 | 2 / 3 |
+| bench | TCPThroughput | 3,285 | ×5 | 16,425 | 3,285 | 5.00× | 1,760 / 2,640 | 6 / 8 |
+| bench | TCPManyConnections | 3,831 | ×6 | 22,986 | 3,831 | 6.00× | 1,760 / 2,640 | 6 / 8 |
+| bench | TCPConcurrentThroughput | 687.8 | 不检查 | — | — | — | 1,760 / 2,640 | 6 / 8 |
+| native | Handshake | 32,939 | ×4 | 131,756 | 32,939 | 4.00× | 9,304 / 13,956 | 107 / 134 |
+| native | TCPDataLoopback | 3,562 | ×5 | 17,810 | 3,562 | 5.00× | 1,760 / 2,640 | 6 / 8 |
+| native | BuildTCPPacket | 1,300 | ×2.5 | 3,250 | 1,300 | 2.50× | 1,616 / 2,424 | 2 / 3 |
+| native | ParseSegment | 701 | ×4 | 2,804 | 701 | 4.00× | 0 / 0 | 0 / 0 |
+| native | TokenBucketAllow | 3.654 | ×20 | 73.08 | 3.654 | 20.00× | 0 / 0 | 0 / 0 |
+| native | StatsSnapshot | 4.885 | ×11 | 53.735 | 4.885 | 11.00× | 0 / 0 | 0 / 0 |
+| config | Parse | 167,980 | ×3 | 503,940 | 167,980 | 3.00× | 52,829 / 79,244 | 1,077 / 1,347 |
+| config | Validate | 3,468 | ×4 | 13,872 | 3,468 | 4.00× | 576 / 864 | 31 / 39 |
+
+分配预算收紧对照：
+
+| 用例 | 旧 B/op 参考 → 预算 | 新 B/op 参考 → 预算 | 旧 allocs 参考 → 预算 | 新 allocs 参考 → 预算 |
+|---|---:|---:|---:|---:|
+| bench `TCPThroughput` | 6,432 → 9,648 | 1,760 → 2,640 | 12 → 15 | 6 → 8 |
+| bench `TCPManyConnections` | 6,432 → 9,648 | 1,760 → 2,640 | 12 → 15 | 6 → 8 |
+| bench `TCPConcurrentThroughput` | 6,432 → 9,648 | 1,760 → 2,640 | 12 → 15 | 6 → 8 |
+| native `TCPDataLoopback` | 6,432 → 9,648 | 1,760 → 2,640 | 12 → 15 | 6 → 8 |
+| native `Handshake` | 9,446 → 14,169 | 9,304 → 13,956 | 110 → 138 | 107 → 134 |
+
+读法：
+
+- 旧 TCP 分配预算比 W-15 后的实际值宽约 5.5×（字节）和 2.5×（对象），一次
+  回退到优化前 `6,432 B/op / 12 allocs/op` 仍可能不越线；新预算把这条回退
+  路径重新变成门禁失败项。
+- 时间预算没有整体收紧：最小余量仍是 `BuildTCPPacket` 的 2.50×，其次是
+  `config Parse` 的 3.00×、`Handshake` 的 4.00×。共享开发机上更适合用
+  `FWDSTACK_PERF_SCALE` 显式声明机器差异，而不是继续放宽固定系数。
+- `TCPConcurrentThroughput` 的 ns/op 依赖 `GOMAXPROCS`，仍只检查分配。
+
+### 12.7 回退结论
+
+- **串行权威组**：0 个 >5% 变慢；2 个 >5% 变快（ICMP Echo、ICMP Error）。
+  无分配增长，不稳定项不存在。
+- **并行/扩展组**：5 轮初测 3 个 >5% 项，7 轮定向复测全部回到 ±1.8% 内，
+  分类为共享机调度/缓存噪声，不是代码回退。
+- **整仓默认调度**：61 项全部完成，无 panic；时间受包级并行影响，不作为
+  回退判定，分配数与固定单核一致。
+- **xplat smoke**：PASS；不涉及吞吐阈值，未修改其检查项。
+
+因此本轮不新增回退复现测试；只把已确认的实测基线写入门禁，并收紧 P13 已
+指出的分配松弛。`route.Lookup` 线性扫描和 gVisor adapter 仍分别属于后续
+优化/实现项，见 §3.1 与 §4.5。
+
+## 13. 相关报告与入口
+
+- [README.md](README.md)：文档总索引、快速开始与复跑约定。
+- [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
+  ICMP/UDP/TCP 三路径验收与仓库内参考基线。
+- [CHAOS.md](CHAOS.md)：P7 确定性故障演练、降级路径和 staging 注入步骤。
+- [GA-CHECKLIST.md](GA-CHECKLIST.md)：发布前必须复跑的门禁、证据命令与签收表。
