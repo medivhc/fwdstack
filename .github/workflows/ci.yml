@@ -30,6 +30,9 @@ jobs:
       - name: test
         run: go test ./... -count=1
 
+      - name: deterministic chaos drills
+        run: ./scripts/chaos-drill.sh
+
       - name: release packaging smoke test
         run: ./scripts/release.sh
 

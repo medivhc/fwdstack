@@ -31,3 +31,10 @@ go build ./... && go vet ./... && go test ./...
 
 TCP 契约测试使用 `native_test.go` 中的假时钟直接驱动 RTO 和 tick，因此不依赖
 真实等待；只有 `Read` deadline 测试使用 `time.Time` 的真实语义。
+
+## 故障注入演练
+
+P7 在契约测试之上增加了三类确定性混沌演练：节点断连、网络抖动和磁盘满。
+演练同时验证降级动作、告警去重和恢复路径，入口为 `internal/chaos` 与
+`scripts/chaos-drill.sh`。真实 staging 的 `tc netem`、TUN down 和受限 tmpfs
+步骤见 [CHAOS.md](CHAOS.md)。

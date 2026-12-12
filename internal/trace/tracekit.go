@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -56,6 +57,17 @@ type Config struct {
 	// FlushInterval is the background drain period. Default 100ms.
 	FlushInterval time.Duration
 	MinLevel      Level
+
+	// StorageProbe validates that the trace directory is writable before
+	// persistence is enabled. A nil probe uses ProbeStorage. Tests and
+	// embedders can inject ENOSPC/EACCES to exercise the degraded path without
+	// filling a real filesystem.
+	StorageProbe func(dir string) error
+	// OnStorageError is called once when persistence is disabled because the
+	// startup probe failed or CheckStorage observed a write failure. The
+	// callback runs on the calling goroutine and must not block the data path;
+	// wire it to a buffered alert publisher.
+	OnStorageError func(error)
 }
 
 // Tracer wraps a tracekit tracer with a process root span and nil-safe
@@ -66,12 +78,22 @@ type Tracer struct {
 	path string
 	dir  string
 
+	stateMu        sync.RWMutex
+	degraded       bool
+	storageErr     error
+	onStorageError func(error)
+
 	closeOnce sync.Once
 	closeErr  error
 }
 
 // New starts a tracer, installs it as tracekit's process default and creates
 // a root span. The caller must Close the tracer to flush NDJSON segments.
+//
+// If the configured storage probe fails (for example ENOSPC), New still
+// succeeds and falls back to a memory-only ring. The returned tracer reports
+// Degraded() == true and emits a trace.degraded event; the data plane can keep
+// forwarding because tracing never blocks on disk.
 func New(cfg Config) (*Tracer, error) {
 	path := cfg.Path
 	if path == "" {
@@ -80,6 +102,20 @@ func New(cfg Config) (*Tracer, error) {
 	dir := resolveDir(path)
 	if cfg.Component == "" {
 		cfg.Component = "fwdstack"
+	}
+
+	var degraded bool
+	var storageErr error
+	if dir != "" {
+		probe := cfg.StorageProbe
+		if probe == nil {
+			probe = ProbeStorage
+		}
+		if err := probe(dir); err != nil {
+			degraded = true
+			storageErr = err
+			dir = ""
+		}
 	}
 
 	tk, err := tracekit.Init(tracekit.Config{
@@ -92,17 +128,60 @@ func New(cfg Config) (*Tracer, error) {
 		return nil, err
 	}
 	t := &Tracer{
-		tk:   tk,
-		root: tk.StartSpan(tracekit.Span{}, cfg.Component),
-		path: path,
-		dir:  dir,
+		tk:             tk,
+		root:           tk.StartSpan(tracekit.Span{}, cfg.Component),
+		path:           path,
+		dir:            dir,
+		degraded:       degraded,
+		storageErr:     storageErr,
+		onStorageError: cfg.OnStorageError,
 	}
 	t.EmitRoot(LevelInfo, "trace.start",
 		Str("path", path),
 		Str("dir", dir),
 		Bool("persist", dir != ""),
 	)
+	if degraded {
+		t.EmitRoot(LevelWarn, "trace.degraded",
+			Str("reason", "storage_unavailable"),
+			Str("path", path),
+			Str("error", storageErr.Error()),
+		)
+		if cfg.OnStorageError != nil {
+			cfg.OnStorageError(storageErr)
+		}
+	}
 	return t, nil
+}
+
+// ProbeStorage verifies that dir exists and can be written by creating,
+// syncing and removing a small probe file. It is intentionally cheap and runs
+// once at startup.
+func ProbeStorage(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("trace: create storage directory %s: %w", dir, err)
+	}
+	f, err := os.CreateTemp(dir, ".fwdstack-storage-probe-*")
+	if err != nil {
+		return fmt.Errorf("trace: probe storage %s: %w", dir, err)
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.WriteString("fwdstack storage probe\n"); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("trace: write probe %s: %w", name, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("trace: sync probe %s: %w", name, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("trace: close probe %s: %w", name, err)
+	}
+	return nil
 }
 
 // resolveDir maps a configured output path to tracekit's segment directory.
@@ -199,12 +278,89 @@ func (t *Tracer) Observe(ev Event) {
 	t.Emit(t.root, LevelInfo, ev.Name, fields...)
 }
 
-// Flush drains the ring into NDJSON. It is a no-op without persistence.
+// Flush drains the ring into NDJSON. It is a no-op without persistence. Once
+// storage has been degraded, Flush returns the original storage error and does
+// not reopen the failed segment; events remain available in Snapshot.
 func (t *Tracer) Flush() error {
 	if t == nil || t.tk == nil {
 		return nil
 	}
+	if t.Degraded() {
+		return t.StorageError()
+	}
 	return t.tk.Flush()
+}
+
+// CheckStorage flushes pending events and verifies that the trace writer made
+// progress. If the flush fails or the write-error counter grew, persistence is
+// disabled and the tracer falls back to the in-memory ring; OnStorageError (if
+// configured) is invoked once. Runtime callers should call this periodically
+// from their health loop, never from the packet hot path.
+func (t *Tracer) CheckStorage() error {
+	if t == nil || t.tk == nil {
+		return nil
+	}
+	if t.Degraded() {
+		return t.StorageError()
+	}
+	before := t.tk.Stats().WriteErrors
+	err := t.tk.Flush()
+	if err == nil {
+		if delta := t.tk.Stats().WriteErrors - before; delta > 0 {
+			err = fmt.Errorf("trace: %d write error(s) while flushing", delta)
+		}
+	}
+	if err != nil {
+		t.degradeStorage(err)
+	}
+	return err
+}
+
+// Degraded reports whether persistence is disabled and events are kept only in
+// the in-memory ring.
+func (t *Tracer) Degraded() bool {
+	if t == nil {
+		return false
+	}
+	t.stateMu.RLock()
+	defer t.stateMu.RUnlock()
+	return t.degraded
+}
+
+// StorageError returns the error that triggered the degraded state, if any.
+func (t *Tracer) StorageError() error {
+	if t == nil {
+		return nil
+	}
+	t.stateMu.RLock()
+	defer t.stateMu.RUnlock()
+	return t.storageErr
+}
+
+func (t *Tracer) degradeStorage(err error) bool {
+	if t == nil || t.tk == nil {
+		return false
+	}
+	t.stateMu.Lock()
+	if t.degraded {
+		t.stateMu.Unlock()
+		return false
+	}
+	t.degraded = true
+	t.storageErr = err
+	t.stateMu.Unlock()
+
+	// Stop the NDJSON writer so a full disk does not cause an endless stream
+	// of failed flushes. Emit and Snapshot continue to use the ring.
+	_ = t.tk.Close()
+	t.EmitRoot(LevelWarn, "trace.degraded",
+		Str("reason", "storage_write_error"),
+		Str("error", err.Error()),
+	)
+	if t.onStorageError != nil {
+		t.onStorageError(err)
+	}
+	return true
 }
 
 // Close stops the writer, drains pending events and closes the segment.
@@ -227,9 +383,10 @@ func (t *Tracer) Path() string {
 	return t.path
 }
 
-// Dir returns tracekit's segment directory. Empty means memory only.
+// Dir returns tracekit's segment directory. Empty means persistence is
+// disabled, either by configuration ("-") or by disk-full degradation.
 func (t *Tracer) Dir() string {
-	if t == nil {
+	if t == nil || t.Degraded() {
 		return ""
 	}
 	return t.dir
@@ -243,10 +400,15 @@ func (t *Tracer) Snapshot() []tracekit.Event {
 	return t.tk.Snapshot()
 }
 
-// Stats returns tracekit counters.
+// Stats returns tracekit counters. Persist is forced false while degraded so
+// operators do not believe events reached disk.
 func (t *Tracer) Stats() Stats {
 	if t == nil || t.tk == nil {
 		return Stats{}
 	}
-	return t.tk.Stats()
+	s := t.tk.Stats()
+	if t.Degraded() {
+		s.Persist = false
+	}
+	return s
 }

@@ -38,7 +38,7 @@ go build -o fwdstack ./cmd/fwdstack
 ```
 
 `-version` 输出 `fwdstack <version> (commit <sha>, built <time>)`。源码构建的
-默认值是 `0.6.0-dev (commit none, built unknown)`；发布归档由
+默认值是 `0.7.0-dev (commit none, built unknown)`；发布归档由
 `scripts/release.sh` 注入真实值，见 [RELEASE.md](RELEASE.md)。从 tar.gz 安装后
 可直接使用 `bin/fwdstack`，不需要 Go 工具链。
 

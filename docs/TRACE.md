@@ -29,12 +29,21 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 配置文件中对应 `config.Config.Trace`（开关）与 `config.Config.TracePath`
 （默认 `./out/trace.ndjson`）。
 
+磁盘满降级：
+
+- `trace.New` 先通过 `ProbeStorage` 创建/同步/删除探针文件；失败时不阻止启动，
+  自动退回内存 ring，并发出 `trace.degraded`；
+- 运行期健康循环调用 `Tracer.CheckStorage()`，写失败后停止 NDJSON writer；
+- `Tracer.Degraded()`、`StorageError()`、`Stats().Persist` 可用于告警和健康检查。
+  细节与告警接入见 [CHAOS.md](CHAOS.md) 第 6 节。
+
 ## 已接入的事件类别
 
 | 类别 | 事件 |
 | --- | --- |
 | 会话/生命周期 | `trace.start`、`trace.stop`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close`、`tcp.listen`、`tcp.listener.close`、`tcp.conn.open`、`tcp.conn.close`、`tcp.shutdown.begin`、`tcp.shutdown.done` |
 | 错误 | `udp.deliver.error`、`udp.write.error`、`icmp.handle.error`、`icmp.tx_error`、`route.invalid` |
+| 降级 | `trace.degraded`（持久化不可用，切换到内存 ring） |
 | 状态转换 | `route.add`、`route.remove`、`route.replace`、`icmp.error`、`icmp.error_suppressed`、`icmp.rate_limited`、`tcp.conn.idle_timeout`、`tcp.conn.recover`、`tcp.conn.retransmit`、`tcp.conn.reset_sent`、`tcp.shutdown.force` |
 | 准入/背压 | `tcp.conn.rate_limited`、`tcp.conn.listener_full`、`tcp.conn.limit_reached` |
 | 外部 I/O | `udp.deliver`、`udp.write`、`icmp.echo` |
