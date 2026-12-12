@@ -1,0 +1,81 @@
+# fwdstack 文档索引
+
+> 状态：P10 文档迭代（2026-12-12，0.7.0）。根目录 [README](../README.md)
+> 提供产品定位、能力矩阵和快速开始；本页按使用场景索引其余文档与验收报告。
+
+## 1. 入门与配置
+
+| 文档 | 内容 |
+|---|---|
+| [../README.md](../README.md) | 产品定位、当前能力矩阵、快速开始与已知限制 |
+| [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
+| [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
+
+最短自检路径（不需要 root/TUN）：
+
+```sh
+go build ./... && go vet ./... && go test ./...
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+./scripts/release.sh && (cd dist && sha256sum -c ./*.sha256)
+./scripts/chaos-drill.sh
+```
+
+需要 root 和 `/dev/net/tun` 的发布前验收：
+
+```sh
+sudo ./scripts/e2e-product.sh
+```
+
+## 2. 运行与运维
+
+| 文档 | 内容 |
+|---|---|
+| [DEPLOYMENT.md](DEPLOYMENT.md) | 部署、TUN、权限、systemd 草案与可执行的验证步骤 |
+| [RELEASE.md](RELEASE.md) | 版本元数据、tar.gz 归档、SHA-256 与解包验收 |
+| [TRACE.md](TRACE.md) | tracekit 事件、NDJSON 查询与磁盘满降级 |
+| [TCP-FORWARDING.md](TCP-FORWARDING.md) | native TCP 终结、`-L/-R` 模型与配置示例 |
+| [CHAOS.md](CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |
+
+## 3. 设计与实现
+
+| 文档 | 内容 |
+|---|---|
+| [DESIGN.md](DESIGN.md) | 阶段 0 设计基线、接口、不变量与决策记录 |
+| [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
+| [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
+| [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
+
+## 4. 验证报告与基线
+
+| 报告 / 产物 | 内容 |
+|---|---|
+| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8 数字、自动回归门禁与后续计划 |
+| [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
+| [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |
+| [CHAOS.md](CHAOS.md) | 确定性混沌演练与 staging 故障注入证据要求 |
+| [GA-CHECKLIST.md](GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
+
+复跑约定：
+
+- `go test ./...` 会执行 `bench/gate_test.go`、`internal/config/gate_test.go`
+  等性能门禁；`-short` 跳过门禁，`-race` 下也自动跳过。
+- 基准数字必须用相同 CPU 亲和性、`GOMAXPROCS`、`-benchtime` 和 `-count`
+  对比，方法见 [benchmarks.md](benchmarks.md) §1–§2。
+- 真实 TUN 验收写入 `out/e2e-baseline.json`（`/out/` 已忽略）；提交的参考
+  基线是 `docs/e2e-baseline.json`，不要用单次运行覆盖而不说明环境差异。
+
+## 5. 项目记录
+
+| 文档 | 内容 |
+|---|---|
+| [coordinator/00-overview.md](coordinator/00-overview.md) | 阶段划分、门槛与协调者决策记录 |
+| [PRODUCT-GAPS.md](PRODUCT-GAPS.md) | 阶段 5 产品完成度 gap 盘点（历史记录） |
+
+## 6. 文档维护约定
+
+- 文档中的命令必须在当前仓库可执行；快速开始与验收入口变更时同步更新本页。
+- 新增文档需要在本页和根 README 的文档表中登记，并说明所属分类。
+- 相对链接必须能在 GitHub 与本地 Markdown 预览中打开；不要引用未提交的
+  `out/`、`dist/` 产物作为唯一证据。
+- 文档与实现冲突时以源码和可执行测试为准，并在 issue/PR 中指出文件和行号。

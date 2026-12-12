@@ -5,15 +5,18 @@ fwdstack 是一个面向 Linux TUN 的 Go 用户态 L3/L4 网络栈。它把 IP
 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是在单个进程内完成手机
 VPN、边缘网关或容器网络的数据面。
 
-> **当前状态（2026-12-12，阶段 7）**
+> **当前状态（2026-12-12，阶段 8，0.7.0）**
 >
 > IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子已经有实现和测试；
 > 配置加载、默认值、聚合校验和 CLI 配置检查已经可用；P6 补齐了版本元数据、
 > tar.gz 发布归档、SHA-256 校验和真实 TUN 三路径验收；P7 增加节点断连、
-> 网络抖动、磁盘满的确定性混沌演练、降级决策、告警接入点和 GA 发布检查清单。
+> 网络抖动、磁盘满的确定性混沌演练、降级决策、告警接入点和 GA 发布检查清单；
+> P8 增加 1/16/128/1024 条规则与 1–20 worker 的转发决策基准，把
+> `route.Lookup` 当前线性扫描的吞吐衰减固化为可回归指标。
 > 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > stub。**当前版本还不能作为完整的转发守护进程运行，但已经可以在启动前严格
-> 校验部署配置、对 ICMP/UDP/TCP 做端到端验收，并验证主要故障的降级路径。**
+> 校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，并验证主要故障
+> 的降级路径。**
 
 ## 现在能用什么
 
@@ -32,6 +35,8 @@ VPN、边缘网关或容器网络的数据面。
 | 版本/commit/构建时间元数据 | 可用 | `internal/version`、`cmd/fwdstack -version` |
 | tar.gz 发布归档与 SHA-256 | 可用 | `scripts/release.sh` |
 | 真实 TUN 三路径验收（ICMP/UDP/TCP） | 可用 | `cmd/fwdstack-demo`、`scripts/e2e-product.sh` |
+| 转发决策基准（规则规模 × 并发梯度） | 可用（P8） | `bench/forward_bench_test.go`、[docs/benchmarks.md §3.1](docs/benchmarks.md) |
+| 性能回归门禁（ns/op、B/op、allocs/op） | 可用 | `bench/gate_test.go`、`internal/config/gate_test.go` |
 | 故障降级决策与告警接入点 | 可用 | `internal/resilience`、`internal/alert` |
 | 确定性混沌演练（断连/抖动/磁盘满） | 可用 | `internal/chaos`、`scripts/chaos-drill.sh` |
 | trace 磁盘满降级为内存 ring | 可用 | `internal/trace` |
@@ -48,7 +53,9 @@ VPN、边缘网关或容器网络的数据面。
 
 ## 快速开始
 
-要求 Go 1.22+；TUN 相关代码只支持 Linux。
+要求 Go 1.22+；TUN 相关代码只支持 Linux。下面除 `sudo ./scripts/e2e-product.sh`
+外都不需要 root/TUN；P10 文档巡检已在 2026-12-12（commit `194c431`）按顺序
+完整走通这些命令。
 
 ```sh
 git clone https://github.com/medivhc/fwdstack.git
@@ -98,6 +105,10 @@ sudo ./scripts/e2e-product.sh
 它确定性覆盖节点断连、网络抖动和磁盘满，并验证降级动作、告警去重和 trace
 内存回退；staging 的 `tc netem`、TUN down 和受限 tmpfs 步骤见
 [docs/CHAOS.md](docs/CHAOS.md)。
+
+以上四步（构建/测试、配置校验、发布归档、混沌演练）是每次提交前的最小自检；
+`sudo ./scripts/e2e-product.sh` 只在发布前或网络栈改动后执行。所有结果与
+基线入口见下文「验证报告与基线」。
 
 ## 最小嵌入示例：native TCP 终结
 
@@ -149,10 +160,25 @@ for {
 目标部署形态、环境准备、权限、systemd 草案和当前可执行的验证步骤见
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 
+## 验证报告与基线
+
+| 报告 / 产物 | 内容 |
+|---|---|
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度 |
+| [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
+| [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
+| [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
+| [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
+
+本地复跑入口：`go test ./...`（含性能门禁）、`./scripts/chaos-drill.sh`、
+`sudo ./scripts/e2e-product.sh`（写入 `out/e2e-baseline.json`，不覆盖提交的
+`docs/e2e-baseline.json`）。完整分类索引见 [docs/README.md](docs/README.md)。
+
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
+| [docs/README.md](docs/README.md) | 文档总索引：入门、运维、设计、验证报告与项目记录 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置格式、默认值、校验规则、CLI 与 Go API |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 | [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
@@ -168,6 +194,7 @@ for {
 | [docs/CHAOS.md](docs/CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单与签收表 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 总体设计与决策记录 |
+| [docs/coordinator/00-overview.md](docs/coordinator/00-overview.md) | 阶段划分、门槛与协调者决策记录 |
 
 ## 仓库结构
 
@@ -204,6 +231,9 @@ docs/                      设计与使用文档
   明确报告数据面尚未实现。
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 完整转发快路径（conntrack → NAT → route → queue）尚未接通。
+- `route.Lookup` 当前仍是线性扫描；P8 基准显示规则从 1 增到 1024 时单 worker
+  吞吐从 24,429 MB/s 降到 290 MB/s，20 worker 扩展比只有 7.4–8.7x。后续应改为
+  前缀二分/基数树或每流路由缓存，对比方法见 [docs/benchmarks.md §3.1](docs/benchmarks.md)。
 - `-L/-R` 端口映射、nexus 发布和 tun-cake 队列只有接口，没有运行时实现。
 - 转发面 IPv6 只计划做透传；MVP 不做 NAT66/NAT64，也没有 IPv6 分片重组。
   native TCP 可以处理 IPv6 连接，但不改变转发面的上述限制。

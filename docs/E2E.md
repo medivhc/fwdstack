@@ -112,3 +112,18 @@ RTT 和吞吐只用于确认“路径真的通了且没有数量级异常”，�
 | demo 未 ready | 看脚本失败时打印的 demo 日志 |
 | TCP 内容不一致 | 检查后端、磁盘空间和脚本的超时设置 |
 | ICMP/UDP 失败但 TCP 正常 | 确认 `-icmp` 未关闭、`-udp` 地址与 `-listen` 同 IP |
+
+## 8. 文档巡检与相关入口
+
+P10 文档迭代在 2026-12-12（commit `194c431`）按 README 快速开始复跑：
+
+- `./scripts/release.sh` 与 `sha256sum -c dist/*.sha256` 通过；
+- `sudo ./scripts/e2e-product.sh` 通过：ICMP 5/5、UDP 5/5、TCP 小/大响应内容一致；
+- `./scripts/chaos-drill.sh` 通过。
+
+该次运行写入 `out/e2e-baseline.json`（`/out/` 已忽略，不提交）；仓库参考基线
+仍是 [docs/e2e-baseline.json](e2e-baseline.json)。不同机器和负载下 RTT/吞吐会
+变化，只比较路径是否通过、内容是否一致和统计是否齐全。
+
+相关入口：[文档总索引](README.md)、[基准与门禁](benchmarks.md)、
+[混沌演练](CHAOS.md)、[GA 检查清单](GA-CHECKLIST.md)。

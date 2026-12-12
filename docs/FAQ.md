@@ -1,7 +1,8 @@
 # 常见问题与故障排查（FAQ）
 
-> 本文对应当前 P6。如果现象与“未实现”有关，先看第 1 节；如果是 TUN、
-> TCP、发布或性能问题，按对应小节排查。
+> 本文对应当前 P8（0.7.0）。如果现象与“未实现”有关，先看第 1 节；如果是
+> TUN、TCP、发布或性能问题，按对应小节排查。文档总索引见
+> [README.md](README.md)。
 
 ## 1. 状态与运行
 
@@ -39,7 +40,8 @@ go run ./cmd/fwdstack -version
 - YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
 - 版本/commit/构建时间元数据、tar.gz 发布归档和 SHA-256 校验
 - 真实 TUN 三路径验收：ICMP echo、UDP echo、TCP 代理
-- trace、基准
+- 转发决策基准（规则规模 × 并发梯度）与 `go test` 内置的性能回归门禁
+- trace、基准与混沌演练
 
 详见 [README](../README.md) 的能力表和
 [TCP-FORWARDING.md](TCP-FORWARDING.md)。
@@ -296,8 +298,10 @@ native TCP 终结本身可以处理 IPv6 连接，但这不提供 IPv6 NAT。
 ### Q29：为什么并发扩展没有随核数线性增长？
 
 P2 基准中 4 worker 达到峰值，更多 worker 反而回落；每个 worker 仍保持固定
-分配数，瓶颈更像堆分配/GC/内存带宽，而不是 CPU 核数。优化方向见
-[benchmarks.md](benchmarks.md) 第 6 节。
+分配数，瓶颈更像堆分配/GC/内存带宽，而不是 CPU 核数。P8 的转发决策基准还
+显示规则从 1 增到 1024 时单 worker 吞吐下降 98.8%，20 worker 扩展比只有
+7.4–8.7x，当前 `route.Lookup` 仍是线性扫描。优化方向见
+[benchmarks.md](benchmarks.md) 第 3.1 与第 6 节。
 
 ### Q30：怎么复现文档里的数字？
 
@@ -336,5 +340,5 @@ tracekit 使用不可变分段文件，不做原地追加。详见
 
 ### Q34：发现文档与实现不一致怎么办？
 
-以源码为准，并在 issue/PR 中指出具体文件和行号。本文档只描述当前 P6
+以源码为准，并在 issue/PR 中指出具体文件和行号。本文档只描述当前 P8
 可验证的行为；规划中的 CLI/配置格式会明确标注“未实现”。

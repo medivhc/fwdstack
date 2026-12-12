@@ -5,6 +5,10 @@
 > P8 增加转发规则规模与并发梯度。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
+>
+> 相关入口：[文档总索引](README.md)、[真实 TUN 验收](E2E.md) 与
+> [参考基线](e2e-baseline.json)、[混沌演练](CHAOS.md)、
+> [GA 发布检查清单](GA-CHECKLIST.md)。
 
 ## 1. 运行方式
 
@@ -424,3 +428,13 @@ ns/op 预算比数据面更宽，因为配置解析只发生在启动/控制面�
 - 增加 SACK/乱序恢复、分片超时和丢包场景基准，覆盖异常路径而不只是稳态吞吐。
 - 实现 `internal/tcpterm/gvisor` adapter 后，补齐 `BenchmarkTCPStackComparison/gvisor`
   的真实数字（握手、1460B 吞吐、并发扩展）。
+- 把 `route.Lookup` 从线性扫描改为前缀二分/基数树或每流缓存后，复用
+  `BenchmarkForwardIPv4Scaling` 对比 1/16/128/1024 条规则与 1–20 worker 的收益。
+
+## 9. 相关报告与入口
+
+- [README.md](README.md)：文档总索引、快速开始与复跑约定。
+- [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
+  ICMP/UDP/TCP 三路径验收与仓库内参考基线。
+- [CHAOS.md](CHAOS.md)：P7 确定性故障演练、降级路径和 staging 注入步骤。
+- [GA-CHECKLIST.md](GA-CHECKLIST.md)：发布前必须复跑的门禁、证据命令与签收表。

@@ -5,6 +5,15 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- P10 文档迭代：按 README 快速开始完整走通构建/测试、配置校验、发布归档、
+  混沌演练和真实 TUN 三路径验收；新增 `docs/README.md` 文档总索引。
+- `README.md` 能力矩阵补充 P8 转发决策基准与性能回归门禁，并增加「验证报告与
+  基线」入口；已知限制记录 `route.Lookup` 线性扫描在 1024 条规则下的吞吐衰减。
+- `docs/benchmarks.md`、`docs/E2E.md` 补齐基准/验收报告与参考基线入口；
+  FAQ、DEPLOYMENT、TCP-FORWARDING 的状态说明对齐到 P8（0.7.0）。
+
 ## [0.7.0] - 2026-12-12
 
 GA hardening: deterministic fault-injection drills, degradation policy,
