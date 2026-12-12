@@ -124,3 +124,40 @@ func TestContractAndroidFromVpnServiceReplaceKeepsDevice(t *testing.T) {
 		t.Fatalf("close event = %v, want EventDown", got)
 	}
 }
+
+// TestContractAndroidFromFDFallbackUsesVpnDevice fixes the compatibility fd
+// path documented in PLATFORMS.md: FromFD on Android is a thin wrapper over
+// FromVpnService, so it must return a *VpnDevice with the caller's name and the
+// default MTU, and packets must flow through the raw VpnService descriptor.
+func TestContractAndroidFromFDFallbackUsesVpnDevice(t *testing.T) {
+	fd, peer := androidSocketpair(t)
+	defer syscall.Close(peer)
+	dev, err := FromFD(fd, "fd0")
+	if err != nil {
+		t.Fatalf("FromFD: %v", err)
+	}
+	defer dev.Close()
+
+	if _, ok := dev.(*VpnDevice); !ok {
+		t.Fatalf("FromFD returned %T, want *VpnDevice", dev)
+	}
+	if name, err := dev.Name(); err != nil || name != "fd0" {
+		t.Fatalf("Name = %q, %v; want fd0", name, err)
+	}
+	if mtu, err := dev.MTU(); err != nil || mtu != defaultAndroidMTU {
+		t.Fatalf("MTU = %d, %v; want %d", mtu, err, defaultAndroidMTU)
+	}
+	if got := <-dev.Events(); got != EventUp {
+		t.Fatalf("initial event = %v, want EventUp", got)
+	}
+
+	if _, err := syscall.Write(peer, []byte("fd-path")); err != nil {
+		t.Fatalf("write peer: %v", err)
+	}
+	buf := make([]byte, 32)
+	sizes := make([]int, 1)
+	n, err := dev.Read([][]byte{buf}, sizes, 0)
+	if err != nil || n != 1 || string(buf[:sizes[0]]) != "fd-path" {
+		t.Fatalf("Read = %d, %v, sizes=%v, buf=%q", n, err, sizes, buf)
+	}
+}
