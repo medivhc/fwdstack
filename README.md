@@ -5,12 +5,13 @@ fwdstack 是一个面向 Linux TUN 的 Go 用户态 L3/L4 网络栈。它把 IP
 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是在单个进程内完成手机
 VPN、边缘网关或容器网络的数据面。
 
-> **当前状态（2026-12-12）**
+> **当前状态（2026-12-12，阶段 5）**
 >
-> 阶段 1 仍在进行中。IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子
-> 已经有实现和测试；但 `cmd/fwdstack`、`config.Load/Validate`、
+> IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子已经有实现和测试；
+> 配置加载、默认值、聚合校验和 CLI 配置检查已经可用。但
 > `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
-> stub。**当前版本还不能作为完整的转发守护进程运行。**
+> stub。**当前版本还不能作为完整的转发守护进程运行，但已经可以在启动前严格
+> 校验部署配置。**
 
 ## 现在能用什么
 
@@ -24,14 +25,15 @@ VPN、边缘网关或容器网络的数据面。
 | UDP 本地 endpoint 复用器 | 可用 | `internal/udp` |
 | native TCP 终结（握手、重传、SACK、窗口、FIN/RST） | 可用 | `internal/tcpterm/native` |
 | 结构化 trace（NDJSON） | 可用 | `internal/trace` |
-| 配置默认值 | 可用 | `internal/config.Default` |
+| 配置默认值、YAML 加载、聚合校验、有效配置回显 | 可用 | `internal/config` |
+| CLI 配置检查与打印 | 可用 | `cmd/fwdstack` |
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack` |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
 | 完整转发管线、接口 worker、出口队列 | 未实现 | `internal/forward` |
 | FIFO/tun-cake 队列 | 未实现 | `internal/queue` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
-| 命令行与配置文件加载 | 未实现 | `cmd/fwdstack`、`internal/config` |
+| 转发 daemon / 完整启动流程 | 未实现 | `cmd/fwdstack` |
 
 “可用”表示有实现和测试，不表示已经达到生产强度。完整状态与已知限制见
 [docs/FAQ.md](docs/FAQ.md) 和 [docs/TCP-TERM.md](docs/TCP-TERM.md)。
@@ -49,15 +51,18 @@ go vet ./...
 go test ./...
 ```
 
-运行命令行会得到预期中的未实现错误：
+先校验示例配置；这一步不需要 TUN 或 root：
 
 ```sh
-$ go run ./cmd/fwdstack
-fwdstack: not implemented
+$ go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+fwdstack: configuration OK (examples/fwdstack.yaml)
+
+$ go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config
 ```
 
-这不是安装问题。CLI、配置加载和转发总装尚未落地；当前请把 fwdstack 当作
-库来使用或运行测试/基准。
+配置格式、默认值、校验规则和退出码见 [docs/CONFIG.md](docs/CONFIG.md)。
+提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验后报告转发
+数据面尚未实现；当前请把 fwdstack 当作库来使用，或运行测试/基准。
 
 ## 最小嵌入示例：native TCP 终结
 
@@ -113,6 +118,8 @@ for {
 
 | 文档 | 内容 |
 |---|---|
+| [docs/CONFIG.md](docs/CONFIG.md) | 配置格式、默认值、校验规则、CLI 与 Go API |
+| [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署/运行指南、TUN 与权限、目标启动顺序 |
 | [docs/TCP-FORWARDING.md](docs/TCP-FORWARDING.md) | TCP 终结、`-L/-R`、TCP 参数配置示例 |
 | [docs/FAQ.md](docs/FAQ.md) | 常见问题与故障排查 |
@@ -125,7 +132,8 @@ for {
 ## 仓库结构
 
 ```
-cmd/fwdstack/              命令行入口（当前为 stub）
+cmd/fwdstack/              配置检查 CLI（daemon 尚未总装）
+examples/                  可直接校验的示例配置
 internal/tunio/            Linux TUN 适配
 internal/pkt/              包缓冲与池
 internal/ip/               IP 解析、校验和、分片重组
@@ -147,8 +155,9 @@ docs/                      设计与使用文档
 
 ## 已知限制
 
-- 还没有可运行的 daemon；`cmd/fwdstack` 和 `config.Load` 会返回
-  `fwdstack: not implemented`。
+- 还没有可运行的 daemon；`cmd/fwdstack` 只能加载、校验和打印配置，随后会
+  明确报告数据面尚未实现。
+- 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 完整转发快路径（conntrack → NAT → route → queue）尚未接通。
 - `-L/-R` 端口映射、nexus 发布和 tun-cake 队列只有接口，没有运行时实现。
 - 转发面 IPv6 只计划做透传；MVP 不做 NAT66/NAT64，也没有 IPv6 分片重组。

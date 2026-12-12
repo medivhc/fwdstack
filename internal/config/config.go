@@ -1,130 +1,139 @@
-// Package config defines the runtime configuration and its validation.
+// Package config defines the runtime configuration, its defaults, loading and
+// validation.
 package config
 
-import (
-	"time"
-
-	"github.com/medivhc/fwdstack/internal/errs"
-)
+import "time"
 
 // Config is the root fwdstack configuration.
 type Config struct {
-	Ifaces    []IfaceConfig
-	Routes    []RouteConfig
-	Conntrack ConntrackConfig
-	NAT       NATConfig
-	ICMP      ICMPConfig
-	TCP       TCPConfig
-	Queues    []QueueConfig
-	PortMap   []PortMapConfig
-	LogLevel  string
-	Trace     bool
+	Ifaces    []IfaceConfig   `yaml:"ifaces,omitempty" json:"ifaces,omitempty"`
+	Routes    []RouteConfig   `yaml:"routes,omitempty" json:"routes,omitempty"`
+	Conntrack ConntrackConfig `yaml:"conntrack" json:"conntrack"`
+	NAT       NATConfig       `yaml:"nat" json:"nat"`
+	ICMP      ICMPConfig      `yaml:"icmp" json:"icmp"`
+	TCP       TCPConfig       `yaml:"tcp" json:"tcp"`
+	Queues    []QueueConfig   `yaml:"queues,omitempty" json:"queues,omitempty"`
+	PortMap   []PortMapConfig `yaml:"port_map,omitempty" json:"port_map,omitempty"`
+	LogLevel  string          `yaml:"log_level" json:"log_level"`
+	Trace     bool            `yaml:"trace" json:"trace"`
 	// TracePath is the NDJSON output path for trace events. Empty means the
 	// tracekit default ./out/trace.ndjson; "-" keeps events in memory only.
-	TracePath string
+	TracePath string `yaml:"trace_path" json:"trace_path"`
 }
 
 // IfaceConfig describes one TUN/link interface.
 type IfaceConfig struct {
-	Name    string
-	MTU     int
-	Addrs   []string // "192.0.2.1/24"
-	Forward bool
-	Queue   string // queue kind; empty means direct write
+	Name    string   `yaml:"name" json:"name"`
+	MTU     int      `yaml:"mtu" json:"mtu"`
+	Addrs   []string `yaml:"addrs" json:"addrs"` // "192.0.2.1/24"
+	Forward bool     `yaml:"forward" json:"forward"`
+	Queue   string   `yaml:"queue" json:"queue"` // queue kind; empty means direct write
 }
 
 // RouteConfig is one routing table entry.
 type RouteConfig struct {
-	Dst     string // "0.0.0.0/0"
-	Gateway string
-	Iface   string
-	Metric  int
+	Dst     string `yaml:"dst" json:"dst"` // "0.0.0.0/0"
+	Gateway string `yaml:"gateway" json:"gateway"`
+	Iface   string `yaml:"iface" json:"iface"`
+	Metric  int    `yaml:"metric" json:"metric"`
 }
 
 // ConntrackConfig configures the connection tracking table.
 type ConntrackConfig struct {
-	MaxEntries         int
-	Buckets            int
-	GCInterval         time.Duration
-	TCPLoose           bool
-	TCPLiberal         bool
-	EstablishedTimeout time.Duration
+	MaxEntries         int           `yaml:"max_entries" json:"max_entries"`
+	Buckets            int           `yaml:"buckets" json:"buckets"`
+	GCInterval         time.Duration `yaml:"gc_interval" json:"gc_interval"`
+	TCPLoose           bool          `yaml:"tcp_loose" json:"tcp_loose"`
+	TCPLiberal         bool          `yaml:"tcp_liberal" json:"tcp_liberal"`
+	EstablishedTimeout time.Duration `yaml:"established_timeout" json:"established_timeout"`
 }
 
 // NATConfig configures NAT44.
 type NATConfig struct {
-	Enabled bool
-	Mode    string // "endpoint-dependent" | "endpoint-independent"
-	PortMin uint16
-	PortMax uint16
-	Hairpin bool
-	SNAT    []SNATConfig
-	DNAT    []DNATConfig
+	Enabled bool         `yaml:"enabled" json:"enabled"`
+	Mode    string       `yaml:"mode" json:"mode"` // "endpoint-dependent" | "endpoint-independent"
+	PortMin uint16       `yaml:"port_min" json:"port_min"`
+	PortMax uint16       `yaml:"port_max" json:"port_max"`
+	Hairpin bool         `yaml:"hairpin" json:"hairpin"`
+	SNAT    []SNATConfig `yaml:"snat,omitempty" json:"snat,omitempty"`
+	DNAT    []DNATConfig `yaml:"dnat,omitempty" json:"dnat,omitempty"`
 }
 
 // SNATConfig is one SNAT rule.
 type SNATConfig struct {
-	Iface  string
-	Source string
-	To     string
+	Iface  string `yaml:"iface" json:"iface"`
+	Source string `yaml:"source" json:"source"`
+	To     string `yaml:"to" json:"to"`
 }
 
 // DNATConfig is one DNAT rule.
 type DNATConfig struct {
-	Iface  string
-	Proto  string
-	Dest   string // external listen address
-	To     string // internal target
-	Enable bool
+	Iface  string `yaml:"iface" json:"iface"`
+	Proto  string `yaml:"proto" json:"proto"`
+	Dest   string `yaml:"dest" json:"dest"` // external listen address
+	To     string `yaml:"to" json:"to"`     // internal target
+	Enable bool   `yaml:"enabled" json:"enabled"`
 }
 
 // ICMPConfig configures ICMP error generation and rate limiting.
 type ICMPConfig struct {
-	Rate  int
-	Burst int
+	Rate  int `yaml:"rate" json:"rate"`
+	Burst int `yaml:"burst" json:"burst"`
 }
 
 // TCPConfig configures the TCP termination plane.
 type TCPConfig struct {
-	MaxConns   int
-	RecvBuffer int
-	SendBuffer int
-	Congestion string // "cubic" | "reno"
+	MaxConns   int    `yaml:"max_conns" json:"max_conns"`
+	RecvBuffer int    `yaml:"recv_buffer" json:"recv_buffer"`
+	SendBuffer int    `yaml:"send_buffer" json:"send_buffer"`
+	Congestion string `yaml:"congestion" json:"congestion"` // "cubic" | "reno"
 
 	// IdleTimeout closes connections with no inbound traffic and no
 	// application I/O for this long.
-	IdleTimeout time.Duration
+	IdleTimeout time.Duration `yaml:"idle_timeout" json:"idle_timeout"`
 	// ShutdownGrace bounds how long shutdown waits for graceful FIN
 	// completion before resetting the remaining connections.
-	ShutdownGrace time.Duration
+	ShutdownGrace time.Duration `yaml:"shutdown_grace" json:"shutdown_grace"`
 	// MaxConnsPerListener caps live connections per listener. Zero uses only
 	// the global MaxConns limit.
-	MaxConnsPerListener int
+	MaxConnsPerListener int `yaml:"max_conns_per_listener" json:"max_conns_per_listener"`
 	// ConnRate is the maximum number of new inbound connections per second.
 	// Zero disables rate limiting.
-	ConnRate  int
-	ConnBurst int
+	ConnRate  int `yaml:"conn_rate" json:"conn_rate"`
+	ConnBurst int `yaml:"conn_burst" json:"conn_burst"`
 }
 
 // QueueConfig selects and configures an egress queue.
 type QueueConfig struct {
-	Iface int
-	Kind  string
-	Limit int
-	Raw   map[string]string
+	Iface int               `yaml:"iface" json:"iface"`
+	Kind  string            `yaml:"kind" json:"kind"`
+	Limit int               `yaml:"limit" json:"limit"`
+	Raw   map[string]string `yaml:"raw,omitempty" json:"raw,omitempty"`
 }
 
 // PortMapConfig is one -L/-R port mapping.
 type PortMapConfig struct {
-	ID          string
-	Direction   string // "L" | "R"
-	Proto       string
-	Bind        string
-	Target      string
-	IdleTimeout time.Duration
-	MaxConns    int
-	Enabled     bool
+	ID          string        `yaml:"id" json:"id"`
+	Direction   string        `yaml:"direction" json:"direction"` // "L" | "R"
+	Proto       string        `yaml:"proto" json:"proto"`
+	Bind        string        `yaml:"bind" json:"bind"`
+	Target      string        `yaml:"target" json:"target"`
+	IdleTimeout time.Duration `yaml:"idle_timeout" json:"idle_timeout"`
+	MaxConns    int           `yaml:"max_conns" json:"max_conns"`
+	Enabled     bool          `yaml:"enabled" json:"enabled"`
 }
+
+// DefaultMTU is applied to interfaces that omit an MTU.
+const DefaultMTU = 1500
+
+// DefaultQueueLimit is applied to queues that omit a limit.
+const DefaultQueueLimit = 10240
+
+// MinMTU and MaxMTU bound configured interface MTUs.
+const (
+	MinMTU = 576
+	MaxMTU = 65535
+)
 
 // Default returns the built-in defaults.
 func Default() Config {
@@ -137,6 +146,7 @@ func Default() Config {
 			EstablishedTimeout: 432000 * time.Second,
 		},
 		NAT: NATConfig{
+			Mode:    "endpoint-dependent",
 			PortMin: 1024,
 			PortMax: 65535,
 		},
@@ -155,14 +165,4 @@ func Default() Config {
 		LogLevel:  "info",
 		TracePath: "./out/trace.ndjson",
 	}
-}
-
-// Validate checks the configuration for internal consistency.
-func (c Config) Validate() error {
-	return errs.ErrNotImplemented
-}
-
-// Load reads and validates a configuration file.
-func Load(path string) (Config, error) {
-	return Config{}, errs.ErrNotImplemented
 }

@@ -1,0 +1,64 @@
+# 阶段 5：产品完成度 gap 盘点
+
+> 日期：2026-12-12。基线：`p4-reliability`（可靠性契约测试已合入）。
+> 本文按“可发布产品”而不是“可演示库”盘点缺口，并记录本阶段选择实施的一项。
+
+## 1. 盘点方法
+
+判断标准不是“有没有代码”，而是操作者能否在不读源码的情况下完成：
+
+1. 安装、准备 TUN、写配置并确认配置正确；
+2. 启动、观察、排障、优雅退出；
+3. 失败后可诊断、可恢复，不静默丢包。
+
+## 2. Gap 矩阵
+
+| 维度 | 已有能力 | 产品缺口 | 风险 |
+|---|---|---|---|
+| 配置体验 | `config.Default()`、结构体字段、文档中的字段说明 | `config.Load/Validate` 是 stub；CLI 是 stub；没有可解析的示例配置；未知字段无人拦截；错误一次只报一个 | **阻塞安装与运维**：无法在启动前发现配置错误，所有部署文档的 `--config` 都不可用 |
+| 错误恢复 | P4 断连/超时/坏包/重试契约测试；native TCP 的 RST、idle timeout、限流、优雅关闭；`tunio` 的短读/断链处理 | 进程级信号与重启策略、trace 落盘失败降级、forward/conntrack/NAT/queue 错误路径都还依赖 stub；没有 daemon 级 shutdown 编排 | 高：数据面未总装前无法给出端到端恢复承诺 |
+| 可观测性 | tracekit 事件已接入 IP/route/ICMP/UDP/native TCP；native `Stats()`；基准与回归门禁 | `stats.Collector/Snapshot` 是 stub；`queue.Stats` 是 stub；没有运行中指标端点、没有日志级别落地、没有磁盘满/背压降级策略 | 中高：daemon 上线后无法回答“现在丢在哪一段” |
+| 安装文档 | `README`、`DEPLOYMENT`、`FAQ`、`TCP-FORWARDING`、`TRACE`、`RELIABILITY`、e2e 脚本 | 文档承诺的 YAML 配置实际不可加载；没有 systemd unit 文件、发布产物、容器镜像、升级/回滚说明；安装检查不可执行 | 中：文档与实现不一致会直接误导部署 |
+
+## 3. 本阶段选择：配置体验
+
+选择实现 **配置加载、校验、归一化和 CLI 配置检查**，理由：
+
+1. **它是所有安装路径的前置条件**：`DEPLOYMENT.md` 的 systemd 示例、`TCP-FORWARDING.md`
+   的 `--config`、FAQ 的启动说明都依赖它；在此之前，文档只能写“未实现”。
+2. **收益独立且可验证**：不依赖尚未总装的 forward/conntrack/NAT，能在本阶段给出
+   明确的验收标准：严格解析、默认值合并、一次性报告全部错误、可回显有效配置。
+3. **风险低**：只增加一个成熟的 YAML 依赖，不触碰热路径和包所有权规则；可用确定性
+   单元测试覆盖。
+4. **为后续 daemon 工作清障**：`cmd/fwdstack` 先从 stub 变成可用的配置工具，后续
+   接入 `forward.Engine` 时只需替换“校验后执行”的分支。
+
+### 3.1 依赖决策
+
+部署文档和 systemd 示例承诺的是 YAML 配置，因此本阶段引入
+`gopkg.in/yaml.v3 v3.0.1`（成熟、纯 Go、原生支持 `time.Duration` 和严格未知字段
+检查）。这是对 `docs/DESIGN.md` §3.2 “config → stdlib” 的一处有意扩展；若协调者
+要求零新依赖，可以退回 JSON（yaml.v3 同时兼容 JSON），但会破坏现有部署文档的
+YAML 承诺。该依赖不进入数据面热路径。
+
+未选择完整转发总装的原因：`forward`、`conntrack`、`nat`、`hostpath`、`queue` 仍是
+stub，一次性实现会同时改动多个高风险包，无法在本阶段给出可信的 build/vet/test
+与可靠性承诺。未选择可观测性端点，是因为指标采集器本身依赖这些 stub；先做配置
+更符合依赖顺序。
+
+## 4. 本阶段交付
+
+- `internal/config`：`Load` / `Parse` / `Write`、默认值归一化、聚合式校验、
+  `ValidationError`。
+- `cmd/fwdstack`：`-config`、`-check-config`、`-print-config`、`-version`；
+  配置错误退出码 1，用法错误退出码 2。
+- `examples/fwdstack.yaml`：可被 CLI 校验的完整示例。
+- `docs/CONFIG.md`：配置参考、CLI 用法、校验规则与限制。
+- 单元测试覆盖解析、默认值、未知字段、多文档、往返、校验矩阵和 CLI 退出码。
+
+## 5. 后续建议优先级
+
+1. 数据面总装：`forward.Engine` + `conntrack` + `nat` + `hostpath` + queue 注册表。
+2. 运行时可观测性：`stats.Collector`、队列统计、指标端点/`fwdstack stats`。
+3. daemon 运维：信号处理、重启、trace 落盘失败降级、systemd unit 与发布产物。
+4. 恢复能力：NAT 端口耗尽、conntrack 表满、队列满、TUN 写失败的端到端契约。
