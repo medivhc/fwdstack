@@ -19,6 +19,10 @@ func TestPerformanceGate(t *testing.T) {
 		t.Skip("performance gate skipped under -race")
 	}
 	setGateBenchtime()
+	// Timing budgets are absolute ns/op figures recorded on the baseline host.
+	// Scale them on slower (or deliberately tuned) machines without touching
+	// the deterministic allocation budgets.
+	scale := testutil.PerfScale(t)
 
 	cases := []struct {
 		name      string
@@ -47,9 +51,10 @@ func TestPerformanceGate(t *testing.T) {
 			bytes := float64(res.AllocedBytesPerOp())
 			allocs := float64(res.AllocsPerOp())
 
-			if ns > tc.baseNS*tc.nsFactor {
-				t.Errorf("ns/op = %.1f, budget %.1f (P1 %.1f x%.0f)",
-					ns, tc.baseNS*tc.nsFactor, tc.baseNS, tc.nsFactor)
+			nsBudget := tc.baseNS * tc.nsFactor * scale
+			if ns > nsBudget {
+				t.Errorf("ns/op = %.1f, budget %.1f (P1 %.1f x%.0f, %s=%.2f)",
+					ns, nsBudget, tc.baseNS, tc.nsFactor, testutil.PerfScaleEnv, scale)
 			}
 			if bytes > tc.baseBytes*1.5 {
 				t.Errorf("B/op = %.0f, budget %.0f (P1 %.0f)",
