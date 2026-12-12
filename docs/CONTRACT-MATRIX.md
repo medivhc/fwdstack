@@ -1,6 +1,7 @@
 # 跨模块契约矩阵
 
-> 分支：`p11-contract-tests`（基于 `main` `2f353d3`）
+> 历史分支：`p11-contract-tests`（基于 `main` `2f353d3`）；P13 增补
+> Windows/Android 适配层契约。
 > 日期：2026-12-12
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -21,6 +22,9 @@
 | 故障 → 告警 | `resilience.Controller` | `alert.Publisher` | 每个故障迁移只发一次告警和 hook；恢复发送 Info；重复 raise 幂等 | 既有 `internal/resilience`、`internal/alert` 用例 |
 | trace 落盘失败 → 告警 | `trace.Tracer` | `resilience.Controller` + `alert` | 探针或运行时写失败降级为内存 ring，并在降级时调用一次 `OnStorageError` | 既有 `internal/trace`、`internal/chaos` 用例 |
 | 配置 → CLI | `config.Load/Parse` | `cmd/fwdstack` | 聚合校验错误稳定；退出码 0/1/2 固定；`-print-config` 回灌可再次通过校验 | 既有 `internal/config/contract_test.go`、`cmd/fwdstack/cli_contract_test.go` |
+| Wintun 包 → tunio | `wintun.Adapter` | `tundev.PacketDevice` | 每次读写恰好一个完整 IP 包；包长上限 65535 B；ring 容量、MTU 和适配器名称在加载 DLL 前校验 | `TestContractWintunPacketAndRingBoundaries` |
+| Windows 配置 → Wintun | `tunio.Open` | `wintun.Open` | `MultiQueue`/`VnetHdr`/负 MTU/低于 Wintun 下限的 MTU/过长名称返回错误；`FromFD` 明确不支持 | `TestContractWindowsRejectsUnsupportedOptionsBeforeDLLLoad`、`TestContractWindowsFromFDIsExplicitlyUnsupported` |
+| VpnService fd → Device | Android `VpnService.establish` | `tunio.VpnDevice` / `tundev.PacketDevice` | 校验失败不接管 fd；`ReplaceFD` 保持 Device、名称、MTU 和事件通道并关闭旧 fd；超长包返回 `io.ErrShortBuffer` 且不破坏后续读取 | `TestContractAndroidValidationDoesNotConsumeFD`、`TestContractAndroidFromVpnServiceReplaceKeepsDevice`、`TestContractAndroidVpnFDReplaceThroughSharedWrapper`、`TestContractAndroidVpnFDOversizedPacketIsRejectedWithoutLosingSync` |
 
 ## 2. 本轮发现与修复
 
@@ -36,6 +40,12 @@
 # 只跑跨模块契约
 go test ./internal/contracts -count=1
 
+# P13 跨平台适配层契约
+go test ./internal/wintun -run TestContract -count=1
+go test ./internal/tunio/tundev -run TestContractAndroid -count=1
+go test ./internal/tunio -run TestContractWindows -count=1 # Windows 原生执行
+./scripts/cross-check.sh
+
 # 提交前完整验证
 gofmt -l .
 go build ./...
@@ -50,3 +60,4 @@ go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp 
 - `conntrack`/`nat` 是 stub，NAT 校验和改写、双向 tuple 和端口耗尽没有可执行契约。
 - `queue` 是 stub，`Enqueue` 消费 buffer、满队列丢弃和 `NextDeadline` 语义尚未固定。
 - `portmap`、`hostpath`、`stats` 和 gVisor adapter 仍是 stub；实现落地后应在本文矩阵中增加对应行和测试入口。
+- Wintun 契约在 Linux 上验证配置/包边界并由交叉编译覆盖 Windows 测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
