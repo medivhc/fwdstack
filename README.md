@@ -169,7 +169,7 @@ for {
 
 | 报告 / 产物 | 内容 |
 |---|---|
-| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度 |
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
@@ -195,7 +195,7 @@ for {
 | [docs/TCP-TERM.md](docs/TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [docs/TRACE.md](docs/TRACE.md) | tracekit 事件与 NDJSON 查询 |
 | [docs/RELIABILITY.md](docs/RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
-| [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字与回归基线 |
+| [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字、P17 门禁复校准与回归基线 |
 | [docs/E2E.md](docs/E2E.md) | 真实 TUN 三路径验收、断言与基线 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 版本元数据、tar.gz 打包、校验和与安装 |
 | [docs/RELEASE-NOTES-xplat.md](docs/RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界与验证矩阵 |

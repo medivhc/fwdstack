@@ -25,6 +25,12 @@ versioning; dates are UTC.
 
 ### Changed
 
+- P17 性能门禁复校准：在 `main@02dff71` 上复跑 61 项全矩阵、固定单核和
+  20-worker 并行基准，复核 `scripts/smoke-xplat.sh`，并按实测刷新三个
+  `TestPerformanceGate` 的 ns/op 参考值；把 TCP 热路径分配预算从 W-15
+  优化前的 `6,432 B/op / 12 allocs/op` 收紧到 `1,760 B/op / 6 allocs/op`。
+  `docs/benchmarks.md` 新增 §12，记录完整数字、>5% 项的 7 轮复测分析以及
+  xplat smoke 结果。
 - P10 文档迭代：按 README 快速开始完整走通构建/测试、配置校验、发布归档、
   混沌演练和真实 TUN 三路径验收；新增 `docs/README.md` 文档总索引。
 - `README.md` 能力矩阵补充 P8 转发决策基准与性能回归门禁，并增加「验证报告与
