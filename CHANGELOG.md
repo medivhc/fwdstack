@@ -22,6 +22,10 @@ versioning; dates are UTC.
   远大于 MSS 的流写，以及并发同源端口的交付、分段与重复绑定行为；新增
   `darwin/arm64` 原生 CI job，并把 darwin 加入 `cross-check.sh`/
   `smoke-xplat.sh` 的默认交叉目标。
+- P18 ICMP/UDP/TCP 分层冒烟：新增 `TestXplatLayeredForwardingContract`，在
+  linux/darwin 两套 target 下分别固定 ICMP echo reply、UDP 本地交付/出口归属、
+  TCP 握手/流回环各 2 条断言；`scripts/smoke-xplat.sh` 统计每层通过的叶子用例，
+  任一目标任一层的通过数少于 2 即失败。
 
 ### Changed
 

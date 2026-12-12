@@ -3,7 +3,8 @@
 > 历史分支：`p11-contract-tests`（基于 `main` `2f353d3`）；P13 增补
 > Windows/Android 适配层契约；P14 增补 Android fd 默认值与兼容路径；
 > P16 增补 linux/darwin TCP/UDP 转发一致性用例与 0 长度/超大包/并发同源端口
-> 边界。日期：2026-12-13
+> 边界；P18 增补 ICMP/UDP/TCP 三层 xplat 冒烟断言，并要求每层至少 2 条。
+> 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
 > `stats` 和 gVisor adapter 仍是 stub，不在本轮契约断言范围内。
@@ -14,8 +15,10 @@
 |---|---|---|---|---|
 | IP → ICMP | `ip.Parse` | `icmp.Handler.Handle` | 协议号必须与 IP 版本匹配；分片必须先重组；错误包被消费并返回 sentinel，绝不 panic、不回包 | `TestContractICMPRejectsProtocolFamilyMismatch`、`TestContractICMPFragmentWaitsForReassembly` |
 | IP → UDP | `ip.Parse` | `udp.Mux.Deliver` | `Info.L4Off/L4Len` 是唯一的传输层视图；扩展头之后仍能按目的地址和端口精确匹配；校验和语义与 IP 版本一致 | `TestContractIPv6ExtensionHeadersReachUDPMux`，以及 `internal/udp` 既有用例 |
-| UDP 跨平台转发 | `udp.Mux` | 本机 endpoint / egress `Tx` | linux（10 B virtio-net headroom）与 darwin（无 headroom）必须给出同样的交付、源地址和边界行为；0 长度、最大 IPv4 数据报、超长长度字段、短读缓冲截断、并发同源端口均固定 | `TestXplatUDPForwardingContract`、`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、`TestXplatUDPConcurrentBindSameSourcePort` |
-| TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort` |
+| ICMP 跨平台转发 | `ip.Parse` | `icmp.Handler.Handle` | linux（10 B virtio-net headroom）与 darwin（无 headroom）下，一个 echo request 必须生成恰好 1 个 echo reply；reply 的类型/代码、ICMP 校验和、IPv4 五元组、id/seq 与 payload 全部固定 | `TestXplatLayeredForwardingContract/ICMP` |
+| UDP 跨平台转发 | `udp.Mux` | 本机 endpoint / egress `Tx` | linux（10 B virtio-net headroom）与 darwin（无 headroom）必须给出同样的交付、源地址和边界行为；0 长度、最大 IPv4 数据报、超长长度字段、短读缓冲截断、并发同源端口均固定 | `TestXplatUDPForwardingContract`、`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、`TestXplatUDPConcurrentBindSameSourcePort`、`TestXplatLayeredForwardingContract/UDP` |
+| TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort`、`TestXplatLayeredForwardingContract/TCP` |
+| 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个 target 至少覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言；`smoke-xplat.sh` 解析 `-v` 输出，任何一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | IPv4 重组 → UDP | `ip.Reassembler` | `udp.Mux.Deliver` | 乱序分片完成后得到非分片、校验和有效的完整包；调用 `Deliver` 不转移 buffer 所有权 | `TestContractIPv4ReassemblyFeedsUDPMux` |
 | IPv4 重组 → TCP | `ip.Reassembler` | `tcpterm/native.Inject` | 重组后的 SYN 必须能被 native 引擎接受；SYN-ACK 是校验和有效的 IPv4/TCP 包，五元组与监听地址一致 | `TestContractReassembledTCPHandshakeReachesNativeEngine` |
 | buffer 池 → 重组器 | `pkt.Pool` | `ip.Reassembler` | 输入分片由重组器消费并归还；完成包是新所有权的池对象，调用方使用后归还；`Outstanding()` 可检测泄漏 | `TestContractIPv4ReassemblyFeedsUDPMux`、`TestContractICMPFragmentWaitsForReassembly` |
@@ -49,6 +52,10 @@ go test -race ./internal/contracts -run Xplat -count=1
 # darwin 原生执行由 macos-latest CI job 覆盖；本地交叉只编译测试二进制：
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./internal/contracts
 
+# P18 ICMP/UDP/TCP 三层 xplat 冒烟（每层至少 2 条断言）
+go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v
+./scripts/smoke-xplat.sh   # 内部执行同一用例并检查每层通过数 >= 2
+
 # P13 跨平台适配层契约
 go test ./internal/wintun -run TestContract -count=1
 go test ./internal/tunio/tundev -run TestContractAndroid -count=1
@@ -72,6 +79,25 @@ go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp 
 root；linux 在主 CI 原生执行，darwin 由 `macos-latest` runner 原生执行，同时
 `scripts/cross-check.sh` 在 Linux 上编译 darwin/arm64 测试二进制防止 build tag
 漂移。
+
+### 3.2 P18 三层 xplat 冒烟断言
+
+`TestXplatLayeredForwardingContract` 在 §3.1 的两个 target 下各跑一遍，并把
+每层拆成两个独立叶子用例（共 `2 target × 3 layer × 2 = 12` 条）：
+
+| 层 | 叶子断言 | 固定的外部行为 |
+|---|---|---|
+| ICMP | `echo-reply-emitted` | echo request 恰好产生 1 个 reply，处理器返回 handled/nil |
+| ICMP | `echo-reply-fields` | reply 为 echo reply，ICMP/IP 校验和有效，五元组反转，id/seq/payload 保持 |
+| UDP | `local-delivery` | `ReadFrom` 返回完整 payload、正确源地址和绑定的本地端口 |
+| UDP | `egress-attribution` | `WriteTo` 返回完整长度，egress 记录 payload 与绑定源地址、目标地址 |
+| TCP | `handshake` | Dial/Accept 都完成，两端 tuple 正确，`Dialed`/`Accepted` 各 1 且无握手错误 |
+| TCP | `stream-roundtrip` | MSS 分段的流完整回环，每段长度在 `(0, MSS]`，总字节数一致 |
+
+`scripts/smoke-xplat.sh` 用 `go test -v` 运行该用例，并解析
+`--- PASS: TestXplatLayeredForwardingContract/<target>/<layer>/...`。任一
+`linux|darwin` 目标下任一层的通过叶子少于 2 条，脚本立即失败；因此“三层各
+至少 2 条断言”是发布冒烟的硬条件，而不是文档约定。
 
 ## 4. 未覆盖边界
 
