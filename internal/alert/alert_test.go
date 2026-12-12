@@ -75,6 +75,36 @@ func TestDeduperUsesComponentAndNameWhenFingerprintMissing(t *testing.T) {
 	}
 }
 
+// TestDeduperKeepsRaisedAndClearedDistinct fixes the recovery contract: a
+// raised/cleared pair shares one fingerprint but is two operator-visible events.
+// The window may coalesce repeats of the same event, never swallow the recovery.
+func TestDeduperKeepsRaisedAndClearedDistinct(t *testing.T) {
+	now := int64(0)
+	rec := NewRecorder()
+	d := NewDeduper(rec, 30*time.Second, func() int64 { return now })
+
+	raised := Alert{Name: "fault.x.raised", Component: "iface/tun0", Fingerprint: "3/iface/tun0/1", Severity: Critical}
+	cleared := raised
+	cleared.Name = "fault.x.cleared"
+	cleared.Severity = Info
+
+	d.Publish(raised)
+	d.Publish(cleared)
+	now += int64(time.Second)
+	d.Publish(raised)
+	d.Publish(cleared)
+
+	if rec.Len() != 2 {
+		t.Fatalf("recorded %d alerts, want raised and cleared: %+v", rec.Len(), rec.Alerts())
+	}
+	if d.Suppressed() != 2 {
+		t.Fatalf("suppressed = %d, want 2", d.Suppressed())
+	}
+	if rec.Alerts()[0].Severity != Critical || rec.Alerts()[1].Severity != Info {
+		t.Fatalf("severities = %v/%v, want critical/info", rec.Alerts()[0].Severity, rec.Alerts()[1].Severity)
+	}
+}
+
 func TestFanoutPublishesToEveryChild(t *testing.T) {
 	first, second := NewRecorder(), NewRecorder()
 	var called int
