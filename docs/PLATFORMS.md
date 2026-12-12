@@ -44,8 +44,16 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./...
 ```
 
 它会串联 `cross-check.sh`、Linux 平台身份测试、Wintun/Android 共享契约测试、
-`-platform-info` 字段和版本文档一致性检查。linux/darwin 的 TCP/UDP 转发一致性
-（含 0 长度、超大包、并发同源端口）单独运行：
+`-platform-info` 字段和版本文档一致性检查；其中 ICMP/UDP/TCP 三层转发冒烟在
+linux/darwin 两套 target 下各至少要求 2 条通过断言，少于 2 条即失败。三层用例
+也可单独运行：
+
+```sh
+go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v
+```
+
+完整的 linux/darwin TCP/UDP 转发一致性矩阵（含 0 长度、超大包、并发同源端口）
+仍用：
 
 ```sh
 go test ./internal/contracts -run Xplat -count=1

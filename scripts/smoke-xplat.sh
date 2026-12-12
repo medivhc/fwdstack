@@ -48,6 +48,24 @@ CGO_ENABLED=0 go test -short -count=1 \
     -run 'TestPlatformSmoke|TestContract|TestXplat' \
     ./internal/platform ./internal/tunio/... ./internal/wintun ./internal/contracts
 
+echo "smoke-xplat: ICMP/UDP/TCP layered forwarding assertions"
+if ! LAYERED=$(CGO_ENABLED=0 go test -short -count=1 -v \
+    -run '^TestXplatLayeredForwardingContract$' ./internal/contracts 2>&1); then
+    printf '%s\n' "$LAYERED" >&2
+    exit 1
+fi
+printf '%s\n' "$LAYERED"
+for target in linux darwin; do
+    for layer in ICMP UDP TCP; do
+        count=$(grep -c -- "--- PASS: TestXplatLayeredForwardingContract/${target}/${layer}/" <<<"$LAYERED" || true)
+        if ((count < 2)); then
+            echo "smoke-xplat: ${target}/${layer} assertions = ${count}, want at least 2" >&2
+            exit 1
+        fi
+    done
+done
+echo "smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)"
+
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)
 for field in goos goarch cgo tun_backend vnet_hdr privileges config_dir state_dir shutdown_signals; do
