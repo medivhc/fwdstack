@@ -185,15 +185,16 @@ P37 实跑环境与结果（2026-12-14）：
 
 | 项目 | 值 |
 |---|---|
+| 运行提交 | `3bacf9d`（P37，基于 `main@48d1e5a`） |
 | 宿主 | Linux 5.15.0-139-generic x86_64，Go 1.23.1 |
 | 容器 | `fwdstack-ipv6-e2e:local`，镜像 ID `fca3fd2d3bcf`，303 MB |
 | 容器 Go | go1.23.12 linux/amd64 |
 | 容器内检查 | `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿 |
 | IPv6 契约 | `go test ./internal/contracts -run '^TestXplatIPv6' -v`：124 条 `--- PASS` |
-| ICMPv6 | `ping -6 -c 5`：5/5，丢包 0%，平均 0.074 ms |
-| UDPv6 | 5/5 原样回显，平均 0.108 ms |
+| ICMPv6 | `ping -6 -c 5`：5/5，丢包 0%，平均 0.075 ms |
+| UDPv6 | 5/5 原样回显，平均 0.095 ms |
 | TCPv6 小响应 | 36 字节逐字节一致 |
-| TCPv6 大响应 | 262144 字节逐字节一致，1.5 ms，约 1433 Mbit/s |
+| TCPv6 大响应 | 262144 字节逐字节一致，1.3 ms，约 1579 Mbit/s |
 | demo 统计 | `icmp_replies=5 udp_echoes=5 accepted=2 parse_errors=0` |
 | 基线 | [e2e-ipv6-baseline.json](e2e-ipv6-baseline.json) |
 
