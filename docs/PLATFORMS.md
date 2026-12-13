@@ -12,7 +12,7 @@
 | linux/amd64、linux/arm64 | `/dev/net/tun`，可选 `IFF_VNET_HDR` | 原生 `go build`/`go test` | root 或 `CAP_NET_ADMIN` | 完整支持 |
 | windows/amd64 | Wintun DLL（`wintun.dll`，纯 Go syscall，无 cgo） | 原生 Windows CI `go build`/`go test -short` | 与二进制同架构的 `wintun.dll`；创建适配器通常需要 Administrator | 数据面可用 |
 | android/arm64 | `VpnService.establish()` 返回的 fd | 交叉编译 + 测试二进制编译（CI 不执行 arm64 二进制） | Android 应用持有 `VpnService` 同意；无需 root | 库嵌入可用 |
-| darwin/arm64 | 无（未实现 `tun_darwin`/NetworkExtension） | macOS CI 原生 `go build`/`go test -short`；Linux 上只交叉编译 | — | 仅构建；TCP/UDP 数据面与 linux 走同一套一致性契约 |
+| darwin/arm64、darwin/amd64 | 无（未实现 `tun_darwin`/NetworkExtension） | macOS CI 原生 `go build`/`go test -short`；Linux 上只交叉编译两个架构 | — | 仅构建；TCP/UDP 数据面与 linux 走同一套一致性契约 |
 | 其它 GOOS | 无 | 可编译，`tunio.Open`/`FromFD` 返回明确错误 | — | 仅构建 |
 
 “数据面可用”指 `tunio.Device` 已能收发完整 IP 包；`forward`、`conntrack`、`nat`、

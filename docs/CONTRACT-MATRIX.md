@@ -89,8 +89,8 @@ go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp 
 在两套 target 下各跑一遍，断言相同的交付、分段和错误语义，因此数据面若意外
 依赖宿主机 GOOS 或 buffer 偏移会被立即发现。用例不打开真实 TUN，也不要求
 root；linux 在主 CI 原生执行，darwin 由 `macos-latest` runner 原生执行，同时
-`scripts/cross-check.sh` 在 Linux 上编译 darwin/arm64 测试二进制防止 build tag
-漂移。
+`scripts/cross-check.sh` 在 Linux 上编译 darwin/arm64 与 darwin/amd64 测试二进制
+防止 build tag 漂移。
 
 ### 3.2 P18 三层 xplat 冒烟断言
 

@@ -2,9 +2,12 @@
 
 > 状态：P21 落地（2026-12-13）；P22 增补 IPv6 三层用例与实跑记录；P26 在
 > `main@cb01d46` 上复核三平台验证状态，并新增 XS-12 后端身份断言与 XS-13
-> 构建产物/配置校验两个可执行冒烟用例。本文把数据面在三个桌面平台上的最小
-> 冒烟用例收敛成一张可复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows
-> 的原生执行由对应 runner 或设备按同一清单补跑。
+> 构建产物/配置校验两个可执行冒烟用例；P28 扩展 macOS 数据面冒烟：新增
+> darwin 双架构产物身份/后端隔离断言、darwin 模拟 target 协议矩阵统计、
+> 原生 `TestPlatformSmokeDarwin`，以及不支持平台 TUN 错误契约，并记录 Linux
+> 本机可执行结果。本文把数据面在三个桌面平台上的最小冒烟用例收敛成一张可
+> 复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows 的原生执行由对应
+> runner 或设备按同一清单补跑。
 >
 > 范围：IP 解析、ICMP、UDP、TCP native 终结、路由查找、TUN/adapter 适配层与
 > 跨平台契约。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`
@@ -29,12 +32,12 @@
 - **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
 - **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
 
-当前验证状态总览（P26 复核，2026-12-13）：
+当前验证状态总览（P28 复核，2026-12-13）：
 
 | 平台 | L1 构建/单测 | L2 平台身份 | L3 契约矩阵 | L4 适配层 | L5 真实设备 | L6 交叉编译 |
 |---|---|---|---|---|---|---|
 | Linux（本机） | **PASS** | **PASS** | **PASS**（IPv4 12/12、IPv6 12/12） | **PASS** | **PASS**（TUN） | **PASS** |
-| macOS | **COMPILE-ONLY** | **NATIVE-ONLY** | **COMPILE-ONLY** | **COMPILE-ONLY** | **SKIP**（无树内后端） | **COMPILE-ONLY** |
+| macOS | **COMPILE-ONLY** | **NATIVE-ONLY**（`TestPlatformSmokeDarwin` 已编译） | **PASS**（模拟 darwin target 本机执行）/ **NATIVE-ONLY** | **NATIVE-ONLY**（`TestContractUnsupportedPlatformDevice` 已编译） | **SKIP**（无树内后端） | **COMPILE-ONLY**（arm64 + amd64） |
 | Windows | **COMPILE-ONLY** | **NATIVE-ONLY** | **COMPILE-ONLY** | **PASS**（不加载 DLL）/ **NATIVE-ONLY**（DLL） | **NATIVE-ONLY**（Wintun） | **COMPILE-ONLY** |
 
 ## 2. 环境与通用命令
@@ -114,13 +117,24 @@ macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误�
 | MAC-04 | L3 | 完整 xplat 矩阵 | `go test ./internal/contracts -run Xplat -count=1` | 9 个顶层用例 PASS | **COMPILE-ONLY** |
 | MAC-05 | L4 | tundev / 非 Linux 后端契约 | `go test ./internal/tunio/... ./internal/wintun -count=1` | 共享封装用例 PASS；`Open` 对不支持的后端返回明确错误 | **COMPILE-ONLY** |
 | MAC-06 | L5 | 真实 TUN | — | 不适用（无树内 TUN 后端） | **SKIP** |
-| MAC-07 | L6 | 三目标交叉编译 | `SMOKE_TARGETS="windows/amd64 android/arm64 darwin/arm64" ./scripts/smoke-xplat.sh` | 所有目标编译通过 | **COMPILE-ONLY**（Linux 侧已验证） |
+| MAC-07 | L6 | 四目标交叉编译 | `SMOKE_TARGETS="windows/amd64 android/arm64 darwin/arm64 darwin/amd64" ./scripts/smoke-xplat.sh` | 所有目标编译通过，darwin 两个架构都包含 | **COMPILE-ONLY**（Linux 侧已验证） |
 | MAC-08 | L2/L1 | 后端身份与产物校验（XS-12/XS-13） | `./scripts/smoke-xplat.sh` | `tun_backend=unsupported (build-only)`、`vnet_hdr=false`；二进制与 `go run` 输出一致；合法/非法配置校验符合预期 | **NATIVE-ONLY** |
+| MAC-09 | L2 | darwin 平台身份冒烟（P28） | `go test ./internal/platform -run TestPlatformSmokeDarwin -count=1 -v` | `goos=darwin`、`tun_backend=unsupported (build-only)`、`vnet_hdr=false`、权限提示含 `no TUN backend`、信号含 interrupt/terminated、目录覆盖生效 | **NATIVE-ONLY**（Linux 上已编译） |
+| MAC-10 | L4 | 不支持平台 TUN 错误契约（P28） | `go test ./internal/tunio -run TestContractUnsupportedPlatformDevice -count=1 -v` | `Open`/`FromFD` 都返回 nil 设备与包含 “implemented on Linux, Windows” 的错误，不 panic | **NATIVE-ONLY**（Linux 上已编译） |
+| MAC-11 | L6 | darwin 双架构产物身份与后端隔离（P28） | `./scripts/smoke-xplat.sh` 的 “darwin binaries” 段；或 `TARGETS="darwin/arm64 darwin/amd64" ./scripts/cross-check.sh` | `go version -m` 报告正确的 GOOS/GOARCH；产物含 `unsupported (build-only)`，且不含 Linux TUN / Wintun 后端标记 | **PASS**（本机执行） |
+| MAC-12 | L3 | darwin 协议对照矩阵（P28） | `go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v`；`smoke-xplat.sh` 的 “darwin data-plane profile” 段 | ICMP/UDP/TCP 每个协议至少 2 个 darwin 叶子 PASS，且 linux/darwin 归一化签名一致 | **PASS**（本机执行） |
 
-CI 对应：`macos-latest` 原生执行 `go test -short ./...` 与
-`TestXplatLayeredForwardingContract`；Linux 侧 `cross-check.sh` 只编译
-darwin/arm64 测试二进制，防止 build tag 漂移。macOS 上如果 `go test` 触发了
-linux 专用文件，说明 build tag 回归，应在合并前修复。
+MAC-11/MAC-12 在 Linux 本机即可执行：前者交叉构建 darwin 两个架构并检查产物身份，
+后者让 `linux`/`darwin` 两套模拟 target 在同一次 `go test` 中执行并比对归一化
+签名。MAC-09/MAC-10 是真正的 darwin build-tag 用例，Linux 只通过
+`cross-check.sh` 的 `go test -exec=true` 验证编译，执行留给 `macos-latest`。
+
+CI 对应：`macos-latest` 原生执行 `go test -short ./...`（包含 MAC-03/MAC-04/
+MAC-09/MAC-10）与 `TestXplatLayeredForwardingContract`；Linux 侧
+`cross-check.sh` 默认编译 `darwin/arm64` 与 `darwin/amd64` 的测试二进制，
+`smoke-xplat.sh` 另外断言两个架构的产物身份与后端隔离，防止 build tag 漂移。
+macOS 上如果 `go test` 触发了 linux 专用文件，说明 build tag 回归，应在合并前
+修复。
 
 ### 3.3 Windows（原生执行 / Linux 上仅编译）
 
@@ -207,12 +221,45 @@ smoke-xplat: host binary and config validation OK (fwdstack 0.7.0-dev (commit no
 smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64)
 ```
 
+### 4.1 P28 macOS 冒烟扩展实跑（Linux 本机 / 2026-12-13）
+
+分支：`p28-xplat-macos`，基于 `origin/main@358863a`。除本文档与
+`scripts/{smoke-xplat,cross-check}.sh` 外，新增
+`internal/platform/platform_darwin_smoke_test.go` 与
+`internal/tunio/tunio_other_contract_test.go`；两者都是 darwin build-tag 用例，
+Linux 上通过 `go test -exec=true` 验证编译。
+
+| 用例 | 本机结果 | 关键证据 |
+|---|---|---|
+| MAC-09 | COMPILE-ONLY | `GOOS=darwin GOARCH=arm64 go test -exec=true ./internal/platform` 通过；实际执行留给 `macos-latest` |
+| MAC-10 | COMPILE-ONLY | `GOOS=darwin GOARCH=arm64 go test -exec=true ./internal/tunio` 通过；实际执行留给 `macos-latest` |
+| MAC-11 | PASS | `darwin/arm64`、`darwin/amd64` 产物 `go version -m` 均报告对应 GOOS/GOARCH；两者都含 `unsupported (build-only)`，且不含 `Linux TUN (/dev/net/tun)`、`Wintun (wintun.dll)` 标记 |
+| MAC-12 | PASS | 6 个 darwin 叶子（ICMP/UDP/TCP × 2）PASS，日志逐条输出 `linux == darwin` 归一化签名 |
+
+本机 `smoke-xplat.sh` 新增段落输出：
+
+```text
+smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)
+smoke-xplat: darwin/arm64 binary identity OK
+smoke-xplat: darwin/amd64 binary identity OK
+smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/amd64)
+```
+
+`cross-check.sh` 默认目标已扩展为
+`windows/amd64 android/arm64 darwin/arm64 darwin/amd64`，因此 Linux CI 的
+`smoke-xplat.sh` 会同时编译两个 darwin 架构的测试二进制，并校验产物身份。
+
+本机未执行、仍待 macOS runner 的部分：MAC-09/MAC-10 的真实运行，以及
+MAC-02/MAC-03/MAC-04 的原生 `-platform-info` 与契约执行；这些不能由 Linux
+交叉编译替代。
+
 ## 5. 未在本机执行的项目
 
 | 项目 | 原因 | 补跑位置 / 方式 |
 |---|---|---|
 | macOS 原生 `go test -short ./...` | 本机是 Linux，不能执行 darwin 二进制 | `macos-latest` CI job，或一台 macOS 开发机 |
 | macOS `-platform-info` 与无 TUN 错误路径 | 同上 | macOS 本机，按 MAC-02/MAC-05 |
+| macOS `TestPlatformSmokeDarwin` / `TestContractUnsupportedPlatformDevice` | darwin build tag 在 Linux 被排除，只编译不执行 | `macos-latest` 的 `go test -short ./...`，按 MAC-09/MAC-10 |
 | Windows 原生平台/Wintun 契约 | Linux 上 `windows` build tag 被排除，只编译不执行 | `windows-latest` CI job，或 Windows 开发机，按 WIN-01–WIN-05 |
 | Windows 真实 Wintun 收发 | 需要 DLL、管理员和真实适配器 | Windows 设备，按 §3.4 |
 | Android 设备端 VpnService fd | 本轮范围只覆盖 Linux/macOS/Windows；Linux 仅交叉编译 | Android 设备/模拟器，见 [PLATFORMS.md](PLATFORMS.md) §4 |
