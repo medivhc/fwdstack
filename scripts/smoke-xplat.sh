@@ -62,6 +62,22 @@ for protocol in ICMP UDP TCP; do
 done
 echo "smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)"
 
+echo "smoke-xplat: darwin IPv6 data-plane profile (simulated target, host execution)"
+if ! DARWIN_MATRIX6=$(CGO_ENABLED=0 go test -short -count=1 -v \
+    -run '^TestXplatIPv6ProtocolMatrix$' ./internal/contracts 2>&1); then
+    printf '%s\n' "$DARWIN_MATRIX6" >&2
+    exit 1
+fi
+printf '%s\n' "$DARWIN_MATRIX6"
+for protocol in ICMPv6 UDPv6 TCPv6; do
+    count=$(grep -c -- "--- PASS: TestXplatIPv6ProtocolMatrix/${protocol}/.*/darwin" <<<"$DARWIN_MATRIX6" || true)
+    if ((count < 2)); then
+        echo "smoke-xplat: darwin/${protocol} matrix leaves = ${count}, want at least 2" >&2
+        exit 1
+    fi
+done
+echo "smoke-xplat: darwin IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each)"
+
 echo "smoke-xplat: darwin binaries (arm64 + amd64 identity and backend isolation)"
 for arch in arm64 amd64; do
     bin="$WORK/fwdstack-darwin-$arch"
