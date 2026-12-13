@@ -43,8 +43,50 @@ for path in "${required[@]}"; do
 done
 
 echo "smoke-xplat: cross-compiling and compiling tests for non-host targets"
-SMOKE_TARGETS=${SMOKE_TARGETS:-"windows/amd64 android/arm64 darwin/arm64"}
+SMOKE_TARGETS=${SMOKE_TARGETS:-"windows/amd64 android/arm64 darwin/arm64 darwin/amd64"}
 TARGETS="$SMOKE_TARGETS" ./scripts/cross-check.sh
+
+echo "smoke-xplat: darwin data-plane profile (simulated target, host execution)"
+if ! DARWIN_MATRIX=$(CGO_ENABLED=0 go test -short -count=1 -v \
+    -run '^TestXplatProtocolMatrix$' ./internal/contracts 2>&1); then
+    printf '%s\n' "$DARWIN_MATRIX" >&2
+    exit 1
+fi
+printf '%s\n' "$DARWIN_MATRIX"
+for protocol in ICMP UDP TCP; do
+    count=$(grep -c -- "--- PASS: TestXplatProtocolMatrix/${protocol}/.*/darwin" <<<"$DARWIN_MATRIX" || true)
+    if ((count < 2)); then
+        echo "smoke-xplat: darwin/${protocol} matrix leaves = ${count}, want at least 2" >&2
+        exit 1
+    fi
+done
+echo "smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)"
+
+echo "smoke-xplat: darwin binaries (arm64 + amd64 identity and backend isolation)"
+for arch in arm64 amd64; do
+    bin="$WORK/fwdstack-darwin-$arch"
+    CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -o "$bin" ./cmd/fwdstack
+    settings=$(go version -m "$bin")
+    grep -q 'GOOS=darwin' <<<"$settings" || {
+        echo "smoke-xplat: darwin/$arch build settings do not report GOOS=darwin" >&2
+        exit 1
+    }
+    grep -q "GOARCH=$arch" <<<"$settings" || {
+        echo "smoke-xplat: darwin/$arch build settings do not report GOARCH=$arch" >&2
+        exit 1
+    }
+    grep -aqF 'unsupported (build-only)' "$bin" || {
+        echo "smoke-xplat: darwin/$arch binary is missing the build-only TUN backend" >&2
+        exit 1
+    }
+    for marker in 'Linux TUN (/dev/net/tun)' 'Wintun (wintun.dll)'; do
+        if grep -aqF "$marker" "$bin"; then
+            echo "smoke-xplat: darwin/$arch binary leaked foreign backend marker: $marker" >&2
+            exit 1
+        fi
+    done
+    echo "smoke-xplat: darwin/$arch binary identity OK"
+done
 
 echo "smoke-xplat: host platform, adapter and linux/darwin forwarding contracts"
 CGO_ENABLED=0 go test -short -count=1 \

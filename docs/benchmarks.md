@@ -1165,7 +1165,7 @@ GOMAXPROCS=1 taskset -c 19 go test ./bench/ ./internal/tcpterm/native/ ./interna
 
 `./scripts/smoke-xplat.sh` 在本次基线提交上 PASS，覆盖：
 
-- 默认交叉目标 `windows/amd64 android/arm64 darwin/arm64` 的
+- 默认交叉目标 `windows/amd64 android/arm64 darwin/arm64 darwin/amd64` 的
   `go build` 与测试二进制编译；
 - `internal/platform`、`internal/tunio/...`、`internal/wintun`、
   `internal/contracts` 的主机平台/适配层/linux-darwin 转发契约；

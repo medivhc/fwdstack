@@ -13,7 +13,7 @@ if ! command -v go >/dev/null 2>&1 && [[ -x /usr/local/go/bin/go ]]; then
 fi
 command -v go >/dev/null 2>&1 || { echo "cross-check: go not found" >&2; exit 1; }
 
-TARGETS=${TARGETS:-"windows/amd64 android/arm64 darwin/arm64"}
+TARGETS=${TARGETS:-"windows/amd64 android/arm64 darwin/arm64 darwin/amd64"}
 for target in $TARGETS; do
     GOOS=${target%/*}
     GOARCH=${target#*/}
