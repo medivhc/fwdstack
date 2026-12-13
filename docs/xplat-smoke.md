@@ -10,9 +10,10 @@
 > 与 TCPv6 校验和拒绝用例，并新增 Android 产物身份/VpnService 编译冒烟；P33
 > 把 IPv6 矩阵扩到 linux/darwin/android/windows 四套 target，新增 ICMPv6
 > packet-too-big 与 UDPv6 坏长度拒绝用例，矩阵/分层/扩展头分别达到 40/24/24
-> 条 target 叶子。本文把数据面在四个平台上的最小冒烟用例收敛成一张可
-> 复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows 的原生执行由对应
-> runner 或设备按同一清单补跑。
+> 条 target 叶子；P35 把矩阵检查收紧为“每 target 精确 10 个用例”，逐用例标注
+> Linux/macOS/Windows 状态与未原生验证原因（见 CONTRACT-MATRIX.md §3.9）。本文
+> 把数据面在四个平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机
+> （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
 > 范围：IP 解析、ICMP、UDP、TCP native 终结、路由查找、TUN/adapter 适配层与
 > 跨平台契约。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`
@@ -37,7 +38,7 @@
 - **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
 - **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
 
-当前验证状态总览（P33 复核，2026-12-13）：
+当前验证状态总览（P35 复核，2026-12-13）：
 
 | 平台 | L1 构建/单测 | L2 平台身份 | L3 契约矩阵 | L4 适配层 | L5 真实设备 | L6 交叉编译 |
 |---|---|---|---|---|---|---|
@@ -45,6 +46,13 @@
 | macOS | **COMPILE-ONLY** | **NATIVE-ONLY**（`TestPlatformSmokeDarwin` 已编译） | **PASS**（模拟 darwin target 本机执行）/ **NATIVE-ONLY** | **NATIVE-ONLY**（`TestContractUnsupportedPlatformDevice` 已编译） | **SKIP**（无树内后端） | **COMPILE-ONLY**（arm64 + amd64） |
 | Android | **COMPILE-ONLY** | **COMPILE-ONLY**（`TestPlatformSmokeAndroid` 已编译） | **PASS**（模拟 android target 本机执行）/ **COMPILE-ONLY** | **PASS**（fd 共享封装）/ **NATIVE-ONLY**（设备 fd） | **NATIVE-ONLY**（VpnService） | **COMPILE-ONLY**（arm64） |
 | Windows | **COMPILE-ONLY** | **NATIVE-ONLY** | **PASS**（模拟 windows target 本机执行）/ **COMPILE-ONLY** | **PASS**（不加载 DLL）/ **NATIVE-ONLY**（DLL） | **NATIVE-ONLY**（Wintun） | **COMPILE-ONLY** |
+
+IPv6 协议对照矩阵的逐用例状态见
+[CONTRACT-MATRIX.md §3.9](CONTRACT-MATRIX.md#39-p35-ipv6-矩阵收口三平台状态)：
+Linux 10/10 原生 PASS；macOS/Windows 各 10/10 由 Linux 模拟 target 验证
+（**PASS(SIM)**），原生执行仍为 **NATIVE-ONLY**，原因分别是无 macOS runner /
+无树内 darwin TUN，以及无 Windows runner / `wintun.dll`。Android 作为第四个
+target 同样是模拟验证，设备侧 `VpnService.establish()` 未执行。
 
 ## 2. 环境与通用命令
 

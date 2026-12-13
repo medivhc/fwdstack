@@ -12,7 +12,8 @@
 > IPv6 对照矩阵扩到 linux/darwin/android 三套 target，并补 UDPv6 零校验和与
 > TCPv6 坏校验和拒绝用例；P33 把 IPv6 三条套件的 target 扩到
 > linux/darwin/android/windows 四套，补 ICMPv6 packet-too-big 与 UDPv6 坏长度
-> 拒绝用例。
+> 拒绝用例；P35 收口 IPv6 协议矩阵，逐用例标注 Linux/macOS/Windows 验证状态、
+> 未原生验证原因，并要求每个 target 的 10 个用例精确齐全。
 > 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -209,8 +210,9 @@ headroom）这一平台差异；P32 增加 android（无 headroom，VpnService �
 P33 增加 windows（无 headroom，Wintun 整包语义），四侧签名一旦分叉即说明
 宿主机 GOOS、syscall 或 buffer 偏移泄漏进了 IPv6 数据面。
 `scripts/smoke-xplat.sh` 会额外运行该用例并解析
-linux/darwin/android/windows 叶子，任一 IPv6 协议少于 2 条或四个边界用例缺失
-即失败。
+linux/darwin/android/windows 叶子：每个 target 必须精确出现 ICMPv6 3 条、
+UDPv6 4 条、TCPv6 3 条（共 40 条叶子），任一 target 缺用例或四个边界用例缺失
+即失败。逐用例的平台验证状态见 §3.9。
 
 ### 3.6 P31 核心 API 端点契约
 
@@ -271,6 +273,65 @@ target/协议检查至少 2 条叶子，并显式要求
 `ICMPv6/packet-too-big`、`UDPv6/zero-checksum-rejected`、
 `UDPv6/bad-length-rejected`、`TCPv6/bad-checksum-rejected` 在四套 target 下
 都存在。
+
+### 3.9 P35 IPv6 矩阵收口：三平台状态
+
+§3.5 的 10 个用例由同一份表驱动，但“四 target 全绿”不等同于四个操作系统都
+原生执行过。P35 把状态逐用例写清，并把 `scripts/smoke-xplat.sh` 的检查从
+“每协议 ≥2 条”收紧为每个 target 的精确用例数：
+
+| 协议 | 用例 | 每个 target 期望 |
+|---|---|---:|
+| ICMPv6 | `echo-reply`、`checksum-rejected`、`packet-too-big` | 3 |
+| UDPv6 | `datagram-roundtrip`、`bad-checksum-rejected`、`zero-checksum-rejected`、`bad-length-rejected` | 4 |
+| TCPv6 | `handshake-tuple`、`mss-segmentation`、`bad-checksum-rejected` | 3 |
+
+```sh
+# 10 用例 × 4 target = 40 条叶子；缺任何一条即失败
+go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+```
+
+状态标记：
+
+- **PASS**：本机 Linux 原生执行并通过；
+- **PASS(SIM)**：由 Linux 上的模拟 target 执行，验证纯 Go 数据面、校验和与
+  buffer/headroom 语义一致；不代表目标 OS 原生执行；
+- **NATIVE-ONLY**：必须在目标 OS 原生执行，本轮未执行（原因见下）。
+
+| 协议 / 用例 | Linux（本机） | macOS | Windows |
+|---|---|---|---|
+| ICMPv6 / `echo-reply` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| ICMPv6 / `checksum-rejected` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| ICMPv6 / `packet-too-big` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| UDPv6 / `datagram-roundtrip` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| UDPv6 / `bad-checksum-rejected` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| UDPv6 / `zero-checksum-rejected` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| UDPv6 / `bad-length-rejected` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| TCPv6 / `handshake-tuple` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| TCPv6 / `mss-segmentation` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+| TCPv6 / `bad-checksum-rejected` | **PASS** | **PASS(SIM)** | **PASS(SIM)** |
+
+平台级结论：
+
+| 平台 | 矩阵签名 | 原生执行 | 说明 |
+|---|---|---|---|
+| Linux | **PASS** 10/10 | **PASS** | 本机原生执行，40/40 target 叶子 PASS |
+| macOS | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 本轮无 macOS 运行器；仓库未实现 darwin TUN/NetworkExtension，只能验证纯 Go 数据面 |
+| Windows | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 本轮无 Windows 运行器与 `wintun.dll`，未验证真实 Wintun 适配器/权限/ring I/O |
+| Android（附加 target） | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 本轮无设备/模拟器；CI 仅编译，`VpnService.establish()` 与 fd 生命周期需设备验收 |
+
+未验证项与原因：
+
+1. **macOS 原生执行**：没有 macOS 机器/runner 参与本轮；`tunio.Open` 在 darwin
+   返回明确的不支持错误，真实 TUN 收发属于后续 NetworkExtension 工作。因此
+   macOS 只证明与 linux 的签名一致，不证明原生网卡路径。
+2. **Windows 原生执行**：没有 Windows runner 与同架构 `wintun.dll`；Wintun
+   适配器创建、管理员权限、DLL 加载和 ring I/O 仍需按
+   [xplat-smoke.md](xplat-smoke.md) 的 WIN-06 手工清单在 Windows 上验收。
+3. **Android 真机**：没有设备/模拟器；`VpnService.establish()`、网络切换与
+   共享 fd 生命周期未在本轮执行，CI 只验证交叉编译和 linux/android 共享契约。
+4. **矩阵边界**：只覆盖单包 ICMPv6/UDPv6/TCPv6 与固定 MTU/长度边界，不含
+   IPv6 分片重组、真实网卡吞吐、NAT/conntrack（仍为 stub）或生产流量。
 
 ## 4. 未覆盖边界
 

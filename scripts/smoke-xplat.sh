@@ -70,10 +70,12 @@ if ! DARWIN_MATRIX6=$(CGO_ENABLED=0 go test -short -count=1 -v \
 fi
 printf '%s\n' "$DARWIN_MATRIX6"
 for target in linux darwin android windows; do
-    for protocol in ICMPv6 UDPv6 TCPv6; do
+    for spec in ICMPv6:3 UDPv6:4 TCPv6:3; do
+        protocol=${spec%%:*}
+        want=${spec##*:}
         count=$(grep -c -- "--- PASS: TestXplatIPv6ProtocolMatrix/${protocol}/.*/${target}" <<<"$DARWIN_MATRIX6" || true)
-        if ((count < 2)); then
-            echo "smoke-xplat: ${target}/${protocol} matrix leaves = ${count}, want at least 2" >&2
+        if ((count != want)); then
+            echo "smoke-xplat: ${target}/${protocol} matrix leaves = ${count}, want exactly ${want}" >&2
             exit 1
         fi
     done
@@ -86,7 +88,7 @@ for case in ICMPv6/packet-too-big UDPv6/zero-checksum-rejected UDPv6/bad-length-
         }
     done
 done
-echo "smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android+windows)"
+echo "smoke-xplat: IPv6 profile matrix OK (10 cases x 4 targets = 40 leaves)"
 
 echo "smoke-xplat: darwin binaries (arm64 + amd64 identity and backend isolation)"
 for arch in arm64 amd64; do
