@@ -7,6 +7,14 @@ versioning; dates are UTC.
 
 ### Added
 
+- P39 UDP 基准回归复测与边界补强：在 `origin/main@9aaec9b` 上以同机交替
+  P38 对照复跑 `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`；
+  12 项吞吐最大变慢 +6.1%，p50 最大 +2.9%，p99 的 64 B egress 短样本抖动
+  经 30 样本复核为 +2.3%/+5.6%，无稳定 >10% 回归，未修改生产数据面。
+  新增 `TestDeliverZeroLengthPayload`（IPv4/IPv6）、
+  `TestDeliverMaxIPv4Payload`（65,507 B）、`TestWriteToZeroLengthPayload`
+  与 `TestReadFromZeroLengthBuffer` 四个边界测试。方法与完整对照表见
+  `docs/benchmarks.md` §30。
 - P39 文档迭代：把根 README 重排为部署旅程（概览/能力 → 前置条件 → 快速开始
   → 配置 → 启动/部署 → 验证 → 运维/故障排查 → 参考），并修正构建与平台身份
   命令统一使用 `CGO_ENABLED=0`。在 `origin/main@91fc152` 上复核

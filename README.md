@@ -17,7 +17,8 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > 104 ns；W-40/P15 增加 Windows Wintun、Android VpnService fd、跨平台冒烟和
 > 三平台安装文档；P37 把路由索引改成 32/128 位网络序整数键并按前缀长度分桶，
 > 1024 条规则下纯 Lookup 降到 25/36 ns（IPv4/IPv6）；P38 补齐 UDP
-> deliver-read/egress 的 IPv4/IPv6 吞吐与时延基准。
+> deliver-read/egress 的 IPv4/IPv6 吞吐与时延基准；P39 以同机配对复测确认
+> 无稳定 >10% 回归，并补零长度、最大 IPv4 payload 与空缓冲边界测试。
 > 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > 只有接口和类型的 stub。**当前版本还不能作为完整的转发守护进程运行，但已经
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
@@ -496,7 +497,7 @@ sudo ./scripts/release-e2e.sh
 
 | 报告 / 产物 | 内容 |
 |---|---|
-| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29） |
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29），P39 对 §29 做同机配对复测并补零长度/最大 payload/空缓冲边界（§30） |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
 | [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟，P33 扩到四 target 并补 Packet Too Big/坏长度用例，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径，P38 补 UDP 长度/填充边界用例，P39 复验 11 个顶层用例/208 个 RUN 节点 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |

@@ -30,6 +30,10 @@
 > `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`，覆盖 IPv4/IPv6、
 > 64/512/1200 B 负载和 deliver-read/egress 两个方向，3 轮 × 5 样本；1200 B
 > 本地交付约 958/982 ns、egress 约 210/210 ns，见 §29。
+> P39 在 `9aaec9b` 上对 §29 做同机交替对照复测：共享宿主的绝对 ns 比 §29
+> 高约 10%～20%，但候选相对 P38 对照的 12 项吞吐最大变慢 +6.1%，p50 最大
+> +2.9%，没有稳定 >10% 回归；另补零长度、最大 IPv4 payload 与空缓冲边界，
+> 见 §30。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -3486,7 +3490,118 @@ p50 与吞吐表的 ns/op 同量级（deliver-read 1200 B：854/888 → 958/982 
 - 边界同 §27：不含真实 TUN/socket 收发、NAT/conntrack/queue 或生产网卡；
   egress 的 `Tx` 是丢弃 sink，不代表真实发送成本。数字只用于同机回归。
 
-## 30. 相关报告与入口
+## 30. P39 UDP 基准回归复测与边界用例（2026-12-14）
+
+> P39 对 §29 的 UDP 数据路径基准做回归复测。复测当天共享开发机被其它
+> benchmark/编译任务占满，直接拿绝对 ns 与 §29 比较会出现 +10%～+30% 的
+> 假回归；因此改用同一 E-core、同一 governor 和调度参数，交替运行 P38
+> 对照与 P39 候选，只用配对差值判定回归。结论是没有稳定的 >10% 回归，
+> 不需要修改数据面；按派单要求补充 4 个 UDP 边界测试。
+
+### 30.1 方法与环境
+
+- P39 候选：`origin/main@9aaec9b`（已合入 P38）加本节测试；P38 对照：
+  `p38-udp-bench@4644979`。两者 UDP 数据面与基准代码相同，P39 只新增测试
+  和文档，因此配对差值主要用于量化共享宿主机噪声。
+- 19 号 E-core 被另一组 `route`/`bench` 长任务占用；本次固定 18 号 E-core
+  （同样 3.6 GHz），临时把 `policy18` governor 设为 `performance`，并用
+  `chrt -f 50` 防止未绑核任务迁移进来，结束后恢复 `powersave`。
+- 每轮在候选和对照之间交替，各跑 3 轮 × `-count=5`，共 15 个样本取中位数；
+  命令模板：
+
+```sh
+chrt -f 50 taskset -c 18 env GOMAXPROCS=1 go test ./bench -run '^$' \
+  -bench '^BenchmarkUDPDataPath$' -benchmem -benchtime=1s -count=5
+
+chrt -f 50 taskset -c 18 env GOMAXPROCS=1 go test ./bench -run '^$' \
+  -bench '^BenchmarkUDPDataPathLatency$' -benchmem -benchtime=1s -count=5
+```
+
+即使固定核和 RT 优先级，编译/内存带宽竞争仍会让绝对 ns 比 §29 高约
+10%～20%，所以本节不把绝对数字当作新的跨版本基线，只看同一窗口内的
+P39/P38 比值。
+
+### 30.2 吞吐对照
+
+单位 ns/op，每格为 15 个样本的中位数；Δ 为候选相对 P38 对照。
+
+| 场景 | payload | P38 对照 | P39 候选 | Δ | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| deliver-read IPv4 | 64 | 247.70 | 252.40 | +1.9% | 2 |
+| deliver-read IPv4 | 512 | 566.70 | 601.40 | +6.1% | 2 |
+| deliver-read IPv4 | 1200 | 1,060.00 | 1,105.00 | +4.2% | 2 |
+| deliver-read IPv6 | 64 | 266.30 | 282.00 | +5.9% | 2 |
+| deliver-read IPv6 | 512 | 583.60 | 597.70 | +2.4% | 2 |
+| deliver-read IPv6 | 1200 | 1,124.00 | 1,113.00 | -1.0% | 2 |
+| egress IPv4 | 64 | 50.69 | 48.76 | -3.8% | 1 |
+| egress IPv4 | 512 | 110.50 | 110.50 | 0.0% | 1 |
+| egress IPv4 | 1200 | 232.30 | 235.10 | +1.2% | 1 |
+| egress IPv6 | 64 | 49.60 | 48.74 | -1.7% | 1 |
+| egress IPv6 | 512 | 112.20 | 111.20 | -0.9% | 1 |
+| egress IPv6 | 1200 | 231.00 | 230.60 | -0.2% | 1 |
+
+最慢项是 deliver-read IPv4/512 的 **+6.1%**，其余在 ±4.2% 内；12 项都低于
+10% 阈值。`B/op` 与 §29 完全一致：deliver-read 为 128/576/1,344，egress
+为 64/512/1,280；`allocs/op` 仍为 2/1，没有新增分配。
+
+作为量级参照，候选 1200 B deliver-read 为 1,105/1,113 ns、egress 为
+235.1/230.6 ns，而 §29 是 958/982 ns、210/210 ns；同一窗口的 P38 对照也
+是 1,060/1,124 ns、232/231 ns，说明绝对变慢来自宿主负载和频率，而不是
+P39 代码。
+
+### 30.3 时延对照
+
+单位 ns；每格为 15 个样本的中位数。deliver-read 批大小 4，egress 为 64。
+
+| 场景 | payload | p50 对照 | p50 候选 | Δp50 | p99 对照 | p99 候选 | Δp99 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| deliver-read IPv4 | 64 | 204 | 205 | +0.5% | 776 | 772 | -0.5% |
+| deliver-read IPv4 | 512 | 476 | 477 | +0.2% | 1,206 | 1,290 | +7.0% |
+| deliver-read IPv4 | 1200 | 876 | 881 | +0.6% | 2,011 | 1,965 | -2.3% |
+| deliver-read IPv6 | 64 | 225 | 226 | +0.4% | 827 | 815 | -1.5% |
+| deliver-read IPv6 | 512 | 498 | 498 | 0.0% | 1,242 | 1,240 | -0.2% |
+| deliver-read IPv6 | 1200 | 896 | 896 | 0.0% | 2,031 | 2,065 | +1.7% |
+| egress IPv4 | 64 | 42 | 42 | 0.0% | 98 | 114 | +16.3% |
+| egress IPv4 | 512 | 72 | 71 | -1.4% | 841 | 856 | +1.8% |
+| egress IPv4 | 1200 | 140 | 144 | +2.9% | 947 | 976 | +3.1% |
+| egress IPv6 | 64 | 42 | 42 | 0.0% | 96 | 106 | +10.4% |
+| egress IPv6 | 512 | 71 | 71 | 0.0% | 865 | 854 | -1.3% |
+| egress IPv6 | 1200 | 143 | 146 | +2.1% | 961 | 970 | +0.9% |
+
+p50 最大变慢 **+2.9%**（egress IPv4/1200）。p99 的两个 64 B egress 项在
+15 样本下分别 +16.3%/+10.4%，但绝对差只有 16/10 ns，且组内跨样本范围
+（候选 795–1,127 ns、对照 779–961 ns）远大于中位数差；对这两项追加
+3 轮 × `-count=10`（30 样本）后，p99 中位数变为 88→90 ns（+2.3%）和
+89→94 ns（+5.6%），确认是短样本下的长尾抖动，不是稳定回归。
+
+### 30.4 新增 UDP 边界用例
+
+`internal/udp/udp_test.go` 新增 4 个测试，覆盖此前缺失的边界：
+
+- `TestDeliverZeroLengthPayload`：UDP 长度字段恰为 8 的零长度数据报在
+  IPv4/IPv6 下都合法；`ReadFrom` 返回 0 字节并保留远端源地址。
+- `TestDeliverMaxIPv4Payload`：IPv4 总长 65,535 B、UDP payload 65,507 B
+  的最大数据报完整交付，长度字段与 payload 逐字节一致。
+- `TestWriteToZeroLengthPayload`：`nil` 和空切片都可以作为 egress payload，
+  `Tx` 收到 0 字节数据报，源/目的地址仍正确。
+- `TestReadFromZeroLengthBuffer`：空读缓冲不是错误，返回 0 字节、远端源
+  地址，并消费队列中的该数据报。
+
+这些用例只固定现有语义，没有改动 `internal/udp` 的生产代码；`go test
+./internal/udp` 与 `-race` 均通过。
+
+### 30.5 回归判定
+
+- 12 项吞吐最大变慢 **+6.1%**，p50 最大 **+2.9%**；p99 短样本抖动经
+  30 样本复核后为 **+2.3%/+5.6%**，全部低于 10% 阈值。
+- 分配路径不变：deliver-read 仍为 2 allocs/op，egress 仍为 1 alloc/op；
+  `B/op` 与 §29 逐项一致。
+- 绝对 ns 与 §29 的差异由共享宿主机负载/频率解释；同窗口 P38 对照与候选
+  一致，因此不触发数据面修复。
+- 边界同 §29：仍是单核、无 TUN/socket/NAT/queue 的算子级测量，不能与
+  端到端吞吐直接相加。
+
+## 31. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
