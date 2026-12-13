@@ -38,6 +38,22 @@ func icmpv4EchoRequest(id, seq uint16, payload []byte) []byte {
 	return msg
 }
 
+// icmpv6EchoRequest builds an ICMPv6 echo request. Unlike ICMPv4, the checksum
+// covers the IPv6 pseudo-header, and a computed zero is encoded as 0xffff.
+func icmpv6EchoRequest(src, dst netip.Addr, id, seq uint16, payload []byte) []byte {
+	msg := make([]byte, 8+len(payload))
+	msg[0] = 128 // echo request
+	binary.BigEndian.PutUint16(msg[4:6], id)
+	binary.BigEndian.PutUint16(msg[6:8], seq)
+	copy(msg[8:], payload)
+	sum := ip.L4Checksum(src, dst, 58, msg)
+	if sum == 0 {
+		sum = 0xffff
+	}
+	binary.BigEndian.PutUint16(msg[2:4], sum)
+	return msg
+}
+
 func udpSegment(src, dst netip.AddrPort, payload []byte) []byte {
 	seg := make([]byte, 8+len(payload))
 	binary.BigEndian.PutUint16(seg[0:2], src.Port())
@@ -169,6 +185,104 @@ func BenchmarkUDPLocalDeliverIPv4(b *testing.B) {
 	}
 
 	in := buildIPv4(remote.Addr(), local.Addr(), 17, udpSegment(remote, local, payload))
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		b.Fatalf("Parse: %v", err)
+	}
+	out := make([]byte, len(payload))
+
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		handled, err := m.Deliver(in, info)
+		if err != nil || !handled {
+			b.Fatalf("Deliver = %v, %v", handled, err)
+		}
+		n, _, err := ep.ReadFrom(out)
+		if err != nil {
+			b.Fatalf("ReadFrom: %v", err)
+		}
+		if n != len(payload) {
+			b.Fatalf("ReadFrom read %d bytes, want %d", n, len(payload))
+		}
+	}
+}
+
+// BenchmarkICMPv6Echo measures the ICMPv6 local counterpart of
+// BenchmarkICMPEchoIPv4: parse the IPv6 packet, validate the pseudo-header
+// checksum and build an echo reply with the mirrored tuple.
+func BenchmarkICMPv6Echo(b *testing.B) {
+	src := netip.MustParseAddr("2001:db8:ffff::10")
+	dst := netip.MustParseAddr("2001:db8::1")
+	payload := fill(56, 4)
+	req := buildIPv6(src, dst, 58, icmpv6EchoRequest(src, dst, 0x1234, 7, payload))
+	info, err := ip.Parse(req.Bytes())
+	if err != nil {
+		b.Fatalf("Parse: %v", err)
+	}
+	h := icmp.NewHandler(icmp.Config{
+		Rate:  1 << 30,
+		Burst: 1 << 30,
+		Now:   func() int64 { return int64(time.Second) },
+	}, discardICMPTx{})
+
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		handled, err := h.Handle(req, info, int64(time.Second))
+		if err != nil || !handled {
+			b.Fatalf("Handle = %v, %v", handled, err)
+		}
+	}
+}
+
+// BenchmarkICMPv6Error measures ICMPv6 error generation for a TTL/hop-limit
+// exceeded event, quoting the triggering UDPv6 datagram.
+func BenchmarkICMPv6Error(b *testing.B) {
+	src := netip.MustParseAddr("2001:db8:ffff::10")
+	dst := netip.MustParseAddr("2001:db8::1")
+	orig := buildIPv6(src, dst, 17, udpSegment(
+		netip.AddrPortFrom(src, 12345),
+		netip.AddrPortFrom(dst, 443),
+		fill(1200, 5),
+	))
+	info, err := ip.Parse(orig.Bytes())
+	if err != nil {
+		b.Fatalf("Parse: %v", err)
+	}
+	h := icmp.NewHandler(icmp.Config{
+		Rate:  1 << 30,
+		Burst: 1 << 30,
+		Now:   func() int64 { return int64(time.Second) },
+	}, discardICMPTx{})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := h.SendError(icmp.ErrTimeExceeded, orig, info, 0); err != nil {
+			b.Fatalf("SendError: %v", err)
+		}
+	}
+}
+
+// BenchmarkUDPLocalDeliverIPv6 measures the IPv6 local UDP path: validate the
+// mandatory pseudo-header checksum, look up the bound endpoint, copy the
+// payload into its receive queue and read it back out.
+func BenchmarkUDPLocalDeliverIPv6(b *testing.B) {
+	local := netip.MustParseAddrPort("[2001:db8::1]:5353")
+	remote := netip.MustParseAddrPort("[2001:db8:ffff::10]:12345")
+	payload := fill(1200, 6)
+
+	m := udp.NewMux(udp.Config{}, discardUDPTx{})
+	defer m.Close()
+	ep, err := m.Bind(local)
+	if err != nil {
+		b.Fatalf("Bind: %v", err)
+	}
+
+	in := buildIPv6(remote.Addr(), local.Addr(), 17, udpSegment(remote, local, payload))
 	info, err := ip.Parse(in.Bytes())
 	if err != nil {
 		b.Fatalf("Parse: %v", err)

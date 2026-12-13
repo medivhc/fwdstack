@@ -298,3 +298,61 @@ func BenchmarkForwardIPv6Scaling(b *testing.B) {
 		})
 	}
 }
+
+// buildIPv6WithExtensions serializes an IPv6 packet whose transport segment is
+// preceded by a hop-by-hop and a destination-options header. Both are 8 bytes
+// (hdr ext len = 0). The caller supplies the IPv6 pseudo-header checksum, which
+// is independent of the extension chain.
+func buildIPv6WithExtensions(src, dst netip.Addr, proto uint8, l4 []byte) *pkt.Buffer {
+	const ext = 16 // two 8-byte extension headers
+	raw := make([]byte, 40+ext+len(l4))
+	raw[0] = 0x60
+	binary.BigEndian.PutUint16(raw[4:6], uint16(ext+len(l4)))
+	raw[6] = 0 // hop-by-hop options
+	raw[7] = 64
+	s, d := src.Unmap().As16(), dst.Unmap().As16()
+	copy(raw[8:24], s[:])
+	copy(raw[24:40], d[:])
+	raw[40] = 60    // next: destination options
+	raw[41] = 0     // hdr ext len: (0+1)*8 bytes
+	raw[48] = proto // next transport protocol
+	raw[49] = 0
+	copy(raw[40+ext:], l4)
+	return &pkt.Buffer{B: raw, Len: len(raw)}
+}
+
+// BenchmarkForwardIPv6ExtensionHeader measures the IPv6 forwarding decision
+// when the packet carries a two-header extension chain. It exercises the
+// extension walk in ip.Parse in addition to the hop-limit update and 128-bit
+// longest-prefix lookup used by BenchmarkForwardIPv6Scaling.
+func BenchmarkForwardIPv6ExtensionHeader(b *testing.B) {
+	rules := 1024
+	tbl, dst := forwardBenchTableV6(b, rules)
+	src := netip.MustParseAddr("2001:db8:ffff::10")
+	payload := fill(forwardBenchPayload, 0x7c)
+	base := buildIPv6WithExtensions(src, dst, 17, udpSegment(
+		netip.AddrPortFrom(src, 12345),
+		netip.AddrPortFrom(dst, 443),
+		payload,
+	))
+	info, err := ip.Parse(base.Bytes())
+	if err != nil {
+		b.Fatalf("Parse: %v", err)
+	}
+	if info.IHL != 56 || info.Proto != 17 {
+		b.Fatalf("Parse: IHL=%d proto=%d, want 56/17", info.IHL, info.Proto)
+	}
+	want, ok := tbl.Lookup(dst)
+	if !ok {
+		b.Fatalf("Lookup(%v) failed", dst)
+	}
+
+	b.SetBytes(int64(base.Len))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !forwardBenchStepV6(base, tbl, want) {
+			b.Fatal("forwarding decision failed")
+		}
+	}
+}
