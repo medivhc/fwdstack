@@ -1,15 +1,16 @@
 # fwdstack 文档索引
 
 > 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明；
-> P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）。
-> 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
-> 场景索引其余文档与验收报告。
+> P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）；P32 按用户旅程重排根
+> README（安装→首连→核心场景→排障）并为每个 CLI 模式补充示例。
+> 根目录 [README](../README.md) 提供产品定位、用户旅程（安装→首连→核心场景→
+> 排障）、能力矩阵与已知限制；本页按使用场景索引其余文档与验收报告。
 
 ## 1. 入门与配置
 
 | 文档 | 内容 |
 |---|---|
-| [../README.md](../README.md) | 产品定位、当前能力矩阵、快速开始与已知限制 |
+| [../README.md](../README.md) | 产品定位、用户旅程（安装→首连→核心场景→排障）、能力矩阵与已知限制 |
 | [INSTALL.md](INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
 | [api-contract.md](api-contract.md) | 核心 API 端点表、退出码、输出流向、配置严格性与兼容规则 |
