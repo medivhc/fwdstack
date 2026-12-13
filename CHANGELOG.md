@@ -12,6 +12,10 @@ versioning; dates are UTC.
   handshake/MSS），在 linux（10 B virtio-net headroom）与 darwin（无 headroom）
   下各跑一次并比较归一化签名，两侧必须完全一致；`docs/CONTRACT-MATRIX.md`
   增补对照矩阵表、签名示例与运行方式。
+- P22 IPv6 跨平台契约：新增 `TestXplatIPv6LayeredForwardingContract`，在
+  linux/darwin 两套 target 下固定 ICMPv6 echo reply、UDPv6 本地交付/egress
+  归属、TCPv6 握手/流回环各 2 条断言，覆盖 IPv6 伪首部校验和与 UDP 校验和
+  `0xffff` 编码；`scripts/smoke-xplat.sh` 同步检查 IPv6 每层通过数 >= 2。
 - P21 跨平台冒烟清单：新增 `docs/xplat-smoke.md`，按 Linux/macOS/Windows
   分层列出构建、平台身份、ICMP/UDP/TCP 契约、适配层、真实 TUN/Wintun 与目标
   编译用例，记录 Linux 本机（root + `/dev/net/tun`）全部通过的结果，并明确
