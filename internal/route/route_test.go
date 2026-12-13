@@ -397,6 +397,78 @@ func TestLookupMatchesLinearReference(t *testing.T) {
 	}
 }
 
+// TestLookupIndexLengthAndFamilyIsolation locks the compact index invariants:
+// the same masked address can exist at multiple prefix lengths, IPv4 and IPv6
+// defaults may coexist, and a 4-in-6 prefix never shadows a plain IPv4 route.
+func TestLookupIndexLengthAndFamilyIsolation(t *testing.T) {
+	tbl := New()
+	for _, dst := range []string{
+		"0.0.0.0/0",
+		"10.0.0.0/8",
+		"10.0.0.0/24",
+		"10.1.0.0/16",
+		"192.0.2.0/24",
+		"198.51.100.7/32",
+		"::/0",
+		"2001:db8::/32",
+		"2001:db8:1::/64",
+		"::ffff:10.0.0.0/120",
+		"2001:db8:1::1/128",
+	} {
+		if err := tbl.Add(r(dst, "", "", 1, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		dst  string
+		want string
+	}{
+		{"10.0.0.0", "10.0.0.0/24"},         // same masked key as /8, longer wins
+		{"10.0.1.1", "10.0.0.0/8"},          // /24 does not cover 10.0.1.1
+		{"10.1.2.3", "10.1.0.0/16"},         // middle length wins
+		{"203.0.113.9", "0.0.0.0/0"},        // IPv4 default
+		{"198.51.100.7", "198.51.100.7/32"}, // IPv4 host route
+		{"2001:db8:1::1", "2001:db8:1::1/128"},
+		{"2001:db8:1::2", "2001:db8:1::/64"},
+		{"2001:db8:2::1", "2001:db8::/32"},
+		{"2001:db9::1", "::/0"}, // IPv6 default does not match IPv4 default
+		{"::ffff:10.0.0.9", "::ffff:10.0.0.0/120"},
+	}
+	for _, tc := range cases {
+		got, ok := tbl.Lookup(netip.MustParseAddr(tc.dst))
+		if !ok || got.Dst.String() != tc.want {
+			t.Errorf("Lookup(%s) = %v, %v; want %s", tc.dst, got.Dst, ok, tc.want)
+		}
+	}
+}
+
+// TestLookupIndexZeroAllocs keeps the packet-path index allocation-free for
+// both address families and for mixed prefix lengths.
+func TestLookupIndexZeroAllocs(t *testing.T) {
+	tbl := New()
+	for _, dst := range []string{
+		"0.0.0.0/0", "10.0.0.0/8", "10.1.0.0/16", "10.1.2.0/24", "192.0.2.7/32",
+		"::/0", "2001:db8::/32", "2001:db8:1::/64", "2001:db8:1::1/128",
+	} {
+		if err := tbl.Add(r(dst, "", "", 1, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v4 := netip.MustParseAddr("10.1.2.3")
+	v6 := netip.MustParseAddr("2001:db8:1::2")
+	if got := testing.AllocsPerRun(1000, func() {
+		if _, ok := tbl.Lookup(v4); !ok {
+			t.Fatal("IPv4 lookup failed")
+		}
+		if _, ok := tbl.Lookup(v6); !ok {
+			t.Fatal("IPv6 lookup failed")
+		}
+	}); got != 0 {
+		t.Fatalf("Lookup allocated %v times per run", got)
+	}
+}
+
 // TestLookupMappedIPv6IsNotIPv4 preserves the pre-index semantics: an
 // IPv4-mapped IPv6 address has a 128-bit BitLen and must not match an IPv4
 // prefix, even though a human might expect it to.
