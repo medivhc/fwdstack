@@ -8,7 +8,8 @@
 > 条叶子），并把三平台状态与部署边界同步到 `DEPLOYMENT.md` §2.1。P41 把扩展
 > 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限；
 > FS-iter(A) 在 `ec3fb85` 上再扩到 12 个扩展头用例（48 叶子）与 13 个协议
-> 矩阵用例（52 叶子），三层保持 24。本文说明三个
+> 矩阵用例（52 叶子），三层保持 24；P42 再补 6 条协议边界与 2 条扩展头分片
+> 时序用例，协议矩阵 76、扩展头 56 条目标叶子。本文说明三个
 > 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
@@ -26,7 +27,7 @@
 “数据面可用”指 `tunio.Device` 已能收发完整 IP 包；`forward`、`conntrack`、`nat`、
 `portmap` 仍是仓库级别未完成的模块，不因平台支持而变成生产可用。
 IPv6 数据面的逐用例三平台状态见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
-§3.9–§3.11，部署侧边界见 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1。
+§3.9–§3.14，部署侧边界见 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1。
 
 ## 2. 最小验证
 

@@ -23,7 +23,9 @@
 > 扩展头叶子由 24 增至 28（§3.12）；FS-iter(A) 在 `ec3fb85` 上把扩展头套件
 > 扩到 12 个用例/target（AH 长度、混合链、fragment-after-ext、no-next-header、
 > 截断 AH），协议矩阵每协议新增一条“扩展头承载”端到端用例，矩阵/扩展头叶子
-> 达到 52/48，三层保持 24（§3.13）。
+> 达到 52/48，三层保持 24（§3.13）；P42 在 `9af2af0` 上新增 6 条协议边界与
+> 2 条扩展头分片时序用例，协议矩阵 19 个用例/target（76 叶子）、扩展头 14 个
+> （56 叶子），三层保持 24（§3.14）。
 > 日期：2026-12-14
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -484,6 +486,43 @@ payload；TCP 用例在三次握手注入时统一加 8 B 目的选项头。
 
 ```sh
 CGO_ENABLED=0 go test ./internal/contracts -run Xplat -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
+./scripts/smoke-xplat.sh
+```
+
+### 3.14 P42 IPv6 协议与扩展头交叉补测（2026-12-14）
+
+分支 `p42-contract-iter`，基于 `origin/main@9af2af0`；只新增契约测试、冒烟
+计数与文档，不改生产代码。linux/darwin/android/windows 四套 target 继续在
+Linux 主机上以对应 headroom 执行（darwin/android/windows 为 PASS(SIM)）。
+
+新增 8 个用例（每个用例 × 4 target）：
+
+| 套件 / 用例 | 覆盖点 |
+|---|---|
+| `ICMPv6/echo-reply-consumed` | 入站 type 129 被本地消费，不生成新 reply |
+| `ICMPv6/short-echo-rejected` | 4 B ICMPv6 短包 `handled=true` + `ErrMalformed`，不回复 |
+| `UDPv6/zero-length-datagram` | UDP 长度字段=8 的空载荷可交付，`ReadFrom` 返回 0 字节与远端地址，空载荷 egress 仍生成 1 个数据报 |
+| `UDPv6/length-below-header-rejected` | UDP 长度 7（小于 8 B 头）返回 `ErrMalformed`，无 egress |
+| `TCPv6/data-offset-rejected` | data offset=4（小于最小 5）返回 `native.ErrMalformed` |
+| `TCPv6/fragment-direct-inject-rejected` | 首片 TCP 直接 `Inject` 返回 `native.ErrFragment`，必须先重组 |
+| `fragment-before-dest-options` | fragment 头在前、目的选项在后的首片，仍能定位 UDP 与校验和 |
+| `non-first-fragment-opaque-payload` | 非首片在 fragment 头后停止遍历，后续字节保持不透明 |
+
+| 套件 | 用例/target | linux | darwin | android | windows | 叶子合计 |
+|---|---:|---|---|---|---|---|
+| IPv6 协议矩阵 | 19 | 19/19 | 19/19 | 19/19 | 19/19 | **76/76 PASS** |
+| IPv6 三层转发 | 6 | 6/6 | 6/6 | 6/6 | 6/6 | **24/24 PASS** |
+| IPv6 扩展头 | 14 | 14/14 | 14/14 | 14/14 | 14/14 | **56/56 PASS** |
+
+`smoke-xplat.sh` 同步收紧：协议矩阵要求每 target 精确 ICMPv6 6 + UDPv6 7 +
+TCPv6 6，共 19 条；扩展头从 12 条改为精确 14 条，并逐条校验新增的两个分片
+时序叶子。
+
+复验命令：
+
+```sh
 CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
 CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
 ./scripts/smoke-xplat.sh

@@ -67,16 +67,16 @@ ls -l /dev/net/tun
 ### 2.1 IPv6 平台状态与部署边界
 
 IPv6 数据面的契约状态与“目标 OS 原生执行”是两件事，部署前按平台区分
-（逐用例矩阵与复验见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.11）：
+（逐用例矩阵与复验见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.14）：
 
-| 平台 | IPv6 矩阵（10 用例） | 原生执行 | 部署含义 |
+| 平台 | IPv6 协议矩阵（19 用例） | 原生执行 | 部署含义 |
 |---|---|---|---|
-| Linux | **PASS** 10/10 | **PASS** | 可在本机部署 IPv6 透传；TUN 后端与数据面算子在本机原生执行 |
-| Windows | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 需要同架构 `wintun.dll` 与管理员权限；上线前按 [xplat-smoke.md](xplat-smoke.md) §3.4 完成 WIN-06 真机验收 |
-| Android | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 只能以库形式嵌入：把 `VpnService.establish()` 的 fd 交给 `tunio.FromVpnService`，网络重建用 `ReplaceFD`；需真机验收 fd 生命周期 |
-| macOS | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 仓库未实现 darwin TUN/NetworkExtension；当前只验证构建与纯 Go 数据面契约，不能部署原生 TUN |
+| Linux | **PASS** 19/19 | **PASS** | 可在本机部署 IPv6 透传；TUN 后端与数据面算子在本机原生执行 |
+| Windows | **PASS(SIM)** 19/19 | **NATIVE-ONLY** | 需要同架构 `wintun.dll` 与管理员权限；上线前按 [xplat-smoke.md](xplat-smoke.md) §3.4 完成 WIN-06 真机验收 |
+| Android | **PASS(SIM)** 19/19 | **NATIVE-ONLY** | 只能以库形式嵌入：把 `VpnService.establish()` 的 fd 交给 `tunio.FromVpnService`，网络重建用 `ReplaceFD`；需真机验收 fd 生命周期 |
+| macOS | **PASS(SIM)** 19/19 | **NATIVE-ONLY** | 仓库未实现 darwin TUN/NetworkExtension；当前只验证构建与纯 Go 数据面契约，不能部署原生 TUN |
 
-复验命令（Linux 本机；10 用例 × 4 target = 40 条叶子）：
+复验命令（Linux 本机；19 用例 × 4 target = 76 条叶子）：
 
 ```sh
 CGO_ENABLED=0 go test ./internal/contracts \

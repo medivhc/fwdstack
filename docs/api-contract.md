@@ -4,6 +4,7 @@
 > `cmd/fwdstack/cli_contract_test.go` 与 `internal/config` 的断言收敛成一张
 > 可按 ID 引用的端点表，并补齐此前未固定的结构约束。本文是该表的文字版；
 > `cmd/fwdstack/api_contract_test.go` 是可执行版，二者必须同步修改。
+> P42 在 §11 增补 IPv6 数据面契约套件的交叉入口与计数。
 
 ## 1. 范围与稳定性承诺
 
@@ -161,3 +162,19 @@ go test ./internal/config ./cmd/fwdstack -count=1
 Linux/amd64、go1.23.1 本机实跑：15/15 进程级、10/10 库级通过；完整
 `go test ./...` 与 `./scripts/smoke-xplat.sh` 通过。其他平台由交叉编译和
 [PLATFORMS.md](PLATFORMS.md) 中的目标平台冒烟覆盖。
+
+## 11. 数据面契约交叉引用
+
+本文的 25 个端点不包含 IP/ICMP/UDP/TCP 算子级契约；后者由
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 维护。P42 复核后的 IPv6 入口：
+
+| 套件 | 用例/target | 目标叶子 | 命令 |
+|---|---:|---:|---|
+| IPv6 协议矩阵 | 19 | 76 | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` |
+| IPv6 三层转发 | 6 | 24 | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` |
+| IPv6 扩展头 | 14 | 56 | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` |
+
+三套用例都在 linux/darwin/android/windows 四套 target 上执行，并要求归一化
+签名逐字节一致；逐平台状态、未原生验证项与每次扩充记录见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.14。新增或修改数据面用例
+不改变本文 §1 的 25 个 API 端点，但必须同步契约矩阵与本表计数。
