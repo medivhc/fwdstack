@@ -212,6 +212,69 @@ func TestGatewayMustBeDirectlyConnected(t *testing.T) {
 	}
 }
 
+// TestLookupIndexGatewayBlocking exercises the indexed path (more than
+// smallIndexThreshold routes) with a gateway that is not directly connected.
+// The blocked longer prefix must shadow a reachable shorter one exactly like
+// the linear reference, and become usable once the gateway's link route
+// appears on the same interface.
+func TestLookupIndexGatewayBlocking(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		filler  []string
+		shorter string
+		host    string
+		gw      string
+		link    string
+	}{
+		{
+			name:    "ipv4",
+			filler:  []string{"10.0.0.0/8", "10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16"},
+			shorter: "10.4.0.0/16",
+			host:    "10.4.7.9/32",
+			gw:      "10.99.0.1",
+			link:    "10.99.0.0/24",
+		},
+		{
+			name:    "ipv6",
+			filler:  []string{"2001:db8::/32", "2001:db8:1::/48", "2001:db8:2::/48", "2001:db8:3::/48", "2001:db8:4::/48"},
+			shorter: "2001:db8:4::/48",
+			host:    "2001:db8:4::9/128",
+			gw:      "2001:db8:99::1",
+			link:    "2001:db8:99::/48",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tbl := New()
+			for _, dst := range tc.filler {
+				if err := tbl.Add(r(dst, "", "", 1, 10)); err != nil {
+					t.Fatalf("Add(%s): %v", dst, err)
+				}
+			}
+			if err := tbl.Add(r(tc.host, tc.gw, "", 2, 0)); err != nil {
+				t.Fatalf("Add(%s): %v", tc.host, err)
+			}
+			hostAddr := netip.MustParsePrefix(tc.host).Addr()
+
+			if _, ok := tbl.Lookup(hostAddr); ok {
+				t.Fatal("indexed host route matched with a gateway that is not direct on if2")
+			}
+			// A sibling address still uses the reachable shorter prefix.
+			sibling := hostAddr.Next()
+			if got, ok := tbl.Lookup(sibling); !ok || got.IfIndex != 1 || got.Dst.String() != tc.shorter {
+				t.Fatalf("Lookup(%v) = %+v, %v; want %s on if1", sibling, got, ok, tc.shorter)
+			}
+
+			if err := tbl.Add(r(tc.link, "", "", 2, 0)); err != nil {
+				t.Fatalf("Add(%s): %v", tc.link, err)
+			}
+			got, ok := tbl.Lookup(hostAddr)
+			if !ok || got.IfIndex != 2 || got.Gateway.String() != tc.gw {
+				t.Fatalf("Lookup(%v) after link = %+v, %v; want host on if2 via %s", hostAddr, got, ok, tc.gw)
+			}
+		})
+	}
+}
+
 // TestLookupIndexTracksUpdates verifies the immutable snapshot is rebuilt after
 // every control-plane transition, including removing the current best route and
 // replacing a metric that changes the winner.
