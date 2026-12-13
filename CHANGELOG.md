@@ -7,6 +7,19 @@ versioning; dates are UTC.
 
 ### Added
 
+- P33 转发路径三场景基准刷新：在 `origin/main@8d51ca2` 上按“3 轮 × 每轮
+  `-count=5`”复跑固定单核规则规模、20 worker 并发与 IPv6 并发梯度，共 15
+  样本/组并与 P32 对比。18 个对比项最大变慢 +5.7%（IPv4 1024 规则 / 20
+  worker）、最大变快 -6.4%（IPv4 16 规则 / 20 worker），无 >10% 回归，未修改
+  生产代码；转发项仍为 0 B/op、0 allocs/op，第 4 轮紧邻窗口验证差异 ≤5.6%。
+  `docs/benchmarks.md` 新增 §20，原“相关报告与入口”顺延为 §21。
+- P33 IPv6 四目标矩阵与结构边界：`xplatIPv6Targets` 在 linux/darwin/android
+  之外加入 windows（Wintun 整包、无 headroom），分层契约（4 target × 3 层 ×
+  2 = 24 叶子）、扩展头契约（4 × 6 = 24 叶子）与协议对照矩阵（10 用例 × 4
+  target = 40 叶子）统一覆盖四套 profile；新增 `ICMPv6/packet-too-big` 与
+  `UDPv6/bad-length-rejected` 用例。`smoke-xplat.sh` 按四 target 统计 IPv6
+  叶子并检查四个边界用例；`docs/xplat-smoke.md`、`CONTRACT-MATRIX.md`、
+  `PLATFORMS.md` 与 README 索引同步。
 - P32 数据面与 IPv6 场景基准刷新：在 `origin/main@4d80374` 上按“3 轮 × 每轮
   `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
   报文/TCP 与 IPv6 场景，共 15 样本/组并与 P31 对比。37 个对比项最大变慢
