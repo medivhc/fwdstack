@@ -3,7 +3,8 @@
 > 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明；
 > P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）；P32 把 IPv6 跨平台
 > 对照矩阵扩到 linux/darwin/android 并补 Android 冒烟；P33 再把矩阵扩到
-> linux/darwin/android/windows 四 target，并刷新转发路径三场景基准。
+> linux/darwin/android/windows 四 target、刷新基准，并在 docs/RELEASE.md
+> 汇总功能边界与平台矩阵。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -41,7 +42,7 @@ sudo ./scripts/e2e-product.sh
 | 文档 | 内容 |
 |---|---|
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 部署、TUN、权限、systemd 草案与可执行的验证步骤 |
-| [RELEASE.md](RELEASE.md) | 版本元数据、tar.gz 归档、SHA-256 与解包验收 |
+| [RELEASE.md](RELEASE.md) | 版本元数据、tar.gz 归档、SHA-256 与解包验收；P33 增补功能边界与平台矩阵 |
 | [TRACE.md](TRACE.md) | tracekit 事件、NDJSON 查询与磁盘满降级 |
 | [TCP-FORWARDING.md](TCP-FORWARDING.md) | native TCP 终结、`-L/-R` 模型与配置示例 |
 | [CHAOS.md](CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |
