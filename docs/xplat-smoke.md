@@ -11,7 +11,9 @@
 > 把 IPv6 矩阵扩到 linux/darwin/android/windows 四套 target，新增 ICMPv6
 > packet-too-big 与 UDPv6 坏长度拒绝用例，矩阵/分层/扩展头分别达到 40/24/24
 > 条 target 叶子；P35 把矩阵检查收紧为“每 target 精确 10 个用例”，逐用例标注
-> Linux/macOS/Windows 状态与未原生验证原因（见 CONTRACT-MATRIX.md §3.9）。本文
+> Linux/macOS/Windows 状态与未原生验证原因（见 CONTRACT-MATRIX.md §3.9）；
+> P36 在 `main@578ca14` 上复验该矩阵，40/24/24 条叶子全部 PASS，并记录环境、
+> 命令与日志路径（CONTRACT-MATRIX.md §3.10）。本文
 > 把数据面在四个平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机
 > （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
@@ -38,7 +40,7 @@
 - **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
 - **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
 
-当前验证状态总览（P35 复核，2026-12-13）：
+当前验证状态总览（P36 复验，2026-12-13）：
 
 | 平台 | L1 构建/单测 | L2 平台身份 | L3 契约矩阵 | L4 适配层 | L5 真实设备 | L6 交叉编译 |
 |---|---|---|---|---|---|---|
@@ -53,6 +55,14 @@ Linux 10/10 原生 PASS；macOS/Windows 各 10/10 由 Linux 模拟 target 验证
 （**PASS(SIM)**），原生执行仍为 **NATIVE-ONLY**，原因分别是无 macOS runner /
 无树内 darwin TUN，以及无 Windows runner / `wintun.dll`。Android 作为第四个
 target 同样是模拟验证，设备侧 `VpnService.establish()` 未执行。
+
+P36 复验（`main@578ca14`，`2026-12-13T23:43:47+08:00`）重新执行了矩阵、
+三层与扩展头三套用例：linux/darwin/android/windows 的协议矩阵为 10/10 每
+target（40/40），三层为 6/6 每 target（24/24），扩展头为 6/6 每 target
+（24/24）；`smoke-xplat.sh` 完成四目标交叉编译并输出
+`smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/amd64)`。
+证据文件为 `out/p36-matrix/`（被 git 忽略），命令与逐 target 叶子数见
+[CONTRACT-MATRIX.md §3.10](CONTRACT-MATRIX.md#310-p36-ipv6-三平台矩阵复验2026-12-13)。
 
 ## 2. 环境与通用命令
 

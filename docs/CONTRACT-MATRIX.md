@@ -13,7 +13,9 @@
 > TCPv6 坏校验和拒绝用例；P33 把 IPv6 三条套件的 target 扩到
 > linux/darwin/android/windows 四套，补 ICMPv6 packet-too-big 与 UDPv6 坏长度
 > 拒绝用例；P35 收口 IPv6 协议矩阵，逐用例标注 Linux/macOS/Windows 验证状态、
-> 未原生验证原因，并要求每个 target 的 10 个用例精确齐全。
+> 未原生验证原因，并要求每个 target 的 10 个用例精确齐全；P36 在
+> `main@578ca14` 上原样复验三平台矩阵与 40/24/24 条叶子，记录命令、环境与
+> 日志路径（§3.10）。
 > 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -332,6 +334,44 @@ go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
    共享 fd 生命周期未在本轮执行，CI 只验证交叉编译和 linux/android 共享契约。
 4. **矩阵边界**：只覆盖单包 ICMPv6/UDPv6/TCPv6 与固定 MTU/长度边界，不含
    IPv6 分片重组、真实网卡吞吐、NAT/conntrack（仍为 stub）或生产流量。
+
+### 3.10 P36 IPv6 三平台矩阵复验（2026-12-13）
+
+P36 在 `origin/main@578ca14` 上原样复跑 §3.9 的矩阵，不改生产代码，只记录
+可复现证据。环境：Linux 5.15 / amd64 / go1.23.1 / 20 vCPU，`CGO_ENABLED=0`，
+采集时间 `2026-12-13T23:43:47+08:00`。
+
+```sh
+# 10 用例 × 4 target = 40 条叶子
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+# 三层与扩展头叶子计数
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
+# 交叉编译 + 模拟 target + 宿主身份/产物/配置校验
+./scripts/smoke-xplat.sh
+```
+
+复验结果：
+
+| 套件 | linux | darwin | android | windows | 叶子合计 |
+|---|---|---|---|---|---|
+| IPv6 协议矩阵 | 10/10 | 10/10 | 10/10 | 10/10 | **40/40 PASS** |
+| IPv6 三层转发 | 6/6 | 6/6 | 6/6 | 6/6 | **24/24 PASS** |
+| IPv6 扩展头 | 6/6 | 6/6 | 6/6 | 6/6 | **24/24 PASS** |
+
+`smoke-xplat.sh` 同步完成 windows/amd64、android/arm64、darwin/arm64、
+darwin/amd64 的交叉编译与测试二进制编译，并输出
+`smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/amd64)`。
+
+平台结论与 §3.9 一致：Linux 为原生 **PASS**；macOS 与 Windows 仍是 Linux 上
+模拟 target 的 **PASS(SIM)**，原生执行保持 **NATIVE-ONLY**；Android 作为附加
+target 为 **PASS(SIM)**，真机 `VpnService` 路径仍未执行。本轮没有新增未验证
+平台或放宽断言。原始日志保存在被 git 忽略的
+`out/p36-matrix/{env.txt,ipv6-protocol-matrix.log,ipv6-layered.log,ipv6-ext.log,smoke-xplat.log,summary.txt}`，
+需要复核时按上述命令重跑即可得到相同叶子计数。
 
 ## 4. 未覆盖边界
 

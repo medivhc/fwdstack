@@ -2,7 +2,7 @@
 
 > 状态：P15 跨平台发布准备（2026-12-13，仓库版本 `0.7.0`）；P33 发布候选在
 > §1 汇总当前功能边界与平台支持矩阵，P34 在候选冻结后补 IPv6 扩展头链上限与
-> `/128` 主机路由加固。本文说明版本号、构建元数据、Linux
+> `/128` 主机路由加固，P36 复验三平台 IPv6 矩阵并刷新数据面/边缘基准。本文说明版本号、构建元数据、Linux
 > 发布归档、校验和与解包验收；Windows/Android 的源码安装、
 > CI 构建与跨平台冒烟见 [INSTALL.md](INSTALL.md) 和
 > [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md)。
@@ -85,6 +85,29 @@ P33 冻结的 v1.1 发布候选基线之后，P34 只加固 IPv6 边缘路径，
   每增加一个头带来的解析成本，并保持 0 B/op、0 allocs/op。
 - **门禁不变**：`go build`、`go vet`、`go test ./...` 全绿；数字与结论见
   [benchmarks.md](benchmarks.md) §22。
+
+### 1.4 P36 三平台矩阵复验与边缘基准（2026-12-13）
+
+P36 在 `origin/main@578ca14` 上复验 P35 收口的 IPv6 矩阵，并刷新数据面与
+`/128` 边缘基准；不改变对外配置、平台支持或 `VERSION`（仍为 `0.7.0`）：
+
+- **三平台矩阵**：`TestXplatIPv6ProtocolMatrix` 的 10 个用例在
+  linux/darwin/android/windows 四套 target 上全部 PASS（40/40 叶子），IPv6
+  三层与扩展头分别为 24/24；`scripts/smoke-xplat.sh` 完成四目标交叉编译与
+  产物/身份校验。Linux 为原生 PASS，macOS/Windows/Android 仍为 **PASS(SIM)**，
+  原生执行保持 **NATIVE-ONLY**；证据与逐 target 计数见
+  [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.10。
+- **数据面复测**：37 项相对 P35 在 **-1.9%～+6.0%** 内，无 >10% 回归；20
+  worker 组用补跑稳定轮次替换被外部负载抬高的窗口，并发 TCP 650.90 ns/op
+  （+3.0%）。转发、Lookup、扩展头仍为 0 B/op、0 allocs/op。数字见
+  [benchmarks.md](benchmarks.md) §25。
+- **边缘章节恢复**：P35 合并时覆盖了 P34 的 IPv6 边缘表，P36 恢复为 §24 并在
+  §24.5 复跑 9 项（相对 P34 为 -1.6%～-0.1%）。
+- **`/128` 边缘补充**：新增 `TestLookupIPv6HostRouteEdges` 的 8 个子用例
+  （混合前缀、地址边界、`/127` 邻接、重复路由、控制面迁移、网关可达性、小表
+  线性路径、0 分配）与 `BenchmarkForwardIPv6HostRouteMixed`；1024 条 `/64` +
+  1 条 `/128` 命中为 105.40 ns、0 B/op、0 allocs/op（§26）。
+- **门禁不变**：`gofmt`、`go build`、`go vet`、`go test ./...` 全绿。
 
 ## 2. 版本来源
 
