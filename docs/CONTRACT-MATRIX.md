@@ -20,7 +20,10 @@
 > 断言（§3.3、§1）；P40 在 `main@9bdd43e` 上复验同一 IPv6 矩阵（40/24/24），
 > 并把三平台状态与部署边界落到 `DEPLOYMENT.md` §2.1（§3.11）；P41 在
 > `682fde6` 上把扩展头链上限（16 层接受、17 层拒绝）加入四 target 契约，
-> 扩展头叶子由 24 增至 28（§3.12）。
+> 扩展头叶子由 24 增至 28（§3.12）；FS-iter(A) 在 `ec3fb85` 上把扩展头套件
+> 扩到 12 个用例/target（AH 长度、混合链、fragment-after-ext、no-next-header、
+> 截断 AH），协议矩阵每协议新增一条“扩展头承载”端到端用例，矩阵/扩展头叶子
+> 达到 52/48，三层保持 24（§3.13）。
 > 日期：2026-12-14
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -440,6 +443,49 @@ target 契约：`TestXplatIPv6ExtensionHeaderContract` 新增
 ```sh
 CGO_ENABLED=0 go test ./internal/contracts \
   -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
+./scripts/smoke-xplat.sh
+```
+
+### 3.13 FS-iter(A) IPv6 扩展头与协议矩阵扩充（2026-12-14）
+
+分支 `fs-next-contract`，基于 `origin/main@ec3fb85`；只新增/重组契约测试与
+冒烟脚本计数，不改生产代码。linux/darwin/android/windows 四套 target 均在
+Linux 主机上以对应 headroom 与平台入口执行（darwin/android/windows 为
+PASS(SIM)，原生执行仍为 NATIVE-ONLY）。
+
+扩展头套件（`TestXplatIPv6ExtensionHeaderContract`）从 7 个用例/target 扩到
+12：
+
+| 新增叶子 | 覆盖点 |
+|---|---|
+| `ah-header-lengths` | AH 的 `(len+2)*4` 长度编码与 12/24 B 头 |
+| `mixed-chain-order` | hop-by-hop + routing + dest-options + AH 的长度累加 |
+| `fragment-after-dest-options` | fragment 头跟在目的选项头之后的第一片 |
+| `no-next-header` | 扩展链以 59 结束，`L4Len=0` |
+| `truncated-ah-rejected` | 1 B AH 残片与声明长度越界均返回 `ip.ErrMalformed` |
+
+协议矩阵（`TestXplatIPv6ProtocolMatrix`）从 10 个用例/target 扩到 13，每个
+协议各加一条扩展头端到端用例：`ICMPv6/echo-behind-ext-chain`、
+`UDPv6/datagram-behind-ext-chain`、`TCPv6/handshake-behind-ext-chain`。
+这些用例沿用原有四侧签名比对，扩展头只改变 `L4Off`，不改变校验和与
+payload；TCP 用例在三次握手注入时统一加 8 B 目的选项头。
+
+| 套件 | 用例/target | linux | darwin | android | windows | 叶子合计 |
+|---|---:|---|---|---|---|---|
+| IPv6 协议矩阵 | 13 | 13/13 | 13/13 | 13/13 | 13/13 | **52/52 PASS** |
+| IPv6 三层转发 | 6 | 6/6 | 6/6 | 6/6 | 6/6 | **24/24 PASS** |
+| IPv6 扩展头 | 12 | 12/12 | 12/12 | 12/12 | 12/12 | **48/48 PASS** |
+
+`smoke-xplat.sh` 同步收紧：协议矩阵继续要求每 target 精确 4/5/4 条
+（ICMPv6/UDPv6/TCPv6），扩展头从“≥2”改为精确 12 条，并逐条校验 5 个新增
+扩展头叶子。整组 `-run Xplat` 为 11 个顶层用例、247 个 RUN 节点、0 FAIL。
+
+复验命令：
+
+```sh
+CGO_ENABLED=0 go test ./internal/contracts -run Xplat -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
 ./scripts/smoke-xplat.sh
 ```
 

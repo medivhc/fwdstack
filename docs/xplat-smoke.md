@@ -15,7 +15,10 @@
 > P36 在 `main@578ca14` 上复验该矩阵，40/24/24 条叶子全部 PASS，并记录环境、
 > 命令与日志路径（CONTRACT-MATRIX.md §3.10）；P39 在 `main@91fc152` 上复核
 > 四 target 矩阵、三层、扩展头（40/24/24）、四目标交叉编译和真实 TUN 三路径，
-> 结论不变，并把脚本输出片段同步到当前措辞。本文
+> 结论不变，并把脚本输出片段同步到当前措辞；P41 把扩展头链上限加入四 target
+> 契约，扩展头增至 7 个用例/target（28 叶子）；FS-iter(A) 在 `ec3fb85` 上再
+> 扩到 12 个扩展头用例/target（48 叶子）和 13 个协议矩阵用例/target
+> （52 叶子），三层保持 24。本文
 > 把数据面在四个平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机
 > （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
@@ -72,6 +75,14 @@ P39 复核（`main@91fc152`，2026-12-14）在 P37/P38 合并后重跑同一清�
 仍完成四目标交叉编译与产物身份校验；真实 TUN 三路径也在本轮以 `sudo` 复跑
 通过。复核命令、环境和输出见 §4.4。
 
+FS-iter(A) 在 `main@ec3fb85` 上扩充了两套 IPv6 用例：协议矩阵每协议增加一条
+扩展头端到端用例，达到 13 个用例/target（52/52 叶子）；扩展头新增 AH 长度、
+混合链、fragment-after-ext、no-next-header 与截断 AH，达到 12 个用例/target
+（48/48 叶子）；三层转发保持 6 个用例/target（24/24）。`smoke-xplat.sh` 对
+协议矩阵继续精确校验 4/5/4 条，对扩展头改为精确 12 条并逐条校验新增叶子，
+整组 `-run Xplat` 为 11 个顶层用例、247 个 RUN 节点。实跑记录见 §4.7，
+契约记录见 [CONTRACT-MATRIX.md §3.13](CONTRACT-MATRIX.md#313-fs-itera-ipv6-扩展头与协议矩阵扩充2026-12-14)。
+
 ## 2. 环境与通用命令
 
 本机记录（P26 首次记录，P39 复核沿用同一主机）：
@@ -117,9 +128,9 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-03 | L2 | 平台身份字段 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=linux`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`cgo=false`、信号含 interrupt/terminated | **PASS** |
 | LX-04 | L3 | ICMP/UDP/TCP 三层 xplat（IPv4） | `go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v` | linux/darwin × 3 层 × 2 条 = 12 条叶子全部 PASS | **PASS**（12/12） |
 | LX-04b | L3 | ICMPv6/UDPv6/TCPv6 三层 xplat（P33） | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` | linux/darwin/android/windows × 3 层 × 2 条 = 24 条 IPv6 叶子全部 PASS | **PASS**（24/24） |
-| LX-04c | L3 | IPv6 扩展头 xplat（P30/P32/P33） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin/android/windows × 6 条 = 24 条叶子全部 PASS | **PASS**（24/24） |
-| LX-04d | L3 | IPv6 四平台对照矩阵（P33） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | linux/darwin/android/windows × 10 个用例 = 40 条叶子全部 PASS，四侧签名一致 | **PASS**（40/40） |
-| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（11 个顶层用例 / 208 个 RUN 节点，P39 复核） |
+| LX-04c | L3 | IPv6 扩展头 xplat（P30/P32/P33/P41/FS-A） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin/android/windows × 12 条 = 48 条叶子全部 PASS，新增 5 条扩展头用例四侧一致 | **PASS**（48/48） |
+| LX-04d | L3 | IPv6 四平台对照矩阵（P33/FS-A） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | linux/darwin/android/windows × 13 个用例 = 52 条叶子全部 PASS，四侧签名一致 | **PASS**（52/52） |
+| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（11 个顶层用例 / 247 个 RUN 节点，FS-A 复核） |
 | LX-06 | L4 | Wintun/Tundev 共享封装 | `go test ./internal/wintun ./internal/tunio/tundev -run TestContract -count=1 -v` | 包边界、ring 容量、Android fd 重建/超长包用例 PASS | **PASS**（4 个用例） |
 | LX-07 | L5 | 真实 TUN ICMP | `sudo ./scripts/e2e-product.sh`（先单独看 ICMP 段） | `ping -c 5` 退出 0、丢包 0%、收到 5 个 reply | **PASS**（5/5，RTT 0.06 ms） |
 | LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
@@ -222,7 +233,7 @@ headroom），并新增 Android 产物身份与 VpnService 契约编译检查；
 |---|---|---|---|---|---|
 | AND-01 | L1 | android/arm64 构建 | `CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./...` | 全部包编译通过 | **PASS**（交叉编译） |
 | AND-02 | L2 | Android 平台身份 | `CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -run TestPlatformSmokeAndroid ./internal/platform` | `goos=android`、`tun_backend=Android VpnService fd`、`vnet_hdr=false`、权限提示含 `VpnService`、信号含 interrupt/terminated | **COMPILE-ONLY**（Linux 上只编译） |
-| AND-03 | L3 | IPv6 四平台对照矩阵 android 叶子 | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | ICMPv6/UDPv6/TCPv6 在 android target 下各至少 2 条 PASS，签名与 linux/darwin/windows 一致 | **PASS**（10/10 用例，40/40 叶子；分层与扩展头另计 48 叶子） |
+| AND-03 | L3 | IPv6 四平台对照矩阵 android 叶子 | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | ICMPv6/UDPv6/TCPv6 在 android target 下各有用例 PASS，签名与 linux/darwin/windows 一致 | **PASS**（13/13 用例，52/52 叶子；分层 24 + 扩展头 48 另计） |
 | AND-04 | L4 | VpnService fd 共享封装 | `go test ./internal/tunio/tundev -run TestContractAndroid -count=1 -v`；`CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -run TestContractAndroid ./internal/tunio ./internal/tunio/tundev` | `ReplaceFD` 保持 Device/名称/MTU/事件通道并关闭旧 fd；超长包返回 `io.ErrShortBuffer`；android 侧测试二进制编译通过 | **PASS**（共享封装本机执行）/ **COMPILE-ONLY**（android 专用用例） |
 | AND-05 | L6 | android/arm64 产物身份与后端隔离 | `./scripts/smoke-xplat.sh` 的 “android binary” 段 | `go version -m` 报告 `GOOS=android GOARCH=arm64`；产物含 `Android VpnService fd`，且不含 Linux TUN / Wintun 后端标记 | **PASS**（本机执行） |
 | AND-06 | L6 | 非宿主目标测试二进制编译 | `./scripts/cross-check.sh`（含 android/arm64） | android/arm64 的 `go build` 与 `go test -exec=true` 全部通过 | **PASS** |
@@ -246,9 +257,9 @@ P39 的真实 TUN 数字与命令见 §4.4；下表保留 P26 的原始证据。
 | LX-03 | PASS | `goos=linux goarch=amd64 cgo=false`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`shutdown_signals=interrupt,terminated` |
 | LX-04 | PASS | 12/12 叶子：linux/darwin × ICMP/UDP/TCP × 2 |
 | LX-04b | PASS | 24/24 叶子：linux/darwin/android/windows × ICMPv6/UDPv6/TCPv6 × 2 |
-| LX-04c | PASS | 24/24 叶子：linux/darwin/android/windows × 扩展头 6 条 |
-| LX-04d | PASS | 40/40 叶子：linux/darwin/android/windows × (ICMPv6 3 + UDPv6 4 + TCPv6 3) |
-| LX-05 | PASS | 11 个顶层用例 PASS；`-v` 输出 P26 为 170、P39 为 208 个 RUN 节点 |
+| LX-04c | PASS | 48/48 叶子：linux/darwin/android/windows × 扩展头 12 条 |
+| LX-04d | PASS | 52/52 叶子：linux/darwin/android/windows × (ICMPv6 4 + UDPv6 5 + TCPv6 4) |
+| LX-05 | PASS | 11 个顶层用例 PASS；`-v` 输出 P26 为 170、P39 为 208、FS-A 为 247 个 RUN 节点 |
 | LX-06 | PASS | `TestContractWintunPacketAndRingBoundaries` + 3 个 tundev 用例 PASS |
 | LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.074 ms` |
 | LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.055 ms` |
@@ -495,6 +506,27 @@ CGO_ENABLED=0 go test ./internal/contracts \
 平台状态不变：Linux 原生 PASS；macOS、Windows 与 Android 仍为 Linux 上模拟
 target 的 PASS(SIM)，原生执行保持 NATIVE-ONLY。契约记录见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.12。
+
+### 4.7 FS-iter(A) IPv6 扩展头与协议矩阵扩充（Linux 本机 / 2026-12-14）
+
+分支：`fs-next-contract`，基于 `origin/main@ec3fb85`；只改
+`internal/contracts` 与 `scripts/smoke-xplat.sh`，不改生产代码。环境同
+§4.4（`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`）。
+
+| 检查 | 结果 | 关键证据 |
+|---|---|---|
+| IPv6 协议矩阵 | PASS | 13 用例 × 4 target = 52/52 叶子，四侧签名一致 |
+| IPv6 扩展头 | PASS | 12 用例 × 4 target = 48/48 叶子，新增 5 条四侧一致 |
+| IPv6 三层转发 | PASS | 24/24 叶子，未改动 |
+| `Xplat` 全组 | PASS | 11 个顶层用例、247 个 RUN 节点、0 FAIL |
+| `smoke-xplat.sh` | PASS | 退出码 0；精确校验协议矩阵 4/5/4 与扩展头 12 条，四目标交叉编译与产物身份通过 |
+
+新增扩展头叶子：`ah-header-lengths`、`mixed-chain-order`、
+`fragment-after-dest-options`、`no-next-header`、`truncated-ah-rejected`；
+新增协议矩阵叶子：`ICMPv6/echo-behind-ext-chain`、
+`UDPv6/datagram-behind-ext-chain`、`TCPv6/handshake-behind-ext-chain`。
+平台状态不变：Linux 原生 PASS；macOS、Windows 与 Android 为 Linux 上模拟
+target 的 PASS(SIM)。契约记录见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.13。
 
 ## 5. 未在本机执行的项目
 

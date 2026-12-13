@@ -6,7 +6,9 @@
 > IPv6 矩阵扩到 windows（Wintun 整包），补 Packet Too Big 与 UDPv6 坏长度
 > 拒绝用例；P40 在 `origin/main@9bdd43e` 上复验 IPv6 四 target 矩阵（40/24/24
 > 条叶子），并把三平台状态与部署边界同步到 `DEPLOYMENT.md` §2.1。P41 把扩展
-> 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限。本文说明三个
+> 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限；
+> FS-iter(A) 在 `ec3fb85` 上再扩到 12 个扩展头用例（48 叶子）与 13 个协议
+> 矩阵用例（52 叶子），三层保持 24。本文说明三个
 > 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
@@ -56,7 +58,9 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./...
 linux/darwin 两套 target 下各至少要求 2 条通过断言，少于 2 条即失败；IPv6
 分层、扩展头与协议对照矩阵从 P33 起覆盖 linux/darwin/android/windows 四套
 target，并检查 ICMPv6 Packet Too Big、UDPv6 零校验和/坏长度与 TCPv6 坏校验和
-拒绝。脚本还会交叉构建 android/arm64
+拒绝。FS-iter(A) 起协议矩阵每 target 精确校验 ICMPv6/UDPv6/TCPv6 = 4/5/4 条，
+扩展头精确校验 12 条并逐条覆盖 AH、混合链、fragment-after-ext、no-next-header
+与截断 AH。脚本还会交叉构建 android/arm64
 产物，校验 `Android VpnService fd` 后端标记并排除 Linux TUN/Wintun 标记。三层
 用例也可单独运行：
 

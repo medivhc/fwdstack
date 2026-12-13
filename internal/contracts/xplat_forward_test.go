@@ -476,6 +476,17 @@ func xplatDeliver(tb testing.TB, from *xplatQueue, dst *native.Engine, headroom 
 
 func xplatEstablish(tb testing.TB, cli, srv *xplatStack, local, remote netip.AddrPort, headroom int) (tcpterm.Conn, tcpterm.Conn) {
 	tb.Helper()
+	return xplatEstablishWith(tb, cli, srv, local, remote,
+		func(tb testing.TB, b *pkt.Buffer, dst *native.Engine) {
+			xplatInjectOne(tb, b, dst, headroom)
+		})
+}
+
+// xplatEstablishWith runs the three-way handshake through an injector so a
+// caller can vary the wire shape (for example, adding IPv6 extension headers)
+// without duplicating the dial/accept orchestration.
+func xplatEstablishWith(tb testing.TB, cli, srv *xplatStack, local, remote netip.AddrPort, inject func(testing.TB, *pkt.Buffer, *native.Engine)) (tcpterm.Conn, tcpterm.Conn) {
+	tb.Helper()
 	l, err := srv.e.Listen(remote)
 	if err != nil {
 		tb.Fatalf("Listen: %v", err)
@@ -494,13 +505,13 @@ func xplatEstablish(tb testing.TB, cli, srv *xplatStack, local, remote netip.Add
 	}()
 
 	for _, b := range cli.out.waitPackets(tb) { // SYN
-		xplatInjectOne(tb, b, srv.e, headroom)
+		inject(tb, b, srv.e)
 	}
 	for _, b := range srv.out.waitPackets(tb) { // SYN-ACK
-		xplatInjectOne(tb, b, cli.e, headroom)
+		inject(tb, b, cli.e)
 	}
 	for _, b := range cli.out.waitPackets(tb) { // ACK
-		xplatInjectOne(tb, b, srv.e, headroom)
+		inject(tb, b, srv.e)
 	}
 
 	var dr dialResult

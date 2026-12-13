@@ -70,7 +70,7 @@ if ! DARWIN_MATRIX6=$(CGO_ENABLED=0 go test -short -count=1 -v \
 fi
 printf '%s\n' "$DARWIN_MATRIX6"
 for target in linux darwin android windows; do
-    for spec in ICMPv6:3 UDPv6:4 TCPv6:3; do
+    for spec in ICMPv6:4 UDPv6:5 TCPv6:4; do
         protocol=${spec%%:*}
         want=${spec##*:}
         count=$(grep -c -- "--- PASS: TestXplatIPv6ProtocolMatrix/${protocol}/.*/${target}" <<<"$DARWIN_MATRIX6" || true)
@@ -88,7 +88,7 @@ for case in ICMPv6/packet-too-big UDPv6/zero-checksum-rejected UDPv6/bad-length-
         }
     done
 done
-echo "smoke-xplat: IPv6 profile matrix OK (10 cases x 4 targets = 40 leaves)"
+echo "smoke-xplat: IPv6 profile matrix OK (13 cases x 4 targets = 52 leaves)"
 
 echo "smoke-xplat: darwin binaries (arm64 + amd64 identity and backend isolation)"
 for arch in arm64 amd64; do
@@ -197,12 +197,18 @@ fi
 printf '%s\n' "$EXT6"
 for target in linux darwin android windows; do
     count=$(grep -c -- "--- PASS: TestXplatIPv6ExtensionHeaderContract/${target}/" <<<"$EXT6" || true)
-    if ((count < 2)); then
-        echo "smoke-xplat: ${target}/ipv6-ext assertions = ${count}, want at least 2" >&2
+    if ((count != 12)); then
+        echo "smoke-xplat: ${target}/ipv6-ext assertions = ${count}, want exactly 12" >&2
         exit 1
     fi
+    for case in ah-header-lengths mixed-chain-order fragment-after-dest-options no-next-header truncated-ah-rejected; do
+        grep -q -- "--- PASS: TestXplatIPv6ExtensionHeaderContract/${target}/${case}" <<<"$EXT6" || {
+            echo "smoke-xplat: ${target} IPv6 extension case ${case} did not pass" >&2
+            exit 1
+        }
+    done
 done
-echo "smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin+android+windows)"
+echo "smoke-xplat: IPv6 extension header assertions OK (12 each on linux+darwin+android+windows)"
 
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)
