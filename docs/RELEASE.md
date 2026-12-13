@@ -1,13 +1,75 @@
 # fwdstack 发布工程
 
-> 状态：P15 跨平台发布准备（2026-12-13，仓库版本 `0.7.0`）。本文说明版本号、
-> 构建元数据、Linux 发布归档、校验和与解包验收；Windows/Android 的源码安装、
+> 状态：P15 跨平台发布准备（2026-12-13，仓库版本 `0.7.0`）；P33 发布候选在
+> §1 汇总当前功能边界与平台支持矩阵。本文说明版本号、构建元数据、Linux
+> 发布归档、校验和与解包验收；Windows/Android 的源码安装、
 > CI 构建与跨平台冒烟见 [INSTALL.md](INSTALL.md) 和
 > [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md)。
 > fwdstack 是纯 Go 项目，正式发布物是 Linux `tar.gz`；**不存在 Python wheel**，
 > 文末说明为什么以及用什么验证替代。
 
-## 1. 版本来源
+## 1. 当前功能边界与平台支持（P33）
+
+> 本节是 P33 发布候选的“能做什么 / 不能做什么”快照，来源是 [README](../README.md)
+> 的“现在能用什么”、[PLATFORMS.md](PLATFORMS.md) §1 与
+> [PRODUCT-GAPS.md](PRODUCT-GAPS.md)。当前版本 `0.7.0`，正式发布物是 Linux
+> `tar.gz`；它已经能完成配置校验、平台后端确认、ICMP/UDP/TCP 三路径验收和性能
+> 门禁，但**还不是完整的转发守护进程**。
+
+### 1.1 功能边界
+
+已经可用（有实现和测试，不代表生产强度）：
+
+- **平台 TUN**：Linux `/dev/net/tun`（可选 `IFF_VNET_HDR`）、Windows Wintun
+  DLL、Android `VpnService` fd，以及已有 fd 接管。
+- **包与路由**：固定上限缓冲池、IPv4/IPv6 解析与校验和、IPv4 分片重组、
+  不可变快照上的最长前缀路由。
+- **本机 L4 终结**：ICMPv4/ICMPv6 echo 与错误生成/限速、UDP endpoint 复用、
+  native TCP 终结（握手、重传、SACK、窗口、FIN/RST）。
+- **配置与运维**：YAML/JSON 加载、默认值归一化、聚合校验、有效配置回显；
+  `-check-config` / `-print-config` / `-platform-info` / `-version`。
+- **可观测与降级**：NDJSON trace、磁盘满降级为内存 ring、resilience 决策、
+  告警去重、确定性混沌演练（断连/抖动/磁盘满）。
+- **发布与验证**：Linux tar.gz + SHA-256 + 解包 smoke、真实 TUN 三路径验收、
+  转发/Lookup/报文/TCP 基准与 `TestPerformanceGate` 回归门禁。
+- **跨平台契约**：linux/darwin/android 的 IPv6 分层、扩展头与协议对照矩阵。
+
+尚未实现（因此不能作为生产转发器）：
+
+| 缺口 | 包/入口 | 影响 |
+|---|---|---|
+| 完整转发管线、接口 worker、出口队列 | `internal/forward` | 没有总装后的转发 daemon |
+| 连接跟踪与 TCP 状态表 | `internal/conntrack` | 无状态化转发/NAT 基础 |
+| NAT44（SNAT/DNAT） | `internal/nat` | 不能做地址转换 |
+| `-L/-R` 端口映射 | `internal/portmap` | 配置可写但不生效 |
+| FIFO / tun-cake 队列 | `internal/queue` | 无出口整形与背压 |
+| gVisor TCP adapter | `internal/tcpterm/gvisor` | 只有 native TCP 实现 |
+| 转发 daemon / 完整启动流程 | `cmd/fwdstack` | `-config` 只校验/打印，不启动数据面 |
+
+其它边界：
+
+- 发布归档只覆盖 `linux/amd64` 与 `linux/arm64`；Windows 走源码/Wintun DLL，
+  Android 走 App 内嵌库，暂不生成 MSI/ZIP/AAR。
+- 纯 Go 项目，不存在 Python wheel；验证替代见 §7。
+- IPv6 分片重组未实现；性能数字只用于同机回归，不是生产容量承诺。
+- `forward`、`conntrack`、`nat`、`portmap`、`queue` 等 stub 包的存在不改变
+  “当前不可生产转发”的结论。
+
+### 1.2 平台支持矩阵
+
+| 平台/架构 | TUN 后端 | 构建与测试 | 运行时要求 | 状态 |
+|---|---|---|---|---|
+| linux/amd64、linux/arm64 | `/dev/net/tun`，可选 `IFF_VNET_HDR` | 原生 `go build`/`go test` | root 或 `CAP_NET_ADMIN` | 完整支持 |
+| windows/amd64 | Wintun DLL（纯 Go syscall，无 cgo） | Windows CI 原生 `go build`/`go test -short` | 同架构 `wintun.dll`；创建适配器通常需要 Administrator | 数据面可用 |
+| android/arm64 | `VpnService.establish()` 返回的 fd | 交叉编译 + 测试二进制编译（CI 不执行 arm64 二进制） | App 持有 `VpnService` 同意；无需 root | 库嵌入可用 |
+| darwin/arm64、darwin/amd64 | 无（未实现 `tun_darwin`/NetworkExtension） | macOS CI 原生 `go build`/`go test -short`；Linux 只交叉编译 | — | 仅构建；TCP/UDP 与 linux 走同一套一致性契约 |
+| 其它 GOOS | 无 | 可编译，`tunio.Open`/`FromFD` 返回明确错误 | — | 仅构建 |
+
+“数据面可用”指 `tunio.Device` 能收发完整 IP 包；`forward`、`conntrack`、`nat`、
+`portmap` 仍未完成，不因平台支持而变成生产可用。平台差异、交叉编译与冒烟命令
+见 [PLATFORMS.md](PLATFORMS.md)，安装步骤见 [INSTALL.md](INSTALL.md)。
+
+## 2. 版本来源
 
 | 位置 | 作用 |
 |---|---|
@@ -27,7 +89,7 @@ fwdstack 0.7.0 (commit 1a2b3c4, built 2026-12-12T01:37:13Z)
 源码直接 `go build` 时输出 `fwdstack 0.7.0-dev (commit none, built unknown)`。
 发布脚本必须同时注入三个变量，避免出现“版本对、提交不对”的归档。
 
-## 2. 构建发布归档
+## 3. 构建发布归档
 
 ```sh
 # 默认读取 VERSION，输出到 dist/，使用当前 GOARCH
@@ -79,7 +141,7 @@ packaging=tarball
 python_wheel=not-applicable
 ```
 
-## 3. 校验下载
+## 4. 校验下载
 
 ```sh
 sha256sum -c fwdstack-0.7.0-linux-amd64.tar.gz.sha256
@@ -88,7 +150,7 @@ tar -tzf fwdstack-0.7.0-linux-amd64.tar.gz | head
 
 脚本自身也会执行 `sha256sum -c` 和解包 smoke test；手工下载后仍应独立校验。
 
-## 4. 安装与首次运行
+## 5. 安装与首次运行
 
 Linux 归档的最短路径：
 
@@ -109,7 +171,7 @@ Windows（Wintun DLL + 源码构建）和 Android（VpnService fd 嵌入）的�
 负责配置校验/打印，`fwdstack-demo` 用于真实 TUN 的三路径验收。二者都
 **不需要** Python 运行时。
 
-## 5. 真实 TUN 验收
+## 6. 真实 TUN 验收
 
 ```sh
 sudo ./scripts/e2e-product.sh
@@ -145,7 +207,7 @@ sudo ./scripts/release-e2e.sh
 混沌演练（节点断连、网络抖动、磁盘满）和 staging 真实故障注入步骤见
 [CHAOS.md](CHAOS.md)；完整 GA 签收项见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。
 
-## 6. 为什么没有 wheel
+## 7. 为什么没有 wheel
 
 fwdstack 是 Go 二进制/库项目，没有 `pyproject.toml`、`setup.py` 或 Python
 包目录，因此生成 wheel 没有意义，也会误导使用者。等价的发布验证是：
@@ -158,7 +220,7 @@ fwdstack 是 Go 二进制/库项目，没有 `pyproject.toml`、`setup.py` 或 P
 如果未来提供 Python 绑定，应单独设计 binding 包和 wheel 发布流程，不能把 Go
 CLI 塞进 wheel 冒充发布物。
 
-## 7. 发布检查清单
+## 8. 发布检查清单
 
 P7 GA 的完整签收表见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。发布前至少确认：
 
