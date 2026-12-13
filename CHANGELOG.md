@@ -7,6 +7,18 @@ versioning; dates are UTC.
 
 ### Added
 
+- P37 转发路径路由查找索引优化：在 `origin/main@4286dbe` 上把不可变路由快照的
+  `map[netip.Prefix]Route` 改为按前缀长度分桶、以 32/128 位网络序整数为键、
+  值为槽位下标的索引；查找命中后返回快照内 `*Route`，只在公开
+  `route.Table.Lookup` 边界复制一次。最长前缀、metric/ifindex 决胜、网关
+  直连校验、≤4 条小表线性路径与 IPv4/IPv6 隔离语义保持不变，公开接口未变。
+  19 号 E-core、`-count=5` 取中位数：纯 Lookup 1024 条规则从 52.47/53.31 ns
+  降到 25.29/35.66 ns（IPv4/IPv6，-51.8%/-33.1%），固定单核转发从
+  104.5/106.6 ns 降到 78.85/92.65 ns（-24.5%/-13.1%），20 worker 从
+  6.122/6.475 ns 降到 4.712/5.443 ns（-23.0%/-15.9%）；全部仍为
+  0 B/op、0 allocs/op。新增 `TestLookupIndexLengthAndFamilyIsolation`、
+  `TestLookupIndexZeroAllocs`，并保留线性参考、4-in-6 与 `/128` 边缘测试。
+  方法与前后对比见 `docs/benchmarks.md` §28。
 - P36 IPv6 三平台矩阵复验：在 `origin/main@578ca14` 上重跑
   `TestXplatIPv6ProtocolMatrix`（10 用例 × 4 target = 40 叶子）、IPv6 三层
   （24 叶子）与扩展头（24 叶子），linux/darwin/android/windows 全部 PASS，并用

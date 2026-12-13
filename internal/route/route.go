@@ -2,6 +2,7 @@
 package route
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -58,11 +59,21 @@ type snapshot struct {
 }
 
 // lookupIndex maps a masked prefix to the best route for that exact prefix.
-// lengths holds the distinct prefix lengths in descending order; a lookup walks
-// only those lengths instead of every route.
+// Prefixes are grouped by length and keyed by their raw 32-bit or 128-bit
+// network order value. Using integer keys keeps the packet path free of
+// netip.Prefix construction and hashing a 24-byte struct key.
+//
+// byLen is sorted by descending prefix length, so a lookup walks only the
+// lengths that are present instead of every route.
 type lookupIndex struct {
-	lengths []int
-	entries map[netip.Prefix]Route
+	byLen  []lengthIndex
+	routes []Route // deduplicated best route per prefix
+}
+
+type lengthIndex struct {
+	bits int
+	v4   map[uint32]int32
+	v6   map[[2]uint64]int32
 }
 
 // smallIndexThreshold keeps tiny tables on the original linear scan: the index
@@ -88,22 +99,32 @@ func (t *table) Lookup(dst netip.Addr) (Route, bool) {
 		return Route{}, false
 	}
 	snap := t.load()
-	var best Route
-	var found bool
 	if len(snap.routes) <= smallIndexThreshold {
 		// Keep the single-default-route case on the original linear path.
-		for _, r := range snap.routes {
+		var best Route
+		var found bool
+		for i := range snap.routes {
+			r := &snap.routes[i]
 			if !r.Dst.Contains(dst) {
 				continue
 			}
-			if !found || better(r, best) {
-				best = r
+			if !found || better(*r, best) {
+				best = *r
 				found = true
 			}
 		}
-	} else {
-		best, found = snap.index.lookup(dst)
+		if !found {
+			t.lookupMiss(dst, "no_route")
+			return Route{}, false
+		}
+		if !gatewayReachable(snap, &best) {
+			t.lookupMiss(dst, "gateway_unreachable")
+			return Route{}, false
+		}
+		return best, true
 	}
+
+	best, found := snap.index.lookup(dst)
 	if !found {
 		t.lookupMiss(dst, "no_route")
 		return Route{}, false
@@ -111,18 +132,23 @@ func (t *table) Lookup(dst netip.Addr) (Route, bool) {
 	// A gateway is usable only when a directly connected route on the same
 	// interface covers it. We deliberately do not recurse through other
 	// gateways (MVP boundary from the design).
-	if best.Gateway.IsValid() {
-		direct, ok := snap.direct[best.IfIndex]
-		if !ok {
-			t.lookupMiss(dst, "gateway_unreachable")
-			return Route{}, false
-		}
-		if _, ok := direct.lookup(best.Gateway); !ok {
-			t.lookupMiss(dst, "gateway_unreachable")
-			return Route{}, false
-		}
+	if !gatewayReachable(snap, best) {
+		t.lookupMiss(dst, "gateway_unreachable")
+		return Route{}, false
 	}
-	return best, true
+	return *best, true
+}
+
+func gatewayReachable(snap *snapshot, best *Route) bool {
+	if !best.Gateway.IsValid() {
+		return true
+	}
+	direct, ok := snap.direct[best.IfIndex]
+	if !ok {
+		return false
+	}
+	_, ok = direct.lookup(best.Gateway)
+	return ok
 }
 
 func (t *table) lookupMiss(dst netip.Addr, reason string) {
@@ -361,39 +387,120 @@ func newSnapshot(routes []Route) *snapshot {
 	return snap
 }
 
-// buildLookupIndex keeps the best route per exact prefix and records the
-// distinct prefix lengths. Updates are control-plane work, so paying O(n log
-// n) here keeps packet-path lookups at one map probe per present length.
+// buildLookupIndex keeps the best route per exact prefix, then groups those
+// prefixes by length and address family. Updates are control-plane work, so
+// paying O(n log n) here keeps packet-path lookups at one map probe per
+// present length.
 func buildLookupIndex(routes []Route) lookupIndex {
-	idx := lookupIndex{entries: make(map[netip.Prefix]Route, len(routes))}
-	seen := make(map[int]struct{}, 4)
+	idx := lookupIndex{routes: make([]Route, 0, len(routes))}
+	pos := make(map[netip.Prefix]int32, len(routes))
 	for _, r := range routes {
-		if prev, ok := idx.entries[r.Dst]; !ok || better(r, prev) {
-			idx.entries[r.Dst] = r
+		if i, ok := pos[r.Dst]; ok {
+			if better(r, idx.routes[i]) {
+				idx.routes[i] = r
+			}
+			continue
 		}
-		if _, ok := seen[r.Dst.Bits()]; !ok {
-			seen[r.Dst.Bits()] = struct{}{}
-			idx.lengths = append(idx.lengths, r.Dst.Bits())
-		}
+		pos[r.Dst] = int32(len(idx.routes))
+		idx.routes = append(idx.routes, r)
 	}
-	sort.Sort(sort.Reverse(sort.IntSlice(idx.lengths)))
+
+	byBits := make(map[int]*lengthIndex, 4)
+	for i := range idx.routes {
+		p := idx.routes[i].Dst
+		bits := p.Bits()
+		li := byBits[bits]
+		if li == nil {
+			li = &lengthIndex{bits: bits}
+			byBits[bits] = li
+		}
+		addr := p.Addr()
+		if addr.Is4() {
+			if li.v4 == nil {
+				li.v4 = make(map[uint32]int32)
+			}
+			a := addr.As4()
+			li.v4[binary.BigEndian.Uint32(a[:])] = int32(i)
+			continue
+		}
+		if li.v6 == nil {
+			li.v6 = make(map[[2]uint64]int32)
+		}
+		a := addr.As16()
+		li.v6[[2]uint64{
+			binary.BigEndian.Uint64(a[:8]),
+			binary.BigEndian.Uint64(a[8:]),
+		}] = int32(i)
+	}
+
+	idx.byLen = make([]lengthIndex, 0, len(byBits))
+	for _, li := range byBits {
+		idx.byLen = append(idx.byLen, *li)
+	}
+	sort.Slice(idx.byLen, func(i, j int) bool {
+		return idx.byLen[i].bits > idx.byLen[j].bits
+	})
 	return idx
 }
 
-func (idx *lookupIndex) lookup(dst netip.Addr) (Route, bool) {
-	maxBits := 32
-	if dst.Is6() {
-		maxBits = 128
+// lookup returns a pointer into the immutable snapshot so the packet path can
+// avoid copying the whole Route out of the index.
+func (idx *lookupIndex) lookup(dst netip.Addr) (*Route, bool) {
+	if dst.Is4() {
+		a := dst.As4()
+		key := binary.BigEndian.Uint32(a[:])
+		for i := range idx.byLen {
+			li := &idx.byLen[i]
+			if li.v4 == nil {
+				continue
+			}
+			if slot, ok := li.v4[mask4(key, li.bits)]; ok {
+				return &idx.routes[slot], true
+			}
+		}
+		return nil, false
 	}
-	for _, bits := range idx.lengths {
-		if bits > maxBits {
+	a := dst.As16()
+	hi := binary.BigEndian.Uint64(a[:8])
+	lo := binary.BigEndian.Uint64(a[8:])
+	for i := range idx.byLen {
+		li := &idx.byLen[i]
+		if li.v6 == nil {
 			continue
 		}
-		if r, ok := idx.entries[netip.PrefixFrom(dst, bits).Masked()]; ok {
-			return r, true
+		h, l := mask6(hi, lo, li.bits)
+		if slot, ok := li.v6[[2]uint64{h, l}]; ok {
+			return &idx.routes[slot], true
 		}
 	}
-	return Route{}, false
+	return nil, false
+}
+
+// mask4 masks a network-order IPv4 address to bits.
+func mask4(v uint32, bits int) uint32 {
+	if bits <= 0 {
+		return 0
+	}
+	if bits >= 32 {
+		return v
+	}
+	return v & (^uint32(0) << (32 - bits))
+}
+
+// mask6 masks a network-order IPv6 address to bits.
+func mask6(hi, lo uint64, bits int) (uint64, uint64) {
+	switch {
+	case bits <= 0:
+		return 0, 0
+	case bits < 64:
+		return hi & (^uint64(0) << (64 - bits)), 0
+	case bits == 64:
+		return hi, 0
+	case bits < 128:
+		return hi, lo & (^uint64(0) << (128 - bits))
+	default:
+		return hi, lo
+	}
 }
 
 func sameKey(a netip.Prefix, ai int, b netip.Prefix, bi int) bool {
