@@ -7,7 +7,7 @@ versioning; dates are UTC.
 
 ### Added
 
-- P37 IPv6 数据面容器复验与修复：在 `main@48d1e5a` 上用
+- P37 IPv6 数据面容器复验与修复：基于 `main@48d1e5a`、rebase 到 `main@1238151`，用
   `fwdstack-ipv6-e2e:local`（`golang:1.23-alpine` + bash/curl/git/iproute2/
   iputils/python3）复验。容器带 `/dev/net/tun`、`NET_ADMIN` 并显式启用 IPv6；
   `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿，

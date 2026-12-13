@@ -1,8 +1,8 @@
 {
-  "captured_at": "2026-12-13T16:49:13.508752+00:00",
-  "commit": "3bacf9d",
+  "captured_at": "2026-12-13T16:51:24.656005+00:00",
+  "commit": "a74a643",
   "container_image": "fwdstack-ipv6-e2e:local",
-  "demo_stats": "fwdstack-demo: stats accepted=2 conns=0 injected=191 outbound=203 retransmits=0 dropped=0 icmp_replies=5 udp_echoes=5 udp_drops=0 tcp_injected=191 parse_errors=0",
+  "demo_stats": "fwdstack-demo: stats accepted=2 conns=0 injected=189 outbound=203 retransmits=0 dropped=0 icmp_replies=5 udp_echoes=5 udp_drops=0 tcp_injected=189 parse_errors=0",
   "family": "ipv6",
   "git_dirty": false,
   "go": "go1.23.12",
@@ -10,7 +10,7 @@
     "exit": 0,
     "loss_pct": 0.0,
     "received": 5,
-    "rtt_avg_ms": 0.075,
+    "rtt_avg_ms": 0.066,
     "sent": 5
   },
   "kernel": "Linux 5.15.0-139-generic",
@@ -18,8 +18,8 @@
   "tcp": {
     "large_bytes": 262144,
     "large_seconds": 0.0013,
-    "large_sha256": "e336e51d7dad8b44a62bb42de806ec872ae7d11df9d3ae12ed161c4e01438e4d",
-    "large_speed_mbps": 1579.181,
+    "large_sha256": "9c933f38e54828b5df76e94f1b8095036fc0b4d0fb4d14a513bed5b0cc0e58ec",
+    "large_speed_mbps": 1650.002,
     "small_bytes": 36
   },
   "topology": {
@@ -31,7 +31,7 @@
     "udp": "echo"
   },
   "udp": {
-    "avg_rtt_ms": 0.095,
+    "avg_rtt_ms": 0.058,
     "received": 5,
     "sent": 5
   },

@@ -112,7 +112,7 @@ P36 在 `origin/main@578ca14` 上复验 P35 收口的 IPv6 矩阵，并刷新数
 
 ### 1.5 P37 IPv6 容器复验与真实 TUN 修复（2026-12-14）
 
-P37 在 `main@48d1e5a` 上复验 IPv6 数据面，不改变对外配置、平台矩阵或
+P37 基于 `main@48d1e5a` 并在 rebase 到 `main@1238151` 后复验 IPv6 数据面，不改变对外配置、平台矩阵或
 `VERSION`（仍为 `0.7.0`）：
 
 - **容器复验**：`fwdstack-ipv6-e2e:local`（Alpine + Go 1.23.12）带

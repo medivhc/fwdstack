@@ -128,7 +128,8 @@ P10 文档迭代在 2026-12-12（commit `194c431`）按 README 快速开始复�
 
 ## 9. IPv6 路径与容器复验（P37）
 
-P37 在 `main@48d1e5a` 上补齐全链路的 IPv6 真实 TUN 验收，并在容器内复验。
+P37 基于 `main@48d1e5a`（P35 合入后的主线）补齐全链路的 IPv6 真实 TUN
+验收，rebase 到 `main@1238151` 后在容器内复验。
 入口脚本：
 
 ```sh
@@ -185,16 +186,16 @@ P37 实跑环境与结果（2026-12-14）：
 
 | 项目 | 值 |
 |---|---|
-| 运行提交 | `3bacf9d`（P37，基于 `main@48d1e5a`） |
+| 运行提交 | `a74a643`（P37，rebase 到 `main@1238151`） |
 | 宿主 | Linux 5.15.0-139-generic x86_64，Go 1.23.1 |
 | 容器 | `fwdstack-ipv6-e2e:local`，镜像 ID `fca3fd2d3bcf`，303 MB |
 | 容器 Go | go1.23.12 linux/amd64 |
 | 容器内检查 | `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿 |
 | IPv6 契约 | `go test ./internal/contracts -run '^TestXplatIPv6' -v`：124 条 `--- PASS` |
-| ICMPv6 | `ping -6 -c 5`：5/5，丢包 0%，平均 0.075 ms |
-| UDPv6 | 5/5 原样回显，平均 0.095 ms |
+| ICMPv6 | `ping -6 -c 5`：5/5，丢包 0%，平均 0.066 ms |
+| UDPv6 | 5/5 原样回显，平均 0.058 ms |
 | TCPv6 小响应 | 36 字节逐字节一致 |
-| TCPv6 大响应 | 262144 字节逐字节一致，1.3 ms，约 1579 Mbit/s |
+| TCPv6 大响应 | 262144 字节逐字节一致，1.3 ms，约 1650 Mbit/s |
 | demo 统计 | `icmp_replies=5 udp_echoes=5 accepted=2 parse_errors=0` |
 | 基线 | [e2e-ipv6-baseline.json](e2e-ipv6-baseline.json) |
 
