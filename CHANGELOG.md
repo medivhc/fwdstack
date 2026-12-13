@@ -7,6 +7,20 @@ versioning; dates are UTC.
 
 ### Added
 
+- P32 数据面与 IPv6 场景基准刷新：在 `origin/main@4d80374` 上按“3 轮 × 每轮
+  `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
+  报文/TCP 与 IPv6 场景，共 15 样本/组并与 P31 对比。37 个对比项最大变慢
+  +6.4%（20 worker TCP 并发），无 >10% 回归，未修改生产代码；转发/Lookup/扩展头
+  仍为 0 B/op、0 allocs/op，报文/TCP 分配路径与 P31 一致。
+  `docs/benchmarks.md` 新增 §19，原“相关报告与入口”顺延为 §20。
+- P32 IPv6 三平台矩阵与 Android 冒烟：新增 `xplatIPv6Targets`，把 IPv6 分层
+  契约（linux/darwin/android × 3 层 × 2 = 18 叶子）、扩展头契约（3 target ×
+  6 = 18 叶子）与协议对照矩阵（8 用例 × 3 target = 24 叶子）统一到
+  linux/darwin/android 三套 profile；新增 `UDPv6/zero-checksum-rejected` 与
+  `TCPv6/bad-checksum-rejected` 两个校验和边界用例。`smoke-xplat.sh` 增加
+  android/arm64 产物身份与后端隔离检查、VpnService 契约编译检查，并按三 target
+  统计 IPv6 叶子；`docs/xplat-smoke.md` 新增 Android 用例段与 P32 实跑记录，
+  `CONTRACT-MATRIX.md` 新增 §3.7，PLATFORMS/README 同步。
 - P31 数据面与 IPv6 场景基准刷新：在 `origin/main@b4a1170` 上按“3 轮 × 每轮
   `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
   报文/TCP 与 IPv6 场景，共 15 样本/组并与 P29 对比。37 个对比项最大变慢

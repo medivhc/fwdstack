@@ -180,9 +180,9 @@ for {
 
 | 报告 / 产物 | 内容 |
 |---|---|
-| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景 |
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比 |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
-| [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定 |
+| [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
 | [docs/release-e2e.md](docs/release-e2e.md) + `scripts/release-e2e.sh` | 发布前一键 E2E（构建→冒烟→示例拓扑→报告）的阶段、报告字段与实跑记录 |
@@ -206,7 +206,7 @@ for {
 | [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署/运行指南、TUN 与权限、目标启动顺序 |
 | [docs/PLATFORMS.md](docs/PLATFORMS.md) | Linux/Windows/Android TUN 后端、安装、路径/权限/信号差异与 CI 矩阵 |
-| [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Windows 数据面冒烟清单与实跑记录 |
+| [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单与实跑记录 |
 | [docs/TCP-FORWARDING.md](docs/TCP-FORWARDING.md) | TCP 终结、`-L/-R`、TCP 参数配置示例 |
 | [docs/FAQ.md](docs/FAQ.md) | 常见问题与故障排查 |
 | [docs/TCP-TERM.md](docs/TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |

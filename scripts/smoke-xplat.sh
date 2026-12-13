@@ -62,21 +62,31 @@ for protocol in ICMP UDP TCP; do
 done
 echo "smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)"
 
-echo "smoke-xplat: darwin IPv6 data-plane profile (simulated target, host execution)"
+echo "smoke-xplat: darwin/android IPv6 data-plane profile (simulated targets, host execution)"
 if ! DARWIN_MATRIX6=$(CGO_ENABLED=0 go test -short -count=1 -v \
     -run '^TestXplatIPv6ProtocolMatrix$' ./internal/contracts 2>&1); then
     printf '%s\n' "$DARWIN_MATRIX6" >&2
     exit 1
 fi
 printf '%s\n' "$DARWIN_MATRIX6"
-for protocol in ICMPv6 UDPv6 TCPv6; do
-    count=$(grep -c -- "--- PASS: TestXplatIPv6ProtocolMatrix/${protocol}/.*/darwin" <<<"$DARWIN_MATRIX6" || true)
-    if ((count < 2)); then
-        echo "smoke-xplat: darwin/${protocol} matrix leaves = ${count}, want at least 2" >&2
-        exit 1
-    fi
+for target in linux darwin android; do
+    for protocol in ICMPv6 UDPv6 TCPv6; do
+        count=$(grep -c -- "--- PASS: TestXplatIPv6ProtocolMatrix/${protocol}/.*/${target}" <<<"$DARWIN_MATRIX6" || true)
+        if ((count < 2)); then
+            echo "smoke-xplat: ${target}/${protocol} matrix leaves = ${count}, want at least 2" >&2
+            exit 1
+        fi
+    done
 done
-echo "smoke-xplat: darwin IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each)"
+for case in UDPv6/zero-checksum-rejected TCPv6/bad-checksum-rejected; do
+    for target in linux darwin android; do
+        grep -q -- "--- PASS: TestXplatIPv6ProtocolMatrix/${case}/${target}" <<<"$DARWIN_MATRIX6" || {
+            echo "smoke-xplat: ${target} IPv6 checksum case ${case} did not pass" >&2
+            exit 1
+        }
+    done
+done
+echo "smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android)"
 
 echo "smoke-xplat: darwin binaries (arm64 + amd64 identity and backend isolation)"
 for arch in arm64 amd64; do
@@ -103,6 +113,37 @@ for arch in arm64 amd64; do
     done
     echo "smoke-xplat: darwin/$arch binary identity OK"
 done
+
+echo "smoke-xplat: android binary (arm64 identity and backend isolation)"
+bin="$WORK/fwdstack-android-arm64"
+CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -o "$bin" ./cmd/fwdstack
+settings=$(go version -m "$bin")
+grep -q 'GOOS=android' <<<"$settings" || {
+    echo "smoke-xplat: android/arm64 build settings do not report GOOS=android" >&2
+    exit 1
+}
+grep -q 'GOARCH=arm64' <<<"$settings" || {
+    echo "smoke-xplat: android/arm64 build settings do not report GOARCH=arm64" >&2
+    exit 1
+}
+grep -aqF 'Android VpnService fd' "$bin" || {
+    echo "smoke-xplat: android/arm64 binary is missing the VpnService fd backend" >&2
+    exit 1
+}
+for marker in 'Linux TUN (/dev/net/tun)' 'Wintun (wintun.dll)'; do
+    if grep -aqF "$marker" "$bin"; then
+        echo "smoke-xplat: android/arm64 binary leaked foreign backend marker: $marker" >&2
+        exit 1
+    fi
+done
+echo "smoke-xplat: android/arm64 binary identity OK"
+
+echo "smoke-xplat: android platform and VpnService fd contracts (compile-only)"
+CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -count=1 \
+    -run 'TestPlatformSmokeAndroid' ./internal/platform
+CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -count=1 \
+    -run 'TestContractAndroid' ./internal/tunio ./internal/tunio/tundev
+echo "smoke-xplat: android contracts compile OK"
 
 echo "smoke-xplat: host platform, adapter and linux/darwin forwarding contracts"
 CGO_ENABLED=0 go test -short -count=1 \
@@ -134,7 +175,7 @@ if ! LAYERED6=$(CGO_ENABLED=0 go test -short -count=1 -v \
     exit 1
 fi
 printf '%s\n' "$LAYERED6"
-for target in linux darwin; do
+for target in linux darwin android; do
     for layer in ICMPv6 UDPv6 TCPv6; do
         count=$(grep -c -- "--- PASS: TestXplatIPv6LayeredForwardingContract/${target}/${layer}/" <<<"$LAYERED6" || true)
         if ((count < 2)); then
@@ -143,7 +184,7 @@ for target in linux darwin; do
         fi
     done
 done
-echo "smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin)"
+echo "smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android)"
 
 echo "smoke-xplat: IPv6 extension header assertions"
 if ! EXT6=$(CGO_ENABLED=0 go test -short -count=1 -v \
@@ -152,14 +193,14 @@ if ! EXT6=$(CGO_ENABLED=0 go test -short -count=1 -v \
     exit 1
 fi
 printf '%s\n' "$EXT6"
-for target in linux darwin; do
+for target in linux darwin android; do
     count=$(grep -c -- "--- PASS: TestXplatIPv6ExtensionHeaderContract/${target}/" <<<"$EXT6" || true)
     if ((count < 2)); then
         echo "smoke-xplat: ${target}/ipv6-ext assertions = ${count}, want at least 2" >&2
         exit 1
     fi
 done
-echo "smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin)"
+echo "smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin+android)"
 
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)

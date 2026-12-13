@@ -46,9 +46,10 @@ func buildIPv6UDP(src, dst netip.AddrPort, payload []byte) *pkt.Buffer {
 }
 
 // TestXplatIPv6LayeredForwardingContract runs ICMPv6, UDPv6 and TCPv6 over the
-// same two target profiles as the IPv4 layered suite.
+// same target profiles as the IPv4 layered suite plus the Android VpnService
+// profile.
 func TestXplatIPv6LayeredForwardingContract(t *testing.T) {
-	for _, target := range xplatTargets {
+	for _, target := range xplatIPv6Targets {
 		target := target
 		t.Run(target.name, func(t *testing.T) {
 			t.Run("ICMPv6", func(t *testing.T) {

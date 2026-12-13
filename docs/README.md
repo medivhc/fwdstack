@@ -1,7 +1,8 @@
 # fwdstack 文档索引
 
 > 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明；
-> P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）。
+> P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）；P32 把 IPv6 跨平台
+> 对照矩阵扩到 linux/darwin/android 并补 Android 冒烟。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -16,7 +17,7 @@
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
 | [PLATFORMS.md](PLATFORMS.md) | Linux/Windows/Android 平台矩阵、Wintun/VpnService fd 接入、路径/权限/信号差异 |
-| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式 |
+| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式；P32 覆盖 IPv6 三平台矩阵与 Android 产物身份 |
 
 最短自检路径（不需要 root/TUN）：
 
@@ -59,9 +60,9 @@ sudo ./scripts/e2e-product.sh
 | 报告 / 产物 | 内容 |
 |---|---|
 | [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
-| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31 数字、自动回归门禁与后续计划 |
+| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32 数字、自动回归门禁与后续计划 |
 | [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
-| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
+| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
 | [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |
 | [CHAOS.md](CHAOS.md) | 确定性混沌演练与 staging 故障注入证据要求 |
 | [GA-CHECKLIST.md](GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
