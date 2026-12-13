@@ -31,6 +31,11 @@ versioning; dates are UTC.
   linux/darwin 两套 target 下分别固定 ICMP echo reply、UDP 本地交付/出口归属、
   TCP 握手/流回环各 2 条断言；`scripts/smoke-xplat.sh` 统计每层通过的叶子用例，
   任一目标任一层的通过数少于 2 即失败。
+- P20 路由查找索引：`internal/route` 的不可变快照增加“前缀长度 → 掩码前缀 →
+  最佳路由”索引，`Lookup` 按实际出现的前缀长度从长到短探测，网关可达性改用
+  同接口直连路由子索引；规则数不超过 4 时保留线性扫描。同机 1024 条规则的
+  单 worker 转发决策从 8.6 µs 降到 104 ns，20 worker 聚合从 2.46 GB/s 提到
+  202 GB/s，仍保持 0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §13。
 
 ### Changed
 

@@ -494,8 +494,12 @@ func New() Table
 ```
 
 - 最长前缀优先；同前缀按 metric、ifIndex 稳定排序。
-- MVP 用排序切片 + 二分查找（路由数量小）；阶段 2 可换 trie。
-- `Lookup` 返回 `Route` 值，不分配；`Dst` 已 mask。
+- 读路径使用不可变快照：控制面更新时重建排序路由表和“前缀长度 → 掩码前缀 →
+  最佳路由”的索引；`Lookup` 按存在的前缀长度从长到短探测，命中即最长前缀。
+  规则数不超过 4 时保留线性扫描，避免小表付出索引开销。阶段 2 仍可换 trie 或
+  每流缓存。
+- `Lookup` 返回 `Route` 值，不分配；`Dst` 已 mask。P20 基准见
+  [benchmarks.md §13](benchmarks.md)。
 - 没有路由 → 丢弃并计数；可按策略生成 ICMP unreachable（默认关闭，避免放大）。
 - 网关不在直连子网 → 视为不可达；MVP 不做递归解析。
 - 路由变更由 config/control plane 调用；与数据面读用 `atomic.Pointer` 快照或

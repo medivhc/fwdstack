@@ -5,7 +5,7 @@
 > P8 增加转发规则规模与并发梯度、P12 把时间门禁改为可缩放的相对预算、
 > P13 做全矩阵复测并复核门禁余量，同时补 Windows/Android 适配层契约测试；
 > P17 复跑全矩阵与 xplat smoke，并按本次实测校准三个性能门禁的参考值与
-> 分配预算。
+> 分配预算；P20 把 `route.Lookup` 改为最长前缀索引并做前后对比。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -174,6 +174,9 @@ NAT、conntrack、出口队列和 TUN 仍是 stub，不在计时范围内；绝�
   4,228 ns）。两者分别固定 CPU 19 和允许在 0-19 间调度，共享机频率与核心
   选择不同；两组都呈现相同的随规则数线性增长趋势，回归比较时应保持同一
   亲和性和 `GOMAXPROCS`。
+
+> P20 已把 `route.Lookup` 改为最长前缀索引；本节 P8 数字保留为改造前历史，
+> 当前行为、前后对比和复现命令见 §13。
 
 ## 4. TCP 建连与吞吐场景（P2）
 
@@ -436,8 +439,10 @@ ns/op 预算比数据面更宽，因为配置解析只发生在启动/控制面�
 - 增加 SACK/乱序恢复、分片超时和丢包场景基准，覆盖异常路径而不只是稳态吞吐。
 - 实现 `internal/tcpterm/gvisor` adapter 后，补齐 `BenchmarkTCPStackComparison/gvisor`
   的真实数字（握手、1460B 吞吐、并发扩展）。
-- 把 `route.Lookup` 从线性扫描改为前缀二分/基数树或每流缓存后，复用
-  `BenchmarkForwardIPv4Scaling` 对比 1/16/128/1024 条规则与 1–20 worker 的收益。
+- ~~把 `route.Lookup` 从线性扫描改为前缀二分/基数树或每流缓存后，复用
+  `BenchmarkForwardIPv4Scaling` 对比 1/16/128/1024 条规则与 1–20 worker 的收益。~~
+  P20 已完成最长前缀索引改造，1/16/128/1024 条规则与 1–20 worker 的前后对比
+  见 §13；剩余方向是每流缓存和更大规则集。
 
 ## 9. 慢机预算校准（P12）
 
@@ -1239,7 +1244,98 @@ ok  github.com/medivhc/fwdstack/internal/config               0.835s
 指出的分配松弛。`route.Lookup` 线性扫描和 gVisor adapter 仍分别属于后续
 优化/实现项，见 §3.1 与 §4.5。
 
-## 13. 相关报告与入口
+## 13. P20 路由查找索引（2026-12-13）
+
+> 本节是 `route.Lookup` 从线性扫描改为最长前缀索引前后的同机对比。基线为
+> `origin/main@1179795`（`Merge p19-release-e2e-iter into main`），分支
+> `p20-route-index` 只修改 `internal/route` 的实现和测试，不改基准 harness、
+> 包格式或数据面其他算子。§3.1、§10.4、§12.2/§12.4 里的“线性扫描”数字是
+> P20 之前的历史记录，当前行为与数字以本节为准。
+
+### 13.1 改动
+
+- `Table` 的不可变快照现在同时保存：按原顺序排序的 `[]Route`，以及
+  “去重后的前缀长度（从长到短）→ 掩码前缀 → 该前缀下的最佳路由”索引。
+  同前缀多条路由仍按 metric、ifIndex 选出最佳项。
+- `Lookup` 只探测实际出现过、且不超过地址族位数的前缀长度；命中即最长前缀，
+  不再遍历整张路由表。规则数不超过 4 时保留线性扫描，避免小表承担索引开销。
+- 网关可达性改为在“同一接口的直连路由”子索引上查找网关地址，保持原有
+  “网关必须被同接口直连路由覆盖”的语义。
+- 控制面 `Add` / `Remove` / `Replace` 继续用互斥锁串行化，并重建整份快照；
+  读路径仍是 `atomic.Pointer` 无锁读取，`Lookup` 保持 0 B/op、0 allocs/op。
+
+### 13.2 环境与复现
+
+环境与 §2 / §12 相同：i7-12700、20 vCPU、Linux amd64、go1.23.1。测量期间
+`/proc/loadavg` 在 1.65–8.92 之间波动；前后两组都固定 `GOMAXPROCS` 与
+CPU 亲和性，并以 1 条规则的结果作为频率/负载漂移的锚点。
+
+```sh
+# 单核 1 worker：1/16/128/1024 条规则，各 5 轮
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForwardIPv4Scaling/rules=(1|16|128|1024)/workers=1$' \
+  -benchmem -count=5 -timeout 15m
+
+# 20 worker：16/1024 条规则，各 5 轮
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForwardIPv4Scaling/rules=(16|1024)/workers=20$' \
+  -benchmem -count=5 -timeout 15m
+
+# 纯 Lookup 微基准（P20 新增，排除解析/校验和/TTL 成本）
+GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
+  -bench '^BenchmarkLookup$' -benchmem -count=3
+```
+
+### 13.3 结果
+
+固定单核、`workers=1`、5 轮中位数：
+
+| 规则数 | P20 前 ns/op | P20 后 ns/op | 变化 | P20 前吞吐 | P20 后吞吐 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 80.42 | 80.44 | 0% | 15,270.5 MB/s | 15,266.1 MB/s |
+| 16 | 208.2 | 104.7 | **1.99x 更快** | 5,897.4 MB/s | 11,734.1 MB/s |
+| 128 | 1,096 | 105.0 | **10.4x 更快** | 1,120.4 MB/s | 11,699.6 MB/s |
+| 1024 | 8,621 | 104.3 | **82.7x 更快** | 142.4 MB/s | 11,776.7 MB/s |
+
+20 worker、5 轮中位数（`ns/op` 为墙钟均值，吞吐为聚合值）：
+
+| 规则数 | P20 前 ns/op | P20 后 ns/op | 变化 | P20 前聚合吞吐 | P20 后聚合吞吐 |
+|---:|---:|---:|---:|---:|---:|
+| 16 | 11.55 | 5.84 | **1.98x 更快** | 106,290.4 MB/s | 210,391.4 MB/s |
+| 1024 | 498.3 | 6.07 | **82.1x 更快** | 2,464.3 MB/s | 202,335.1 MB/s |
+
+纯 `Lookup` 微基准（3 轮中位数，排除包解析与校验和）：
+
+| 规则数 | ns/op | B/op | allocs/op |
+|---:|---:|---:|---:|
+| 1 | 26.7 | 0 | 0 |
+| 16 | 53.1 | 0 | 0 |
+| 128 | 53.5 | 0 | 0 |
+| 1024 | 51.8 | 0 | 0 |
+
+说明：
+
+- 1 条规则的前后差在噪声内（80.42 vs 80.44 ns），说明小表快速路径没有引入
+  回退；16 条以上规则开始摊薄索引成本，1024 条规则下查找从 O(n) 变为按
+  “出现过的前缀长度数”探测，单 worker 延迟稳定在约 104 ns。
+- 20 worker、1024 条规则的聚合吞吐从 2.46 GB/s 提升到 202.3 GB/s；此时
+  瓶颈重新回到包解析、校验和与共享内存带宽，不再是路由扫描。
+- 所有行仍为 0 B/op、0 allocs/op；`TestLookupZeroAllocs` 用 1024 条 `/32`
+  加 `/8`、`/16`、`/24` 混合规则把这一属性固化为单元测试。
+- `TestLookupIndexTracksUpdates` 覆盖删除当前最佳路由、替换 metric 和新增更长
+  前缀后的索引重建；`TestGatewayReachabilityIsInterfaceScoped` 覆盖网关只能
+  由同一接口的直连路由送达。
+
+### 13.4 剩余边界
+
+- 尚未实现每流路由缓存；路由表变更仍会重建整份快照，控制面高频更新不在本轮
+  优化范围。规则数继续增大时，索引内存约为每条路由一个 map 项加一个前缀长度。
+- IPv4 与 IPv6 共用同一套索引，探测时跳过超过地址族位数的长度；IPv6 专项
+  规模基准仍可在后续补充。
+- 本轮不改 `TestPerformanceGate` 的任何参考值或预算；`BenchmarkForwardIPv4Scaling`
+  仍不属于自动门禁，P17 的门禁结论不变。
+
+## 14. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

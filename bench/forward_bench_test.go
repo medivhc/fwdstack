@@ -23,9 +23,10 @@ const (
 )
 
 // forwardBenchTable builds a route table with one /24 route per rule. Routes
-// are added in ascending order so the destination used by the packet is served
-// by the last entry; route.Lookup currently scans the snapshot linearly, which
-// makes this the worst-case rule position and keeps the comparison honest.
+// are added in ascending order and the packet targets the last entry. Lookup
+// uses a longest-prefix index, so rule position no longer changes the scan;
+// using the last rule still keeps the fixture honest when the index is rebuilt
+// or a future implementation falls back to a linear path.
 func forwardBenchTable(tb testing.TB, rules int) (route.Table, netip.Addr) {
 	tb.Helper()
 	tbl := route.New()

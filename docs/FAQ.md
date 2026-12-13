@@ -299,10 +299,11 @@ native TCP 终结本身可以处理 IPv6 连接，但这不提供 IPv6 NAT。
 ### Q29：为什么并发扩展没有随核数线性增长？
 
 P2 基准中 4 worker 达到峰值，更多 worker 反而回落；每个 worker 仍保持固定
-分配数，瓶颈更像堆分配/GC/内存带宽，而不是 CPU 核数。P8 的转发决策基准还
+分配数，瓶颈更像堆分配/GC/内存带宽，而不是 CPU 核数。P8 的转发决策基准曾
 显示规则从 1 增到 1024 时单 worker 吞吐下降 98.8%，20 worker 扩展比只有
-7.4–8.7x，当前 `route.Lookup` 仍是线性扫描。优化方向见
-[benchmarks.md](benchmarks.md) 第 3.1 与第 6 节。
+7.4–8.7x，原因是 `route.Lookup` 线性扫描；P20 改为最长前缀索引后，1024 条
+规则的单 worker 延迟从 8.6 µs 降到约 104 ns，20 worker 聚合吞吐恢复到约
+202 GB/s 量级。剩余瓶颈见 [benchmarks.md](benchmarks.md) 第 3.1、12、13 节。
 
 ### Q30：怎么复现文档里的数字？
 

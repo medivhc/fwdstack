@@ -13,8 +13,10 @@ VPN、边缘网关或容器网络的数据面。
 > tar.gz 发布归档、SHA-256 校验和真实 TUN 三路径验收；P7 增加节点断连、
 > 网络抖动、磁盘满的确定性混沌演练、降级决策、告警接入点和 GA 发布检查清单；
 > P8 增加 1/16/128/1024 条规则与 1–20 worker 的转发决策基准，把
-> `route.Lookup` 当前线性扫描的吞吐衰减固化为可回归指标；W-40/P15 增加
-> Windows Wintun、Android VpnService fd、跨平台冒烟和三平台安装文档。
+> `route.Lookup` 的规模衰减固化为可回归指标；P20 将 `route.Lookup` 改为
+> 不可变快照上的最长前缀索引，1024 条规则下单 worker 从 8.6 µs 降到约
+> 104 ns；W-40/P15 增加 Windows Wintun、Android VpnService fd、跨平台冒烟和
+> 三平台安装文档。
 > 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > stub。**当前版本还不能作为完整的转发守护进程运行，但已经可以在启动前严格
 > 校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，并验证主要故障
@@ -178,7 +180,7 @@ for {
 
 | 报告 / 产物 | 内容 |
 |---|---|
-| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke |
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比 |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
@@ -250,9 +252,11 @@ docs/                      设计与使用文档
   明确报告数据面尚未实现。
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 完整转发快路径（conntrack → NAT → route → queue）尚未接通。
-- `route.Lookup` 当前仍是线性扫描；P8 基准显示规则从 1 增到 1024 时单 worker
-  吞吐从 24,429 MB/s 降到 290 MB/s，20 worker 扩展比只有 7.4–8.7x。后续应改为
-  前缀二分/基数树或每流路由缓存，对比方法见 [docs/benchmarks.md §3.1](docs/benchmarks.md)。
+- `route.Lookup` 已改为不可变快照上的最长前缀索引：按出现过的前缀长度从长到短
+  探测，更新时重建索引，读路径保持无锁、零分配。P20 基准显示 1024 条规则下单
+  worker 从 8.6 µs 降到约 104 ns，20 worker 从 498 ns 降到约 6.1 ns；尚未实现
+  每流路由缓存，规则变更仍会重建整份快照。对比方法见
+  [docs/benchmarks.md §13](docs/benchmarks.md)。
 - `-L/-R` 端口映射、nexus 发布和 tun-cake 队列只有接口，没有运行时实现。
 - 转发面 IPv6 只计划做透传；MVP 不做 NAT66/NAT64，也没有 IPv6 分片重组。
   native TCP 可以处理 IPv6 连接，但不改变转发面的上述限制。

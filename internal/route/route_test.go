@@ -2,6 +2,8 @@ package route
 
 import (
 	"errors"
+	"fmt"
+	"math/rand"
 	"net/netip"
 	"testing"
 )
@@ -207,5 +209,214 @@ func TestGatewayMustBeDirectlyConnected(t *testing.T) {
 	}
 	if got, ok := tbl.Lookup(netip.MustParseAddr("8.8.8.8")); !ok || got.Gateway.String() != "192.0.2.1" {
 		t.Fatalf("route via directly connected gateway = %+v, %v", got, ok)
+	}
+}
+
+// TestLookupIndexTracksUpdates verifies the immutable snapshot is rebuilt after
+// every control-plane transition, including removing the current best route and
+// replacing a metric that changes the winner.
+func TestLookupIndexTracksUpdates(t *testing.T) {
+	tbl := New()
+	if err := tbl.Add(r("10.0.0.0/8", "", "", 1, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.Add(r("10.0.0.0/8", "", "", 2, 5)); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("10.1.2.3")); !ok || got.IfIndex != 2 {
+		t.Fatalf("lookup = if%d, %v; want if2", got.IfIndex, ok)
+	}
+
+	if !tbl.Remove(netip.MustParsePrefix("10.0.0.0/8"), 2) {
+		t.Fatal("Remove best route failed")
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("10.1.2.3")); !ok || got.IfIndex != 1 {
+		t.Fatalf("lookup after Remove = if%d, %v; want if1", got.IfIndex, ok)
+	}
+
+	if err := tbl.Replace(r("10.0.0.0/8", "", "", 1, 99)); err != nil {
+		t.Fatalf("Replace metric: %v", err)
+	}
+	if err := tbl.Add(r("10.1.0.0/16", "", "", 3, 50)); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("10.1.2.3")); !ok || got.IfIndex != 3 {
+		t.Fatalf("lookup after longer prefix = if%d, %v; want if3", got.IfIndex, ok)
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("10.2.2.3")); !ok || got.IfIndex != 1 || got.Metric != 99 {
+		t.Fatalf("lookup after Replace = %+v, %v; want if1 metric99", got, ok)
+	}
+}
+
+// TestGatewayReachabilityIsInterfaceScoped keeps the gateway check tied to the
+// best route's interface: a direct route on another interface must not make the
+// gateway appear reachable.
+func TestGatewayReachabilityIsInterfaceScoped(t *testing.T) {
+	tbl := New()
+	if err := tbl.Add(r("0.0.0.0/0", "192.0.2.1", "", 1, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.Add(r("192.0.2.0/24", "", "", 2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tbl.Lookup(netip.MustParseAddr("8.8.8.8")); ok {
+		t.Fatal("gateway on another interface was treated as directly connected")
+	}
+	if err := tbl.Add(r("192.0.2.0/24", "", "", 1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("8.8.8.8")); !ok || got.IfIndex != 1 {
+		t.Fatalf("lookup = %+v, %v; want default route on if1", got, ok)
+	}
+}
+
+// TestLookupZeroAllocs guards the packet-path promise: longest-prefix lookup
+// must not allocate after the snapshot has been built.
+func TestLookupZeroAllocs(t *testing.T) {
+	tbl := New()
+	for i := 0; i < 1024; i++ {
+		addr := netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), byte(i)})
+		if err := tbl.Add(Route{Dst: netip.PrefixFrom(addr, 32), IfIndex: 1, Metric: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bits := range []int{8, 16, 24} {
+		if err := tbl.Add(Route{Dst: netip.PrefixFrom(netip.MustParseAddr("10.0.0.0"), bits), IfIndex: 1, Metric: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := netip.MustParseAddr("10.4.2.1")
+	allocs := testing.AllocsPerRun(1000, func() {
+		if _, ok := tbl.Lookup(dst); !ok {
+			t.Fatal("lookup failed")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Lookup allocated %.2f objects per call, want 0", allocs)
+	}
+}
+
+// BenchmarkLookup isolates longest-prefix lookup from packet parsing so the
+// index cost can be compared across rule counts.
+func BenchmarkLookup(b *testing.B) {
+	for _, rules := range []int{1, 16, 128, 1024} {
+		rules := rules
+		b.Run(fmt.Sprintf("rules=%d", rules), func(b *testing.B) {
+			tbl := New()
+			var dst netip.Addr
+			for i := 0; i < rules; i++ {
+				addr := netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0})
+				if err := tbl.Add(Route{Dst: netip.PrefixFrom(addr, 24), IfIndex: 1, Metric: 10}); err != nil {
+					b.Fatal(err)
+				}
+				dst = netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 1})
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, ok := tbl.Lookup(dst); !ok {
+					b.Fatal("lookup failed")
+				}
+			}
+		})
+	}
+}
+
+// TestLookupMatchesLinearReference compares the indexed lookup against a direct
+// linear evaluation over the same mixed-family, mixed-length route set.
+func TestLookupMatchesLinearReference(t *testing.T) {
+	tbl := New()
+	rng := rand.New(rand.NewSource(1))
+	var routes []Route
+	type key struct {
+		p   netip.Prefix
+		idx int
+	}
+	seen := make(map[key]bool, 256)
+	for len(routes) < 256 {
+		var dst netip.Prefix
+		if rng.Intn(5) == 0 {
+			var raw [16]byte
+			rng.Read(raw[:])
+			dst = netip.PrefixFrom(netip.AddrFrom16(raw), rng.Intn(129))
+		} else {
+			var raw [4]byte
+			rng.Read(raw[:])
+			dst = netip.PrefixFrom(netip.AddrFrom4(raw), rng.Intn(33))
+		}
+		dst = dst.Masked()
+		ifIndex := 1 + rng.Intn(4)
+		k := key{p: dst, idx: ifIndex}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		route := Route{Dst: dst, IfIndex: ifIndex, Metric: rng.Intn(20)}
+		if err := tbl.Add(route); err != nil {
+			t.Fatalf("Add(%+v): %v", route, err)
+		}
+		routes = append(routes, route)
+	}
+
+	reference := func(dst netip.Addr) (Route, bool) {
+		var best Route
+		found := false
+		for _, r := range routes {
+			if !r.Dst.Contains(dst) {
+				continue
+			}
+			if !found || better(r, best) {
+				best = r
+				found = true
+			}
+		}
+		return best, found
+	}
+
+	check := func(dst netip.Addr) {
+		t.Helper()
+		got, gotOK := tbl.Lookup(dst)
+		want, wantOK := reference(dst)
+		if gotOK != wantOK || got != want {
+			t.Fatalf("Lookup(%v) = %+v, %v; want %+v, %v", dst, got, gotOK, want, wantOK)
+		}
+	}
+	for _, r := range routes {
+		check(r.Dst.Addr())
+	}
+	for i := 0; i < 2000; i++ {
+		if i%5 == 0 {
+			var raw [16]byte
+			rng.Read(raw[:])
+			check(netip.AddrFrom16(raw))
+			continue
+		}
+		var raw [4]byte
+		rng.Read(raw[:])
+		check(netip.AddrFrom4(raw))
+	}
+}
+
+// TestLookupMappedIPv6IsNotIPv4 preserves the pre-index semantics: an
+// IPv4-mapped IPv6 address has a 128-bit BitLen and must not match an IPv4
+// prefix, even though a human might expect it to.
+func TestLookupMappedIPv6IsNotIPv4(t *testing.T) {
+	tbl := New()
+	for _, dst := range []string{
+		"10.0.0.0/8",
+		"10.1.0.0/16",
+		"10.1.2.0/24",
+		"10.1.3.0/24",
+		"192.0.2.0/24",
+	} {
+		if err := tbl.Add(r(dst, "", "", 1, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("::ffff:10.1.2.3")); ok {
+		t.Fatalf("mapped IPv6 matched IPv4 route %+v", got)
+	}
+	if got, ok := tbl.Lookup(netip.MustParseAddr("10.1.2.3")); !ok || got.Dst.String() != "10.1.2.0/24" {
+		t.Fatalf("plain IPv4 lookup = %+v, %v; want 10.1.2.0/24", got, ok)
 	}
 }

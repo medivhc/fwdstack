@@ -44,9 +44,30 @@ type Table interface {
 // control-plane updates.
 type table struct {
 	mu    sync.Mutex
-	snap  atomic.Pointer[[]Route]
+	snap  atomic.Pointer[snapshot]
 	trace *trace.Tracer
 }
+
+// snapshot is an immutable view of the routing table. Besides the sorted route
+// slice used by Routes, it carries a longest-prefix index so Lookup does not
+// scan every entry on the packet path.
+type snapshot struct {
+	routes []Route
+	index  lookupIndex
+	direct map[int]lookupIndex // directly connected routes per interface
+}
+
+// lookupIndex maps a masked prefix to the best route for that exact prefix.
+// lengths holds the distinct prefix lengths in descending order; a lookup walks
+// only those lengths instead of every route.
+type lookupIndex struct {
+	lengths []int
+	entries map[netip.Prefix]Route
+}
+
+// smallIndexThreshold keeps tiny tables on the original linear scan: the index
+// setup and map probes cost more than a couple of Contains checks.
+const smallIndexThreshold = 4
 
 // New returns an empty routing table.
 func New() Table {
@@ -56,8 +77,7 @@ func New() Table {
 // NewWithTrace returns an empty routing table that emits control-plane events.
 func NewWithTrace(t *trace.Tracer) Table {
 	tbl := &table{trace: t}
-	empty := []Route{}
-	tbl.snap.Store(&empty)
+	tbl.snap.Store(newSnapshot(nil))
 	return tbl
 }
 
@@ -69,15 +89,20 @@ func (t *table) Lookup(dst netip.Addr) (Route, bool) {
 	}
 	snap := t.load()
 	var best Route
-	found := false
-	for _, r := range snap {
-		if !r.Dst.Contains(dst) {
-			continue
+	var found bool
+	if len(snap.routes) <= smallIndexThreshold {
+		// Keep the single-default-route case on the original linear path.
+		for _, r := range snap.routes {
+			if !r.Dst.Contains(dst) {
+				continue
+			}
+			if !found || better(r, best) {
+				best = r
+				found = true
+			}
 		}
-		if !found || better(r, best) {
-			best = r
-			found = true
-		}
+	} else {
+		best, found = snap.index.lookup(dst)
 	}
 	if !found {
 		t.lookupMiss(dst, "no_route")
@@ -86,9 +111,16 @@ func (t *table) Lookup(dst netip.Addr) (Route, bool) {
 	// A gateway is usable only when a directly connected route on the same
 	// interface covers it. We deliberately do not recurse through other
 	// gateways (MVP boundary from the design).
-	if best.Gateway.IsValid() && !gatewayReachable(snap, best.Gateway, best.IfIndex) {
-		t.lookupMiss(dst, "gateway_unreachable")
-		return Route{}, false
+	if best.Gateway.IsValid() {
+		direct, ok := snap.direct[best.IfIndex]
+		if !ok {
+			t.lookupMiss(dst, "gateway_unreachable")
+			return Route{}, false
+		}
+		if _, ok := direct.lookup(best.Gateway); !ok {
+			t.lookupMiss(dst, "gateway_unreachable")
+			return Route{}, false
+		}
 	}
 	return best, true
 }
@@ -119,7 +151,7 @@ func (t *table) Add(r Route) error {
 	defer t.mu.Unlock()
 
 	cur := t.load()
-	for _, existing := range cur {
+	for _, existing := range cur.routes {
 		if sameKey(existing.Dst, existing.IfIndex, r.Dst, r.IfIndex) {
 			err := fmt.Errorf("%w: %s dev %d", ErrRouteExists, r.Dst, r.IfIndex)
 			t.emit(span, trace.LevelWarn, "route.add.conflict",
@@ -127,7 +159,7 @@ func (t *table) Add(r Route) error {
 			return err
 		}
 	}
-	next := cloneRoutes(cur)
+	next := cloneRoutes(cur.routes)
 	next = append(next, r)
 	sortRoutes(next)
 	t.store(next)
@@ -154,9 +186,9 @@ func (t *table) Remove(dst netip.Prefix, ifIndex int) bool {
 	defer t.mu.Unlock()
 
 	cur := t.load()
-	next := make([]Route, 0, len(cur))
+	next := make([]Route, 0, len(cur.routes))
 	removed := false
-	for _, r := range cur {
+	for _, r := range cur.routes {
 		if sameKey(r.Dst, r.IfIndex, dst, ifIndex) {
 			removed = true
 			continue
@@ -195,9 +227,9 @@ func (t *table) Replace(r Route) error {
 	defer t.mu.Unlock()
 
 	cur := t.load()
-	next := make([]Route, 0, len(cur))
+	next := make([]Route, 0, len(cur.routes))
 	found := false
-	for _, existing := range cur {
+	for _, existing := range cur.routes {
 		if sameKey(existing.Dst, existing.IfIndex, r.Dst, r.IfIndex) {
 			next = append(next, r)
 			found = true
@@ -220,21 +252,21 @@ func (t *table) Replace(r Route) error {
 // Routes returns a copy of the routing table snapshot.
 func (t *table) Routes() []Route {
 	cur := t.load()
-	out := make([]Route, len(cur))
-	copy(out, cur)
+	out := make([]Route, len(cur.routes))
+	copy(out, cur.routes)
 	return out
 }
 
-func (t *table) load() []Route {
+func (t *table) load() *snapshot {
 	p := t.snap.Load()
 	if p == nil {
-		return nil
+		return newSnapshot(nil)
 	}
-	return *p
+	return p
 }
 
 func (t *table) store(routes []Route) {
-	t.snap.Store(&routes)
+	t.snap.Store(newSnapshot(routes))
 }
 
 func (t *table) startSpan(name string) trace.Span {
@@ -311,16 +343,57 @@ func better(a, b Route) bool {
 	return a.IfIndex < b.IfIndex
 }
 
-func gatewayReachable(routes []Route, gateway netip.Addr, ifIndex int) bool {
+func newSnapshot(routes []Route) *snapshot {
+	direct := make(map[int][]Route)
 	for _, r := range routes {
-		if r.Gateway.IsValid() || r.IfIndex != ifIndex {
-			continue
-		}
-		if r.Dst.Contains(gateway) {
-			return true
+		if !r.Gateway.IsValid() {
+			direct[r.IfIndex] = append(direct[r.IfIndex], r)
 		}
 	}
-	return false
+	snap := &snapshot{
+		routes: routes,
+		index:  buildLookupIndex(routes),
+		direct: make(map[int]lookupIndex, len(direct)),
+	}
+	for ifIndex, rs := range direct {
+		snap.direct[ifIndex] = buildLookupIndex(rs)
+	}
+	return snap
+}
+
+// buildLookupIndex keeps the best route per exact prefix and records the
+// distinct prefix lengths. Updates are control-plane work, so paying O(n log
+// n) here keeps packet-path lookups at one map probe per present length.
+func buildLookupIndex(routes []Route) lookupIndex {
+	idx := lookupIndex{entries: make(map[netip.Prefix]Route, len(routes))}
+	seen := make(map[int]struct{}, 4)
+	for _, r := range routes {
+		if prev, ok := idx.entries[r.Dst]; !ok || better(r, prev) {
+			idx.entries[r.Dst] = r
+		}
+		if _, ok := seen[r.Dst.Bits()]; !ok {
+			seen[r.Dst.Bits()] = struct{}{}
+			idx.lengths = append(idx.lengths, r.Dst.Bits())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(idx.lengths)))
+	return idx
+}
+
+func (idx *lookupIndex) lookup(dst netip.Addr) (Route, bool) {
+	maxBits := 32
+	if dst.Is6() {
+		maxBits = 128
+	}
+	for _, bits := range idx.lengths {
+		if bits > maxBits {
+			continue
+		}
+		if r, ok := idx.entries[netip.PrefixFrom(dst, bits).Masked()]; ok {
+			return r, true
+		}
+	}
+	return Route{}, false
 }
 
 func sameKey(a netip.Prefix, ai int, b netip.Prefix, bi int) bool {
