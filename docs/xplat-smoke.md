@@ -1,0 +1,205 @@
+# 跨平台数据面冒烟用例清单（Linux / macOS / Windows）
+
+> 状态：P21 落地（2026-12-13），分支 `p21-xplat-smoke`，基于
+> `origin/main@1179795`。本文把数据面在三个桌面平台上的最小冒烟用例收敛成
+> 一张可复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows 的原生执行
+> 由对应 runner 或设备按同一清单补跑。
+>
+> 范围：IP 解析、ICMP、UDP、TCP native 终结、路由查找、TUN/adapter 适配层与
+> 跨平台契约。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`
+> 仍是 stub，不在本轮冒烟范围内。完整发布门禁见
+> [release-e2e.md](release-e2e.md)，平台差异见 [PLATFORMS.md](PLATFORMS.md)。
+
+## 1. 用例分层与判定
+
+| 分层 | 含义 | 本机可执行 | 判定 |
+|---|---|---|---|
+| L1 构建与单测 | `gofmt`/`go build`/`go vet`/`go test` | 是（Linux） | 退出码 0，无 FAIL |
+| L2 平台身份 | `fwdstack -platform-info` 的 GOOS/后端/权限/信号字段 | 是（当前宿主） | 字段与平台契约一致 |
+| L3 契约矩阵 | `internal/contracts` 的 ICMP/UDP/TCP xplat 用例 | 是（linux/darwin 两套 target 都跑） | 每个顶层用例 PASS |
+| L4 适配层契约 | Wintun 包边界、tundev 共享封装、Windows 选项拒绝 | 部分是（不加载 DLL 的用例） | 每个用例 PASS |
+| L5 真实设备 | Linux TUN、Windows Wintun 适配器 | 仅 Linux（root + `/dev/net/tun`） | 路径逐字节一致、统计齐全 |
+| L6 目标编译 | 非宿主目标的 `go build` + 测试二进制编译 | 是（Linux 交叉编译） | 所有目标编译通过 |
+
+结果标记：
+
+- **PASS**：本机已执行并通过；
+- **COMPILE-ONLY**：本机只验证交叉编译，未执行目标平台二进制；
+- **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
+- **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
+
+## 2. 环境与通用命令
+
+本机记录（2026-12-13）：
+
+| 项 | 值 |
+|---|---|
+| 主机 / 内核 | `xc-pc-linux` / `Linux 5.15.0-139-generic` |
+| 架构 / Go | `linux/amd64` / `go1.23.1` |
+| cgo | `CGO_ENABLED=0`（发布冒烟要求 cgo=false） |
+| 权限 | root，`/dev/net/tun` 存在 |
+| 基础工具 | `ip`、`ping`、`curl`、`python3`、`sha256sum` 均可用 |
+
+通用入口（在仓库根目录执行；Go 不在 PATH 时先 `export PATH=/usr/local/go/bin:$PATH`）：
+
+```sh
+# 一键非宿主目标编译 + 平台/适配层/三层契约冒烟
+./scripts/smoke-xplat.sh
+
+# 只做交叉编译与测试二进制编译
+./scripts/cross-check.sh
+
+# 分层契约：ICMP/UDP/TCP 每层至少 2 条断言
+go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v
+
+# 完整 linux/darwin 转发一致性矩阵
+go test ./internal/contracts -run Xplat -count=1
+
+# 平台身份
+CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
+```
+
+## 3. 用例清单
+
+### 3.1 Linux（原生执行）
+
+| ID | 层 | 用例 | 命令 | 通过条件 | 本机结果 |
+|---|---|---|---|---|---|
+| LX-01 | L1 | 格式、编译、vet、全量测试 | `gofmt -l . && go build ./... && go vet ./... && go test ./... -count=1` | 无输出文件、全部包 `ok` | **PASS** |
+| LX-02 | L1 | 契约竞态检查 | `go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp ./internal/route -count=1` | 全部包 `ok` | **PASS** |
+| LX-03 | L2 | 平台身份字段 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=linux`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`cgo=false`、信号含 interrupt/terminated | **PASS** |
+| LX-04 | L3 | ICMP/UDP/TCP 三层 xplat | `go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v` | linux/darwin × 3 层 × 2 条 = 12 条叶子全部 PASS | **PASS**（12/12） |
+| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 7 个顶层用例全部 PASS | **PASS**（59 个 RUN 节点） |
+| LX-06 | L4 | Wintun/Tundev 共享封装 | `go test ./internal/wintun ./internal/tunio/tundev -run TestContract -count=1 -v` | 包边界、ring 容量、Android fd 重建/超长包用例 PASS | **PASS**（4 个用例） |
+| LX-07 | L5 | 真实 TUN ICMP | `sudo ./scripts/e2e-product.sh`（先单独看 ICMP 段） | `ping -c 5` 退出 0、丢包 0%、收到 5 个 reply | **PASS**（5/5，RTT 0.06 ms） |
+| LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
+| LX-09 | L5 | 真实 TUN TCP | 同上脚本 TCP 段 | 40 B 小响应逐字节一致；256 KiB 大响应 SHA-256 一致 | **PASS**（262144 B，2,097 Mb/s） |
+| LX-10 | L5 | 进程统计与清理 | 同上脚本结束 | `icmp_replies>=1`、`udp_echoes>=5`、`accepted>=2`、`parse_errors=0`，TUN/路由被清理 | **PASS** |
+| LX-11 | L6 | 非宿主目标编译 | `./scripts/cross-check.sh` | windows/amd64、android/arm64、darwin/arm64 的 `go build` 与 `go test -exec=true` 全部通过 | **PASS** |
+
+真实 TUN 用例需要 root 和 `/dev/net/tun`，并保证 `fwdst0`、`198.18.0.0/24`、
+端口 18080/18081/19000 未被占用。失败排查见 [E2E.md](E2E.md) §7。若机器没有
+root/TUN，把 LX-07–LX-10 标为 **SKIP**，不要用内存 sink 结果替代。
+
+### 3.2 macOS（原生执行 / Linux 上仅编译）
+
+macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误），因此真实 TUN
+路径不适用；数据面用例的价值是验证纯 Go 的 IP/ICMP/UDP/TCP 与路由在 darwin
+上语义一致，以及 build tag 没有把 linux 专用代码带进来。
+
+| ID | 层 | 用例 | 命令（在 macOS 上） | 通过条件 | 本机状态 |
+|---|---|---|---|---|---|
+| MAC-01 | L1 | 短测试全套 | `CGO_ENABLED=0 go test -short ./... -count=1` | 全部包 `ok` | **COMPILE-ONLY** |
+| MAC-02 | L2 | 平台身份 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=darwin`、`tun_backend=unsupported (build-only)`、`vnet_hdr=false`、`cgo=false`、信号含 interrupt/terminated | **NATIVE-ONLY** |
+| MAC-03 | L3 | 三层 xplat | `go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v` | ICMP/UDP/TCP 各 2 条 PASS；darwin target 在宿主上真实执行 | **COMPILE-ONLY** |
+| MAC-04 | L3 | 完整 xplat 矩阵 | `go test ./internal/contracts -run Xplat -count=1` | 7 个顶层用例 PASS | **COMPILE-ONLY** |
+| MAC-05 | L4 | tundev / 非 Linux 后端契约 | `go test ./internal/tunio/... ./internal/wintun -count=1` | 共享封装用例 PASS；`Open` 对不支持的后端返回明确错误 | **COMPILE-ONLY** |
+| MAC-06 | L5 | 真实 TUN | — | 不适用（无树内 TUN 后端） | **SKIP** |
+| MAC-07 | L6 | 三目标交叉编译 | `SMOKE_TARGETS="windows/amd64 android/arm64 darwin/arm64" ./scripts/smoke-xplat.sh` | 所有目标编译通过 | **COMPILE-ONLY**（Linux 侧已验证） |
+
+CI 对应：`macos-latest` 原生执行 `go test -short ./...` 与
+`TestXplatLayeredForwardingContract`；Linux 侧 `cross-check.sh` 只编译
+darwin/arm64 测试二进制，防止 build tag 漂移。macOS 上如果 `go test` 触发了
+linux 专用文件，说明 build tag 回归，应在合并前修复。
+
+### 3.3 Windows（原生执行 / Linux 上仅编译）
+
+Wintun 是 packet ring，且创建适配器通常需要 Administrator 与同架构
+`wintun.dll`。不加载 DLL 的配置/边界用例可以在普通用户下执行；真实收发必须
+在 Windows 上完成。
+
+| ID | 层 | 用例 | 命令（在 Windows 上） | 通过条件 | 本机状态 |
+|---|---|---|---|---|---|
+| WIN-01 | L1 | 短测试全套 | `go test -short ./... -count=1` | 全部包 `ok` | **COMPILE-ONLY** |
+| WIN-02 | L2 | 平台身份 | `go run ./cmd/fwdstack -platform-info`（PowerShell） | `goos=windows`、`tun_backend=Wintun (wintun.dll)`、`vnet_hdr=false`、权限提示含 Administrator、关机信号只有 `interrupt` | **NATIVE-ONLY** |
+| WIN-03 | L2 | 平台冒烟测试 | `go test ./internal/platform -run TestPlatformSmokeWindows -count=1 -v` | 后端、vnet_hdr、权限、信号、目录字段 PASS | **NATIVE-ONLY**（Linux 上被 build tag 排除） |
+| WIN-04 | L4 | Wintun 选项拒绝 | `go test ./internal/tunio -run TestContractWindows -count=1 -v` | `MultiQueue`/`VnetHdr`/负 MTU/过小 MTU/过长名称在加载 DLL 前被拒绝；`FromFD` 明确不支持 | **NATIVE-ONLY**（Linux 上被 build tag 排除） |
+| WIN-05 | L4 | Wintun 包与 ring 边界 | `go test ./internal/wintun -run TestContract -count=1 -v` | 每次读写恰好一个完整 IP 包、包长上限 65535 B、ring 容量校验 PASS | **PASS**（不加载 DLL，Linux 也执行） |
+| WIN-06 | L5 | 真实 Wintun 适配器收发 | 手工清单，见 §3.4 | 打开 `fwdst0`、MTU 1500、单包往返成功、`Close` 幂等 | **NATIVE-ONLY**（需 DLL + 管理员） |
+| WIN-07 | L6 | 非宿主目标编译 | Linux 侧 `./scripts/cross-check.sh`；Windows 原生以 WIN-01 为准 | windows/amd64 编译与测试二进制编译通过 | **COMPILE-ONLY**（Linux 侧已验证） |
+
+`go test -short ./...` 已经包含纯 Go 的 `internal/contracts` xplat 用例，因此
+Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层冒烟的
+`smoke-xplat.sh` 会额外检查每层通过数，建议在 Windows runner 上也跑一次。
+
+### 3.4 Windows 真实 Wintun 手工清单（WIN-06）
+
+前置：Windows 10/11、管理员 PowerShell、与进程架构一致的 `wintun.dll`。
+
+1. 把 `wintun.dll` 放到 `fwdstack.exe` 同目录，或设置
+   `FWDSTACK_WINTUN_DLL`；
+2. 运行 `fwdstack -platform-info`，确认 `tun_backend=Wintun (wintun.dll)`、
+   `vnet_hdr=false`；
+3. 用 `tunio.Open`（或集成 demo）创建 `fwdst0`，确认 MTU 为 1500；
+4. 从一个完整 IPv4/IPv6 包写入并读回，确认没有 Ethernet 头、virtio-net 头或
+   ring 头泄漏到上层；
+5. 连续写入两个包，确认 `BatchSize()==1` 且不会把两个包拼进一次 send；
+6. 关闭设备两次，确认 `Close` 幂等；检查适配器已从系统中移除。
+
+任一步失败都记录 Windows 版本、`wintun.dll` 版本、进程架构与错误文本；这类
+失败不能由 Linux 交叉编译替代。
+
+## 4. 本机实跑结果（Linux / 2026-12-13）
+
+分支与基线：`p21-xplat-smoke`，基于 `origin/main@1179795`，工作区无脏文件。
+
+| 用例 | 结果 | 关键证据 |
+|---|---|---|
+| LX-01 | PASS | `gofmt -l .` 无输出；`go build ./...`、`go vet ./...` 通过；`go test ./...` 全部包 `ok` |
+| LX-02 | PASS | `contracts/icmp/ip/udp/route` 在 `-race` 下全部 `ok` |
+| LX-03 | PASS | `goos=linux goarch=amd64 cgo=false`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`shutdown_signals=interrupt,terminated` |
+| LX-04 | PASS | 12/12 叶子：linux/darwin × ICMP/UDP/TCP × 2 |
+| LX-05 | PASS | 7 个顶层用例 PASS，`-v` 输出 59 个 RUN 节点 |
+| LX-06 | PASS | `TestContractWintunPacketAndRingBoundaries` + 3 个 tundev 用例 PASS |
+| LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.06 ms` |
+| LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.036 ms` |
+| LX-09 | PASS | TCP `small=40 B`、`large=262144 B`、`sha256=e4a59768…4e6618`、`2097.152 Mb/s` |
+| LX-10 | PASS | demo stats：`accepted=2 icmp_replies=5 udp_echoes=5 parse_errors=0 dropped=0` |
+| LX-11 | PASS | windows/amd64、android/arm64、darwin/arm64 的 build 与测试二进制编译全部通过 |
+
+真实 TUN 基线（本次写入 `/tmp`，未覆盖仓库内
+[docs/e2e-baseline.json](e2e-baseline.json)）：
+
+```json
+{
+  "captured_at": "2026-12-13T00:56:58Z",
+  "commit": "1179795",
+  "icmp": {"sent": 5, "received": 5, "loss_pct": 0.0, "rtt_avg_ms": 0.06},
+  "udp":  {"sent": 5, "received": 5, "avg_rtt_ms": 0.036},
+  "tcp":  {"small_bytes": 40, "large_bytes": 262144, "large_speed_mbps": 2097.152},
+  "result": "pass"
+}
+```
+
+`smoke-xplat.sh` 的结尾输出：
+
+```text
+smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)
+smoke-xplat: VERSION=0.7.0
+smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64)
+```
+
+## 5. 未在本机执行的项目
+
+| 项目 | 原因 | 补跑位置 / 方式 |
+|---|---|---|
+| macOS 原生 `go test -short ./...` | 本机是 Linux，不能执行 darwin 二进制 | `macos-latest` CI job，或一台 macOS 开发机 |
+| macOS `-platform-info` 与无 TUN 错误路径 | 同上 | macOS 本机，按 MAC-02/MAC-05 |
+| Windows 原生平台/Wintun 契约 | Linux 上 `windows` build tag 被排除，只编译不执行 | `windows-latest` CI job，或 Windows 开发机，按 WIN-01–WIN-05 |
+| Windows 真实 Wintun 收发 | 需要 DLL、管理员和真实适配器 | Windows 设备，按 §3.4 |
+| Android 设备端 VpnService fd | 本轮范围只覆盖 Linux/macOS/Windows；Linux 仅交叉编译 | Android 设备/模拟器，见 [PLATFORMS.md](PLATFORMS.md) §4 |
+
+## 6. 维护约定
+
+- 新增平台或适配层时，先补本清单的行，再补测试；文档中的命令必须能在当前
+  仓库直接执行。
+- 任何 **NATIVE-ONLY** 用例在目标平台失败，都应附上 GOOS/GOARCH、内核或
+  Windows 版本、Go 版本、命令和完整错误文本。
+- 真实 TUN/Wintun 的结果只用于路径与内容正确性，不作为吞吐承诺；数字随共享
+  机器负载变化。
+- 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)、[PLATFORMS.md](PLATFORMS.md)、
+  [E2E.md](E2E.md) 的用例重叠时，以本页的 ID 引用，避免三处维护不同断言。
+
+相关入口：[文档索引](README.md)、[跨平台部署](PLATFORMS.md)、
+[契约矩阵](CONTRACT-MATRIX.md)、[真实 TUN 验收](E2E.md)、
+[发布前 E2E](release-e2e.md)。

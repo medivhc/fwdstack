@@ -7,6 +7,10 @@ versioning; dates are UTC.
 
 ### Added
 
+- P21 跨平台冒烟清单：新增 `docs/xplat-smoke.md`，按 Linux/macOS/Windows
+  分层列出构建、平台身份、ICMP/UDP/TCP 契约、适配层、真实 TUN/Wintun 与目标
+  编译用例，记录 Linux 本机（root + `/dev/net/tun`）全部通过的结果，并明确
+  macOS/Windows 原生补跑与手工 Wintun 收发清单；同步登记到 README 与文档索引。
 - P19 发布前 E2E：新增 `scripts/release-e2e.sh`，按“构建 → 冒烟 → 示例拓扑
   连通 → 产出报告”串起 `release.sh`、`smoke-xplat.sh`、`chaos-drill.sh` 和
   `e2e-product.sh`，拓扑阶段直接使用发布归档内的 `fwdstack-demo`；报告写入

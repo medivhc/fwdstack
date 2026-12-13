@@ -71,6 +71,9 @@ go run ./cmd/fwdstack -platform-info
 输出字段：`goos`、`goarch`、`cgo`、`tun_backend`、`vnet_hdr`、`privileges`、
 `config_dir`、`state_dir`、`shutdown_signals`。
 
+三个桌面平台的最小冒烟用例、判定和本机实跑记录见
+[xplat-smoke.md](xplat-smoke.md)。
+
 ## 3. Windows（Wintun）
 
 ### 3.1 安装与打开
