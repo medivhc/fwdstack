@@ -40,6 +40,11 @@
 > 同一提交另把网关可达性折进路由索引：带网关的转发路径 IPv4/IPv6 从
 > 97.24/127.60 ns 降到 84.03/98.30 ns（-13.6%/-23.0%），无网关转发与纯
 > Lookup 持平或小幅变快，见 §33。
+> P43 在 `90c8f61` 上新增同引擎并行会话基准：8 个会话共享一对引擎时聚合
+> 吞吐达 1.38 GB/s，20 个会话回落到 0.64 GB/s；独立引擎 20 worker 为
+> 2.79 GB/s，差距 4.3 倍，说明 `engine.mu`/共享出口队列是并行扩展的主瓶颈。
+> 每会话保留堆在 16–256 会话下稳定在约 5.8 KiB，空闲会话缓冲按需分配；
+> 每次往返仍为 6 次分配/1,760 B/op。方法、数字与优化清单见 §34。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -92,6 +97,13 @@ GOMAXPROCS=1 taskset -c 19 go test ./bench/ -run '^$' \
 GOMAXPROCS=20 taskset -c 0-19 go test ./bench/ -run '^$' \
   -bench 'BenchmarkTCPConnect/WarmStackParallel|BenchmarkTCPConcurrentScaling' \
   -benchmem -benchtime=2s -count=7
+
+# P43 同引擎并行会话吞吐与每会话内存（并行/单核各一组）
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench/ -run '^$' \
+  -bench '^(BenchmarkTCPSessionThroughput|BenchmarkTCPConcurrentScaling)$' \
+  -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./bench/ -run '^$' \
+  -bench '^BenchmarkTCPSessionMemory$' -benchmem -benchtime=1x -count=7
 
 # 确认 gVisor 对照状态（当前适配器为 stub）
 go test ./bench/ -run '^$' -bench BenchmarkTCPStackComparison -benchtime=1x -v
@@ -3952,7 +3964,95 @@ IPv6（ns/op）：
 - 边界同 §28：单核、无 TUN/socket/NAT/queue 的算子级测量；网关场景只读
   同一份快照，未覆盖并发写与路由抖动。
 
-## 34. 相关报告与入口
+## 34. P43 并行会话吞吐与内存基准（2026-12-14）
+
+分支 `p43-par-session-bench`，基于 `origin/main@90c8f61`；只新增基准与文档，
+不改生产代码。环境同 §4：Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`、
+i7-12700（20 逻辑核：0–15 P-core，16–19 E-core）。所有数字仍使用假时钟和
+内存 sink，不经过 TUN、系统调用或真实网卡。
+
+新增两个基准：
+
+- `BenchmarkTCPSessionThroughput`：一对共享引擎上建立 N 条连接，N 个
+  `RunParallel` worker 各自驱动一条连接，每个 worker 都从共享的 client/server
+  出口队列取包并注入对端引擎。与 `BenchmarkTCPConcurrentScaling`（每个 worker
+  独占一对引擎）对照，量化同一流表/出口路径上的并发争用。
+- `BenchmarkTCPSessionMemory`：在引擎与 listener 已存在后取堆基线，建立 N 条
+  连接并各做一次 1460 B 往返（触发懒分配的收发缓冲），GC 后读取
+  `HeapAlloc` 差值并除以会话数。固定引擎成本被基线扣除，指标为
+  `B/session`。
+
+### 34.1 并行会话吞吐
+
+5 轮 × 2 s 中位数，`GOMAXPROCS=20 taskset -c 0-19`；共享模式下子基准内部把
+`GOMAXPROCS` 调到会话数，保证 worker 数与连接数一致。
+
+| sessions | 共享引擎 ns/op | 共享引擎吞吐 | 独立引擎 ns/op | 独立引擎吞吐 | 共享/独立 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3,266 | 447.05 MB/s | 3,351 | 435.70 MB/s | 1.03x |
+| 2 | 2,675 | 545.77 MB/s | 1,183 | 1,234.48 MB/s | 0.44x |
+| 4 | 1,216 | 1,200.50 MB/s | 653.6 | 2,233.89 MB/s | 0.54x |
+| 8 | 1,055 | **1,383.27 MB/s** | 503.7 | **2,898.38 MB/s** | 0.48x |
+| 16 | 1,473 | 991.13 MB/s | 568.9 | 2,566.38 MB/s | 0.39x |
+| 20 | 2,274 | 642.14 MB/s | 524.1 | 2,785.86 MB/s | **0.23x** |
+
+两种模式的每轮分配相同：约 `1,760 B/op`、5–6 次分配，说明差距来自共享
+状态争用而不是分配路径。共享引擎的扩展比在 8 会话达到峰值，约为单会话的
+3.09x；20 会话回落到 1.44x。独立引擎在 8 worker 达到 6.65x，20 worker
+仍有 6.39x。高并发下共享模式的绝对吞吐只有独立模式的 23%。
+
+### 34.2 每会话内存
+
+7 轮 × 单次采样中位数，`GOMAXPROCS=1 taskset -c 19`。`B/op`/`allocs/op`
+是同一基准计时循环（每轮遍历全部会话各发一个 MSS）的分配量，不是保留内存。
+
+| sessions | B/session 中位数 | 范围 | 全轮 ns/op | B/op | allocs/op |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 7,072 | 6,720–7,824 | 7,040 | 1,760 | 6 |
+| 16 | 5,768 | 5,739–5,928 | 54,310 | 28,160 | 96 |
+| 64 | 5,819 | 5,808–5,931 | 223,600 | 112,640 | 384 |
+| 256 | 5,822 | 5,821–5,888 | 897,048 | 450,560 | 1,536 |
+
+16 条以上时每会话保留堆稳定在 **5.77–5.82 KiB**，随会话数基本线性；单会话
+样本的 7.07 KiB 含 listener/harness 的固定开销，不作为每会话边际成本。默认
+`SendBuffer`/`RecvBuffer` 为 1 MiB，但缓冲按实际在途数据懒分配，因此空闲
+建立的会话不会被 2 MiB 上限预先占满。
+
+### 34.3 结论
+
+- 共享引擎的并行吞吐在 8 会话后下降，20 会话只剩单会话的 1.44x；独立引擎
+  同期仍有 6.39x，说明瓶颈在共享流表和出口队列，不在 CPU 核数或分配次数。
+- 每会话基础保留堆约 5.8 KiB；按 10k 会话估算约 57 MiB，但实际生产中在途
+  数据会把收发缓冲推向配置上限，需单独测“有负载”场景。
+- 每轮 6 次分配/1,760 B 与 §6 的旧结论一致，仍是可优化的固定成本；并行
+  场景下它还会与锁争用叠加。
+
+### 34.4 优化建议清单
+
+按预期收益排序：
+
+1. **给流表分片，消除 `engine.mu` 全局锁。** 按 flow hash 拆成 16–64 个桶，
+   每条连接只持有所在桶的锁；或者把会话固定到 worker 引擎，避免一个进程内
+   所有连接争同一把锁。目标是把 20 会话共享吞吐从 0.64 GB/s 提到独立模式的
+   70% 以上（约 1.9 GB/s）。
+2. **把共享出口队列改成 per-worker/per-connection 队列。** 当前基准中所有
+   worker 竞争同一 `packetQueue.mu`；生产出口路径应使用每 worker 的 SPSC
+   环或每连接待发队列，批量取包，避免一次往返多次全局加锁。先用
+   `-mutexprofile` 区分 `engine.mu` 与队列锁的占比再动手。
+3. **继续削减每轮固定分配。** 两种模式都是约 1,760 B/op、6 allocs/op；
+   建议接入有界 `pkt.Pool`/`outSeg` 空闲链表复用，目标降到 0–2 allocs/op，
+   同时降低 GC 扫描和跨 P 缓存抖动。
+4. **为会话缓冲加配额与自适应上限。** 空闲会话只有约 5.8 KiB，但在途数据
+   可把每条连接推到 2 MiB（默认收发各 1 MiB）；建议按 BDP/内存预算设置
+   每会话上限和全局配额，并补一个“每会话 64 KiB 在途数据”的内存基准，
+   再决定是否调整默认值。
+5. **建立共享引擎回归门禁。** 以本页 20 会话共享吞吐和 `B/session` 为基线，
+   在热路径改动时同时跑共享/独立两组，阻断“单连接变快、并发变慢”的回归。
+6. **补会话生命周期并行基准。** 本轮只覆盖已建立连接的稳态；下一步应测
+   同引擎并行建连/关闭、TIME_WAIT 回收与流表删除，确认锁分片对生命周期
+   路径同样有效。
+
+## 35. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
