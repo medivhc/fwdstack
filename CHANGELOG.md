@@ -7,6 +7,13 @@ versioning; dates are UTC.
 
 ### Added
 
+- P31 核心 API 契约：新增 `cmd/fwdstack/api_contract_test.go`，把 CLI 与配置库
+  收敛为 25 个带稳定 ID 的端点——15 个进程级（帮助、版本、平台信息、
+  check/print、默认模式拒绝、用法错误矩阵、文件/大小错误）与 10 个库级
+  （`config.Default/Parse/Load/Write`、`platform.Current`、`version.Full`），
+  逐项固定退出码、stdout/stderr 归属与稳定子串，并新增并发混合端点基线。
+  新增 `docs/api-contract.md`（端点表、退出码、配置严格性、兼容规则）；
+  `CONTRACT-MATRIX.md` 增加矩阵行与 §3.6，README/docs 索引与 CONFIG.md 同步。
 - P30 IPv6 跨平台协议对照矩阵：新增
   `internal/contracts/xplat_ipv6_matrix_test.go` 的
   `TestXplatIPv6ProtocolMatrix`，把 P21 的 linux/darwin 归一化签名比对扩展到

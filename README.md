@@ -186,6 +186,7 @@ for {
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
 | [docs/release-e2e.md](docs/release-e2e.md) + `scripts/release-e2e.sh` | 发布前一键 E2E（构建→冒烟→示例拓扑→报告）的阶段、报告字段与实跑记录 |
+| [docs/api-contract.md](docs/api-contract.md) | P31 核心 API 端点表（15 个 CLI + 10 个库级）、退出码、输出流向与兼容性变更流程 |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 
 本地复跑入口：`go test ./...`（含性能门禁）、`./scripts/chaos-drill.sh`、
@@ -200,6 +201,7 @@ for {
 | [docs/README.md](docs/README.md) | 文档总索引：入门、运维、设计、验证报告与项目记录 |
 | [docs/INSTALL.md](docs/INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置格式、默认值、校验规则、CLI 与 Go API |
+| [docs/api-contract.md](docs/api-contract.md) | 核心 API 契约：15 个 CLI 端点与 10 个库级端点的退出码、输出流向、配置严格性与兼容规则 |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 | [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署/运行指南、TUN 与权限、目标启动顺序 |

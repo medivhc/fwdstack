@@ -2,6 +2,8 @@
 
 > 状态：配置加载、默认值、校验和 `cmd/fwdstack` 配置检查已实现。
 > 转发数据面（`forward.Engine`）仍未总装；本文明确区分“配置有效”和“可以转发”。
+> P31 起，CLI 与配置库的端点级契约（退出码、输出流向、25 个端点 ID）见
+> [api-contract.md](api-contract.md)。
 
 ## 1. 能做什么
 
@@ -52,7 +54,8 @@ go build -o fwdstack ./cmd/fwdstack
 
 `-check-config` 与 `-print-config` 互斥。二者都要求提供 `-config`。
 不给参数运行会打印 usage 并返回 2；提供配置但不给检查/打印参数时，会先校验配置，
-然后返回“data plane is not implemented”。
+然后返回“data plane is not implemented”。每个调用形态的端点 ID、退出码和
+stdout/stderr 归属见 [api-contract.md](api-contract.md) §2。
 
 ## 3. 格式与合并规则
 

@@ -7,7 +7,8 @@
 > P21 增补 ICMP/UDP/TCP 跨平台对照矩阵，每协议 ≥2 个 linux/darwin 归一化签名
 > 对照用例，并要求两侧签名逐字节一致；P22 增补 IPv6 三层 xplat 契约，覆盖
 > ICMPv6/UDPv6/TCPv6 的伪首部校验和与镜像五元组；P30 增补 IPv6 跨平台对照
-> 矩阵，把 §3.3 的签名比对扩展到 ICMPv6/UDPv6/TCPv6。
+> 矩阵，把 §3.3 的签名比对扩展到 ICMPv6/UDPv6/TCPv6；P31 增补核心 API 契约，
+> 固定 15 个 CLI 端点与 10 个库级端点的退出码、输出流向与配置严格性。
 > 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -32,6 +33,7 @@
 | 链路 → TCP | `tunio.Device` | `tcpterm/native` | 对端消失时 `Read` 返回 `io.EOF`，`Write` 返回错误；非法批次返回 `errBadBuffer` | 既有 `internal/tunio` 契约测试 |
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
 | 故障 → 告警 → trace | `resilience.Controller` | `alert.Deduper` → `alert.TracePublisher` → `trace.Tracer` | 一次状态迁移只产生一个事件；raised 是 error 级、cleared 是 info 级；去重窗口不得吞掉恢复告警 | `TestContractFaultRecoveryReachesTrace`、`TestContractAlertDeduperKeepsTransitionsDistinct` |
+| CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 25 个端点（E01–E15、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
 | 故障 → 告警 | `resilience.Controller` | `alert.Publisher` | 每个故障迁移只发一次告警和 hook；恢复发送 Info；重复 raise 幂等 | 既有 `internal/resilience`、`internal/alert` 用例 |
 | trace 落盘失败 → 告警 | `trace.Tracer` | `resilience.Controller` + `alert` | 探针或运行时写失败降级为内存 ring，并在降级时调用一次 `OnStorageError` | 既有 `internal/trace`、`internal/chaos` 用例 |
 | 配置 → CLI | `config.Load/Parse` | `cmd/fwdstack` | 聚合校验错误稳定；退出码 0/1/2 固定；`-print-config` 回灌可再次通过校验 | 既有 `internal/config/contract_test.go`、`cmd/fwdstack/cli_contract_test.go` |
@@ -72,6 +74,10 @@ go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -co
 
 # P30 IPv6 跨平台对照矩阵（每协议 >= 2 用例，linux/darwin 签名一致）
 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+
+# P31 核心 API 契约（15 个 CLI + 10 个库级端点，逐 ID 输出 PASS）
+go test ./cmd/fwdstack -run '^TestCoreAPI' -count=1 -v
+go test ./cmd/fwdstack -run '^TestCoreAPIEndpointsAreConcurrencySafe$' -race -count=1
 
 # P13 跨平台适配层契约
 go test ./internal/wintun -run TestContract -count=1
@@ -187,6 +193,21 @@ go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
 headroom）这一唯一平台差异；两侧签名一旦分叉即说明宿主机 GOOS、syscall 或
 buffer 偏移泄漏进了 IPv6 数据面。`scripts/smoke-xplat.sh` 会额外运行该用例并
 解析 darwin 叶子，任一 IPv6 协议少于 2 条即失败。
+
+### 3.6 P31 核心 API 端点契约
+
+数据面各层之间的契约之外，调用方直接依赖的是进程边界与配置库。P31 把这部分
+单独收敛为 25 个端点（15 个 CLI + 10 个库级），完整端点表、退出码与兼容规则见
+[api-contract.md](api-contract.md)。
+
+- 进程级端点 E01–E15 由 `cmd/fwdstack/api_contract_test.go` 覆盖：退出码
+  0/1/2、stdout 只放成功载荷、stderr 只放诊断与 usage、稳定错误子串。
+- 库级端点 L01–L10 固定 `config.Default/Parse/Load/Write`、`platform.Current`
+  与 `version.Full`；配置严格性、默认值和 4 MiB 上限与 CLI 完全一致。
+- `TestCoreAPIEndpointsAreConcurrencySafe` 并发混合 8 个端点并与串行基线逐字节
+  对比，证明 `run()` 不共享 flag 状态。
+- 端点 ID 是契约名：新增端点分配下一个 ID 并同步文档与测试；删除端点、改变
+  流向或退出码属于破坏性变更。
 
 ## 4. 未覆盖边界
 

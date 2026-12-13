@@ -1,0 +1,163 @@
+# 核心 API 契约（CLI / 配置库）
+
+> 状态：P31 落地（2026-12-13）。P31 在 `origin/main@b4a1170` 上把分散在
+> `cmd/fwdstack/cli_contract_test.go` 与 `internal/config` 的断言收敛成一张
+> 可按 ID 引用的端点表，并补齐此前未固定的结构约束。本文是该表的文字版；
+> `cmd/fwdstack/api_contract_test.go` 是可执行版，二者必须同步修改。
+
+## 1. 范围与稳定性承诺
+
+fwdstack 目前没有 HTTP 管理端点、指标端点或 gRPC 服务；`stats.Collector` 仍是
+stub。因此“核心 API”指两类已经对调用方可见的接口：
+
+1. **进程级端点**：`cmd/fwdstack` 的命令行调用。运维脚本、systemd unit、发布
+   验收脚本依赖它的退出码、输出流向和稳定消息。
+2. **库级端点**：`internal/config`、`internal/platform` 与 `internal/version`
+   的公开函数。`internal/` 不构成模块外的 Go API，但仓库内所有命令、测试与
+   后续 daemon 都通过这些入口读取配置和平台信息。
+
+本文固定 **25 个端点**：15 个进程级（E01–E15）与 10 个库级（L01–L10）。每个
+端点有稳定 ID、固定输入、确定性的 stdout/stderr 归属和退出码。以下变化视为
+破坏性变更，必须走 §8 的流程：
+
+- 删除或重命名端点 ID；
+- 改变某个端点的退出码，或把成功输出从 stdout 移到 stderr（反向亦然）；
+- 删除调用方可以匹配的稳定子串；
+- 改变配置文档的严格性、默认值或 4 MiB 上限；
+- 改变 `platform-info` 的字段集合或 `version.Full()` 的格式。
+
+新增端点、新增配置字段、新增 `platform-info` 字段属于兼容变更；新增字段必须
+同时更新本文与契约测试。
+
+## 2. 进程级端点（CLI）
+
+调用形式为 `fwdstack <args>`；测试通过 `run(args, stdout, stderr)` 直接执行，
+不启动数据面、不需要 root 或 TUN。`<valid>` 指包含
+`ifaces: [{name: tun0}]` 的合法配置；`<invalid>` 指至少含一个校验错误的配置。
+
+| ID | 调用 | 退出码 | stdout | stderr | 固定契约 | 测试 |
+|---|---|---:|---|---|---|---|
+| E01 | `-h` | 0 | 空 | usage + flags | 短帮助；stdout 保持空，便于 `fwdstack -h >/dev/null` 后只读 stderr | `E01-help-short` |
+| E02 | `--help` | 0 | 空 | usage | 长帮助与 E01 等价，包含 `platform-info` 入口 | `E02-help-long` |
+| E03 | `-version` | 0 | `fwdstack <version> (commit <sha>, built <time>)` | 空 | 单行；与 `version.Full()` 完全一致，不附加颜色或时间戳 | `E03-version` |
+| E04 | `-platform-info` | 0 | 9 个 `key=value` 行 | 空 | 字段与取值见 §6；每键恰好出现一次 | `E04-platform-info` |
+| E05 | `-config <valid> -check-config` | 0 | `fwdstack: configuration OK (<path>)` | 空 | 恰好一行；路径原样回显 | `E05-check-config-valid` |
+| E06 | `-config <invalid> -check-config` | 1 | 空 | `fwdstack: config <path>: invalid configuration:` + 每条问题 | 聚合报告全部问题，每条 `  - field: detail`；`log_level`/`nat.mode`/`tcp.max_conns` 各出现一次 | `E06-check-config-invalid` |
+| E07 | `-config <valid> -print-config` | 0 | 生效配置 YAML | 空 | 输出可被 `config.Parse` 重新读取；重复执行逐字节一致；默认值与 iface 默认 MTU 已填充 | `E07-print-config` |
+| E08 | `-config <valid>` | 1 | 空 | `fwdstack: data plane is not implemented in this build; use -check-config or -print-config` | 先完成解析/校验，再明确拒绝启动数据面；绝不静默成功 | `E08-default-mode-refused` |
+| E09 | `-check-config`（无 `-config`） | 2 | 空 | `fwdstack: -config is required with -check-config or -print-config` | 用法错误；不读取 stdin、不猜默认路径 | `E09-missing-config-flag` |
+| E10 | `-nope` | 2 | 空 | `flag provided but not defined: -nope` + usage | 未知 flag 一律失败，不做前缀/缩写匹配 | `E10-unknown-flag` |
+| E11 | `-version extra` | 2 | 空 | `fwdstack: unexpected argument "extra"` + usage | 不接受位置参数；即使前面的 flag 可独立成功也先拒绝 | `E11-positional-argument` |
+| E12 | `-config <valid> -check-config -print-config` | 2 | 空 | `fwdstack: -check-config and -print-config are mutually exclusive` | 模式互斥，不执行任一模式 | `E12-exclusive-modes` |
+| E13 | `-config <missing> -check-config` | 1 | 空 | 含 `no such file or directory` | 文件错误归入退出码 1（运行期失败），不是用法错误 | `E13-missing-file` |
+| E14 | `-config <4 MiB+1> -check-config` | 1 | 空 | 含 `limit is 4194304` | 上限在 Parse 前按文件大小和受限读取双重检查 | `E14-oversized-file` |
+| E15 | 无参数 | 2 | 空 | `usage: fwdstack` | 无参数不启动、不读取任何文件，打印 usage 到 stderr | `E15-no-arguments` |
+
+通用输出规则：成功载荷只写 stdout；诊断、usage、校验错误只写 stderr；错误行
+以 `fwdstack: ` 开头；输出不含 ANSI 颜色、时间戳或随机前缀，脚本可稳定匹配。
+`-h`/`--help` 是唯一“成功但写 stderr”的端点，因为 Go `flag` 的 usage 语义如
+此，且 E01/E02 明确固定了该流向。
+
+## 3. 库级端点
+
+`internal/` 包不承诺模块外 semver；这里的“固定”指仓库内调用方可以依赖的
+行为，以及 CLI 端点所依赖的同一套语义。
+
+| ID | 入口 | 固定契约 | 测试 |
+|---|---|---|---|
+| L01 | `config.Default()` | 返回可直接 `Validate()` 的完整默认值：`log_level=info`、`trace_path=./out/trace.ndjson`、`trace=false`、NAT `endpoint-dependent` + `1024..65535` 且默认关闭、TCP `max_conns=1024`、收发缓冲各 1 MiB、`cubic`、idle 10m、grace 5s、ICMP `100/100`、conntrack `65536` + 1s GC + `tcp_loose=true`、`DefaultMTU=1500`、`DefaultQueueLimit=10240` | `L01-default-invariants` |
+| L02 | `config.Parse([]byte)` 空文档 | 空串、仅注释、单个 `---`、`null` 都等价于 `Default()`，不报错 | `L02-parse-empty-document-is-defaults` |
+| L03 | `config.Parse` 归一化 | 枚举大小写不敏感并在加载后归一化（`log_level`、`nat.mode`、`tcp.congestion`、`dnat.proto`、`port_map.proto/direction`、`ifaces[].queue`、`queues[].kind`）；省略字段保留默认值；`ifaces[].mtu=0` 落为 1500 | `L03-parse-normalizes-and-defaults` |
+| L04 | `config.Parse` JSON | YAML 1.2 是 JSON 超集，`{"tcp":{"max_conns":64}}` 可解析并与 YAML 走同一套默认值/校验 | `L04-parse-json-subset` |
+| L05 | `config.Parse` 严格性 | 未知字段、多个 YAML 文档、语法错误一律返回错误；错误信息包含字段名或 `multiple YAML documents are not supported` | `L05-parse-rejects-unknown-and-multi-doc` |
+| L06 | `config.Parse` 大小上限 | 文档超过 4 MiB（`4194304` 字节）在解码前拒绝，错误含 `limit` | `L06-parse-size-limit` |
+| L07 | `config.Load(path)` | 空/空白路径、目录、缺失文件、超过 4 MiB 的文件分别返回可匹配的错误；不跟随特殊文件无限读取 | `L07-load-path-contract` |
+| L08 | `config.Write` / `config.Marshal` | 相同配置重复写入逐字节一致；`Parse(Write(cfg))` 与 `cfg` 深等价；`Marshal` 结果同样可重新解析为 `cfg` | `L08-write-round-trip` |
+| L09 | `platform.Current()` | `GOOS/GOARCH` 等于 `runtime`；`TUNBackend`、`Privileges` 非空；`ConfigDir`/`StateDir` 为绝对路径；`ShutdownSignals` 非空且不重复；非 Windows 平台包含 SIGTERM（`terminated`） | `L09-platform-current` |
+| L10 | `version.Full()` | 匹配 `^\S+ \(commit \S+, built \S+\)$`，包含 `version.Version`；源码构建为 `0.7.0-dev (commit none, built unknown)`，发布构建由 ldflags 注入 | `L10-version-full` |
+
+## 4. 退出码与错误模型
+
+| 退出码 | 语义 | 典型端点 |
+|---:|---|---|
+| 0 | 请求成功完成（含 `-h`/`--help`） | E01–E05、E07 |
+| 1 | 输入已给出但处理失败：文件不可读、解析/校验失败、数据面未实现 | E06、E08、E13、E14 |
+| 2 | 用法错误：缺参数、未知 flag、位置参数、互斥模式 | E09–E12、E15 |
+
+错误对象不使用 panic 传递；`config.ValidationError` 聚合全部问题，CLI 只做
+前缀和换行格式化。调用方可以匹配 `fwdstack: ` 前缀、`invalid configuration`
+以及字段名，但不应解析具体自然语言句子。
+
+## 5. 配置文档契约
+
+- 格式为 YAML；JSON 文档同样接受。UTF-8，最大 4 MiB。
+- 仅接受单个文档；`---` 分隔的多文档被拒绝。
+- 未知字段被拒绝（`KnownFields(true)`），避免拼写错误静默生效。
+- 以 `config.Default()` 为底，文档覆盖出现的字段；省略字段保留默认值。
+- 枚举归一化后再校验，因此 `WARN`、`RENO`、`ENDPOINT-INDEPENDENT` 可用。
+- `time.Duration` 使用 Go 字符串（`500ms`、`2s`、`5m`、`120h`）。
+- “0 表示默认值”的字段（`ifaces[].mtu`、`queues[].limit`、`nat.port_min`、
+  `nat.port_max`）显式写 0 与省略等价；`icmp.burst` 是例外，显式 0 才从
+  `icmp.rate` 推导。
+- `-print-config` 的输出是自包含的有效配置，可直接作为下一次输入。
+
+字段级语义与示例见 [CONFIG.md](CONFIG.md)。
+
+## 6. `platform-info` 字段
+
+| 字段 | 取值 | 说明 |
+|---|---|---|
+| `goos` | `runtime.GOOS` | 构建目标操作系统 |
+| `goarch` | `runtime.GOARCH` | 构建目标架构 |
+| `cgo` | `true`/`false` | 是否启用 cgo；发布冒烟要求 `false` |
+| `tun_backend` | 非空字符串 | Linux TUN、Wintun、VpnService 或 build-only 后端 |
+| `vnet_hdr` | `true`/`false` | 该后端是否支持 virtio-net header |
+| `privileges` | 非空字符串 | 创建/配置设备的权限提示 |
+| `config_dir` | 绝对路径 | `FWDSTACK_CONFIG_DIR` 或平台默认 |
+| `state_dir` | 绝对路径 | `FWDSTACK_STATE_DIR` 或平台默认 |
+| `shutdown_signals` | 逗号分隔、非空、不重复 | Unix 含 `interrupt,terminated`；Windows 仅 `interrupt` |
+
+字段顺序当前固定为上述顺序，但调用方应按键解析，不依赖行号。
+
+## 7. 并发与可重入
+
+`run()` 把所有 flag 状态放在调用栈内，不使用包级变量；不同端点可以在同一进程
+内并发调用。`TestCoreAPIEndpointsAreConcurrencySafe` 以 4 轮 × 8 个端点的并发
+混合负载对比串行基线，要求退出码和 stdout/stderr 逐字节一致。库级入口只读取
+环境变量和文件，不修改全局状态；`config.Write` 对同一输入是确定性的。
+
+## 8. 变更流程
+
+1. 新增端点：分配下一个稳定 ID，补 `cmd/fwdstack/api_contract_test.go` 的表项
+   和本文对应行；同一提交内完成。
+2. 修改既有端点：先确认是否属于 §1 的破坏性变更。破坏性变更必须提升主版本
+   （或在本项目 1.0 前于 CHANGELOG 明确标注并给出替代端点），且不得静默改变
+   流向或退出码。
+3. 新增 `platform-info` 字段：更新 §6、`E04` 的键集合断言与
+   `docs/xplat-smoke.md` 的字段检查。
+4. 文档与测试同时评审；只改其一视为未完成。
+
+## 9. 非目标
+
+- 不定义 HTTP/REST、gRPC、Unix socket 或指标端点；运行时观测尚未实现。
+- 不承诺 `internal/` 包可被模块外导入，也不为其提供语义化版本。
+- 不把“配置校验通过”表述为“可以转发”：E08 明确拒绝启动未实现的数据面。
+- 不覆盖真实 TUN、权限、跨平台二进制执行；这些见
+  [xplat-smoke.md](xplat-smoke.md) 与 [E2E.md](E2E.md)。
+
+## 10. 验证
+
+```sh
+# 25 个端点（15 CLI + 10 库级），逐 ID 输出 PASS
+go test ./cmd/fwdstack -run '^TestCoreAPI' -count=1 -v
+
+# 并发混合负载
+go test ./cmd/fwdstack -run '^TestCoreAPIEndpointsAreConcurrencySafe$' -count=1 -race
+
+# 配置库自身的完整契约与门禁
+go test ./internal/config ./cmd/fwdstack -count=1
+```
+
+Linux/amd64、go1.23.1 本机实跑：15/15 进程级、10/10 库级通过；完整
+`go test ./...` 与 `./scripts/smoke-xplat.sh` 通过。其他平台由交叉编译和
+[PLATFORMS.md](PLATFORMS.md) 中的目标平台冒烟覆盖。
