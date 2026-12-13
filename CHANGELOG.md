@@ -7,6 +7,10 @@ versioning; dates are UTC.
 
 ### Added
 
+- P25 数据面性能复跑：在 `origin/main@3c6804f` 上复跑 IPv4/IPv6 规则规模、
+  20-worker 并发、IPv6 1–20 worker 梯度、纯 Lookup 以及报文/TCP 串行组。
+  相对 P24/P17 无 >10% 回退（最大变慢 +3.9%，其余在噪声内），分配数与参考
+  基线逐项一致；`docs/benchmarks.md` 新增 §15，门禁参考值不变。
 - P21 ICMP/UDP/TCP 跨平台对照矩阵：新增 `TestXplatProtocolMatrix`，每个协议
   ≥2 个对照用例（ICMP echo/fragment、UDP roundtrip/malformed、TCP
   handshake/MSS），在 linux（10 B virtio-net headroom）与 darwin（无 headroom）

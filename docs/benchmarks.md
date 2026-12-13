@@ -6,7 +6,8 @@
 > P13 做全矩阵复测并复核门禁余量，同时补 Windows/Android 适配层契约测试；
 > P17 复跑全矩阵与 xplat smoke，并按本次实测校准三个性能门禁的参考值与
 > 分配预算；P20 把 `route.Lookup` 改为最长前缀索引并做前后对比；P24 复跑
-> IPv4 并补齐 IPv6 转发、并发梯度与纯 Lookup 基准。
+> IPv4 并补齐 IPv6 转发、并发梯度与纯 Lookup 基准；P25 复跑数据面全组并核对
+> P24 之后的环比，未发现 >10% 回归。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -1452,7 +1453,147 @@ IPv6 的 128 位掩码与 map key 比 IPv4 多几个字节，纯查找慢约 4%�
 - 仍未实现每流路由缓存；控制面更新会重建整份快照。`BenchmarkForward*Scaling`
   仍不进入自动门禁，门禁结论以 §12 的 `TestPerformanceGate` 为准。
 
-## 15. 相关报告与入口
+## 15. P25 数据面性能复跑（2026-12-13）
+
+> 本节在 `origin/main@3c6804f`（已合入 P24 并行基准与 P22 IPv6 契约）上复跑
+> 数据面基准，核对 P24 之后的环比。生产代码未改，只更新基准文档。所有用例
+> 沿用 §2/§12 的固定亲和性与 `GOMAXPROCS` 方法，转发/Lookup 组为
+> `-benchtime=1s -count=5`，报文/TCP 串行组为 `-benchtime=2s -count=5`，均取
+> 中位数。
+
+### 15.1 环境与复现
+
+环境同 §2/§12：i7-12700、20 vCPU、Linux amd64、go1.23.1。最终采数期间
+`/proc/loadavg` 约 3.2–5.5（共享开发机，非独占）。
+
+```sh
+# 固定单核：IPv4 + IPv6，1/16/128/1024 条规则
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(1|16|128|1024)/workers=1$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 20 worker：16/1024 条规则，两种地址族
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(16|1024)/workers=20$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# IPv6 并发梯度：1024 条规则，workers=1/2/4/8/16/20
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench '^BenchmarkForwardIPv6Scaling/rules=1024/' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 纯 Lookup：IPv4 与 IPv6
+GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
+  -bench '^BenchmarkLookup' -benchmem -benchtime=1s -count=5
+
+# 报文/TCP 串行组，以及 20 worker 并发 TCP 吞吐
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkIPv4Reassembly|BenchmarkICMPEchoIPv4|BenchmarkICMPErrorIPv4|BenchmarkUDPLocalDeliverIPv4|BenchmarkTCPThroughput|BenchmarkTCPManyConnections' \
+  -benchmem -benchtime=2s -count=5
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkTCPConcurrentThroughput' -benchmem -benchtime=2s -count=5
+```
+
+IPv6 20-worker 1024 条规则的 5 轮里出现一次 9.43 ns 尖峰，按 §14 的做法把
+该组补跑到 9 轮；§15.3 的两个 IPv6 20-worker 行都使用 9 轮中位数，其余表格
+仍为 5 轮。
+
+### 15.2 固定单核：规则规模与地址族
+
+`workers=1`、5 轮中位数；环比对象为 §14.3 的 P24 同项：
+
+| 规则数 | IPv4 ns/op | 环比 P24 | IPv4 吞吐 | IPv6 ns/op | 环比 P24 | IPv6 吞吐 | IPv6 vs IPv4 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 80.34 | -0.5% | 15,284.9 MB/s | 78.02 | -0.1% | 15,995.6 MB/s | 0.97x |
+| 16 | 104.7 | -1.3% | 11,726.3 MB/s | 105.5 | -2.6% | 11,824.1 MB/s | 1.01x |
+| 128 | 104.8 | 0.0% | 11,715.9 MB/s | 106.4 | -0.7% | 11,731.8 MB/s | 1.02x |
+| 1024 | 104.8 | +0.2% | 11,721.4 MB/s | 107.5 | +1.2% | 11,612.7 MB/s | 1.03x |
+
+P24 同项为 IPv4 80.75 / 106.10 / 104.80 / 104.60 ns，IPv6
+78.06 / 108.30 / 107.10 / 106.20 ns。全部变化在 ±2.6% 内，所有行仍为
+0 B/op、0 allocs/op；16 条规则以上稳定在约 105–108 ns，没有出现线性扫描
+特征。
+
+### 15.3 20 worker 并发
+
+`ns/op` 是 20 worker 内部的墙钟均值，吞吐为聚合值：
+
+| 规则数 | IPv4 ns/op | 环比 P24 | IPv4 聚合吞吐 | IPv6 ns/op | 环比 P24 | IPv6 聚合吞吐 | IPv6 vs IPv4 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 5.998 | +1.3% | 204,720.6 MB/s | 6.217 | -1.8% | 200,726.9 MB/s | 1.04x |
+| 1024 | 6.175 | +0.7% | 198,855.6 MB/s | 6.234 | -3.6% | 200,183.4 MB/s | 1.01x |
+
+P24 同项 IPv4 为 5.92 / 6.13 ns，IPv6 为 6.33 / 6.47 ns。需要注意 P24 自身
+对 IPv6 1024 条规则、20 worker 给过两个数字：§14.4 的 5 轮混合运行为 6.47 ns，
+§14.5 的梯度运行为 6.15 ns。本轮 9 轮定向复测为 6.234 ns，正好落在两者之间，
+差异属于共享机噪声，不是回退。两种地址族的聚合吞吐都在 199–205 GB/s，仍然
+受包解析、校验和与内存带宽限制。
+
+### 15.4 IPv6 并发梯度（1024 条规则）
+
+| workers | ns/op | 环比 P24 | 聚合吞吐 | 相对 1 worker |
+|---:|---:|---:|---:|---:|
+| 1 | 69.25 | +3.8% | 18,022.1 MB/s | 1.00x |
+| 2 | 33.85 | +1.2% | 36,865.6 MB/s | 2.05x |
+| 4 | 17.61 | +3.9% | 70,869.0 MB/s | 3.93x |
+| 8 | 9.04 | +0.2% | 138,073.9 MB/s | 7.66x |
+| 16 | 6.81 | +0.8% | 183,149.0 MB/s | 10.16x |
+| 20 | 6.30 | +2.4% | 198,174.9 MB/s | 11.00x |
+
+P24 同项为 66.71 / 33.44 / 16.95 / 9.02 / 6.76 / 6.15 ns。最大变化 +3.9%
+出现在 4 worker，1 worker 的 +3.8% 也是同一量级的频率/负载噪声；扩展曲线
+形状与 P24 一致，8 worker 之后收益递减，20 worker 聚合吞吐约 198 GB/s。
+
+### 15.5 纯 Lookup 微基准
+
+5 轮中位数，全部 0 B/op、0 allocs/op：
+
+| 规则数 | IPv4 ns/op | 环比 P24 | IPv6 ns/op | 环比 P24 |
+|---:|---:|---:|---:|---:|
+| 1 | 26.55 | +1.2% | 25.83 | +0.6% |
+| 16 | 51.16 | -0.5% | 53.66 | -1.1% |
+| 128 | 51.35 | +0.0% | 53.15 | -1.6% |
+| 1024 | 51.63 | -0.7% | 53.70 | +0.4% |
+
+P24 同项 IPv4 为 26.24 / 51.39 / 51.33 / 51.99 ns，IPv6 为
+25.68 / 54.23 / 53.99 / 53.49 ns。16 条规则以上查找成本仍由“出现过的前缀
+长度数”决定，与规则总数基本无关；IPv6 的 128 位掩码只比 IPv4 多约 2–4%。
+
+### 15.6 报文与 TCP 串行组
+
+5 轮中位数，环比对象为 §12.6 的 P17 门禁参考值（当前生效基线）：
+
+| 用例 | P17 参考 ns/op | P25 ns/op | 环比 | 吞吐 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|
+| `BenchmarkIPv4Reassembly` | 6,384 | 6,379 | -0.1% | 307.2 MB/s | 12,056 | 10 |
+| `BenchmarkICMPEchoIPv4` | 241.1 | 244.7 | +1.5% | 228.8 MB/s | 240 | 3 |
+| `BenchmarkICMPErrorIPv4` | 336.2 | 337.3 | +0.3% | — | 224 | 5 |
+| `BenchmarkUDPLocalDeliverIPv4` | 964.7 | 955.0 | -1.0% | 1,256.6 MB/s | 1,344 | 2 |
+| `BenchmarkTCPThroughput` | 3,285 | 3,284 | 0.0% | 444.6 MB/s | 1,760 | 6 |
+| `BenchmarkTCPManyConnections` | 3,831 | 3,683 | -3.9% | 396.4 MB/s | 1,760 | 6 |
+
+20 worker 的 `BenchmarkTCPConcurrentThroughput` 本轮中位为 **587.2 ns/op**、
+**2,486.4 MB/s**，分配仍为 1,760 B/op、6 allocs/op；P17 参考值为 687.8 ns/op
+（该用例的计时预算在门禁中关闭，只检查分配）。5 轮区间为 530.9–692.9 ns/op，
+波动较大，属于共享机调度噪声而非回退。
+
+### 15.7 回归结论与边界
+
+- **数据面无 >10% 回归，本轮不需要修改生产代码。** 最大变慢是 IPv6
+  1024 条规则 / 4 worker 的 +3.9%，其次是 IPv6 1 worker 的 +3.8%，都在 P24
+  已记录的共享机噪声范围内（P24 采数时 loadavg 3.1–9.1）。
+- **分配路径完全一致。** 所有报文/TCP 用例的 `B/op` 与 `allocs/op` 都与
+  §12.6 的参考值逐项相同；转发与 Lookup 仍为 0 B/op、0 allocs/op。
+- **唯一超过 10% 的变化是变快。** `TCPConcurrentThroughput` 从参考 687.8 降到
+  587.2 ns/op（-14.6%），但 5 轮区间宽达 530.9–692.9，分配数未变，不能视为
+  真实优化或退化；门禁也不使用它的计时值。
+- **门禁与参考基线不变。** §12.6 的 `TestPerformanceGate` 参考值和预算继续
+  生效，本轮只补文档，不调整 `baseNS` / `nsFactor` / 分配预算。
+- 边界与 P24 相同：只覆盖 IPv4/IPv6 UDP 单包转发决策、本地 ICMP/UDP/TCP 算子
+  与纯路由查找，不含扩展头、分片、ICMPv6、真实 TUN 收发或生产网卡吞吐；
+  `BenchmarkForward*Scaling` 仍不进入自动门禁。
+
+## 16. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
