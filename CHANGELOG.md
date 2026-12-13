@@ -7,6 +7,12 @@ versioning; dates are UTC.
 
 ### Added
 
+- P28 macOS 数据面冒烟扩展：新增 darwin build-tag 用例
+  `TestPlatformSmokeDarwin`（后端占位、vnet_hdr=false、权限/信号/目录）与
+  `TestContractUnsupportedPlatformDevice`（`Open`/`FromFD` 返回明确错误）；
+  `cross-check.sh` 默认目标增加 `darwin/amd64`，`smoke-xplat.sh` 新增 darwin
+  双架构产物身份/后端隔离断言与 darwin 模拟 target 协议矩阵统计；
+  `docs/xplat-smoke.md` 增补 MAC-09–MAC-12 并记录 Linux 本机实跑结果。
 - P27 数据面复跑与 IPv6 场景基准：在 `origin/main@1911c0e` 上复跑转发规则
   规模、IPv6 并发梯度、纯 Lookup、报文与 TCP 组，并与 P25 逐项对比（固定
   单核/Lookup/串行组变化 ±2% 内，20 worker 最大 +6.9%）；新增
