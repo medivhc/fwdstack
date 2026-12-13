@@ -20,13 +20,24 @@ versioning; dates are UTC.
   `BenchmarkForwardIPv4Scaling/rules=16/workers=20` 的 +6.0%，并发 TCP
   650.90 ns/op（+3.0%）。转发/Lookup/扩展头仍为 0 B/op、0 allocs/op。
   P35 合并时丢失的 P34 IPv6 边缘章节已恢复为 §24 并复跑 9 项，`docs/benchmarks.md`
-  新增 §25（37 项）与 §26（/128 边缘补充），原“相关报告与入口”顺延为 §27。
+  新增 §25（37 项）与 §26（/128 边缘补充），原“相关报告与入口”顺延为 §28。
 - P36 `/128` 主机路由边缘补充：新增 `TestLookupIPv6HostRouteEdges`，覆盖
   `/128` 胜过 `/64`/`/32`/`::/0`、`::`/`ffff:…:ffff`/`fe80::1` 边界、`/127`
   邻接、同前缀多接口 metric/ifindex 决胜、Remove/Replace 回落、网关必须直连本
   接口、≤4 条小表线性路径与 1024 `/64` + 1 `/128` 的 0 分配；新增
   `BenchmarkForwardIPv6HostRouteMixed`（16/128/1024 条 `/64` 内嵌一条 `/128`），
   命中主机路由仍为 0 B/op、0 allocs/op。
+- P36 数据面与 IPv6 吞吐/延迟基准刷新：在 `origin/main@48d1e5a` 上复跑 §23 的
+  37 项数据面吞吐基准，37 项在 -9.3%～+5.9% 内，无 >10% 回归。该范围包含一处
+  数据面生产代码变更（IPv6 扩展头链边界允许恰好 `maxExtHeaders` 个扩展头），
+  2 层扩展头路径的 `BenchmarkForwardIPv6ExtensionHeader` 为 114.10 ns（-0.1%）。
+  新增 `bench/latency_bench_test.go`：`BenchmarkDataPlaneLatency` 覆盖 IPv4/IPv6
+  转发、IPv6 纯查找、本地 UDPv4/UDPv6、TCP 往返与 TCP 建连共 8 个场景，按批采样
+  并报告 p50/p90/p99/p999/max；分别在 19 号 E-core 与 3 号 P-core 上各测一组。
+  转发 p50 为 105/107 ns（E-core）与 66/66 ns（P-core），UDP p99 约 2.4/1.3 µs，
+  TCP 往返 p99 约 6.3/3.7 µs，TCP 建连长尾受单 P 调度影响。并复测 16 层扩展头链与
+  /128 主机路由 9 项吞吐基线。`docs/benchmarks.md` 新增 §27（含环境、方法、延迟
+  与吞吐表、回归判定），原“相关报告与入口”顺延为 §28。
 - P35 IPv6 矩阵收口：`TestXplatIPv6ProtocolMatrix` 的 10 个用例（ICMPv6 3 /
   UDPv6 4 / TCPv6 3）在 linux/darwin/android/windows 四个 target 上精确齐全，
   `scripts/smoke-xplat.sh` 从“每协议 ≥2 条”收紧为每 target 精确计数（40 条
