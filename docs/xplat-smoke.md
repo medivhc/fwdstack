@@ -1,11 +1,13 @@
-# 跨平台数据面冒烟用例清单（Linux / macOS / Windows）
+# 跨平台数据面冒烟用例清单（Linux / macOS / Android / Windows）
 
 > 状态：P21 落地（2026-12-13）；P22 增补 IPv6 三层用例与实跑记录；P26 在
 > `main@cb01d46` 上复核三平台验证状态，并新增 XS-12 后端身份断言与 XS-13
 > 构建产物/配置校验两个可执行冒烟用例；P28 扩展 macOS 数据面冒烟：新增
 > darwin 双架构产物身份/后端隔离断言、darwin 模拟 target 协议矩阵统计、
 > 原生 `TestPlatformSmokeDarwin`，以及不支持平台 TUN 错误契约，并记录 Linux
-> 本机可执行结果；P30 增补 IPv6 扩展头跨平台契约与冒烟叶子统计。本文把数据面在三个桌面平台上的最小冒烟用例收敛成一张可
+> 本机可执行结果；P30 增补 IPv6 扩展头跨平台契约与冒烟叶子统计；P32 把 IPv6
+> 协议对照矩阵扩展到 linux/darwin/android 三套 target，补 UDPv6 零校验和拒绝
+> 与 TCPv6 校验和拒绝用例，并新增 Android 产物身份/VpnService 编译冒烟。本文把数据面在四个平台上的最小冒烟用例收敛成一张可
 > 复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows 的原生执行由对应
 > runner 或设备按同一清单补跑。
 >
@@ -20,7 +22,7 @@
 |---|---|---|---|
 | L1 构建与单测 | `gofmt`/`go build`/`go vet`/`go test` | 是（Linux） | 退出码 0，无 FAIL |
 | L2 平台身份 | `fwdstack -platform-info` 的 GOOS/后端/权限/信号字段 | 是（当前宿主） | 字段与平台契约一致 |
-| L3 契约矩阵 | `internal/contracts` 的 ICMP/UDP/TCP（含 IPv6 与扩展头）xplat 用例 | 是（linux/darwin 两套 target 都跑） | 每个顶层用例 PASS |
+| L3 契约矩阵 | `internal/contracts` 的 ICMP/UDP/TCP（含 IPv6 与扩展头）xplat 用例 | 是（linux/darwin 两套 target；IPv6 套件含 android） | 每个顶层用例 PASS |
 | L4 适配层契约 | Wintun 包边界、tundev 共享封装、Windows 选项拒绝 | 部分是（不加载 DLL 的用例） | 每个用例 PASS |
 | L5 真实设备 | Linux TUN、Windows Wintun 适配器 | 仅 Linux（root + `/dev/net/tun`） | 路径逐字节一致、统计齐全 |
 | L6 目标编译 | 非宿主目标的 `go build` + 测试二进制编译 | 是（Linux 交叉编译） | 所有目标编译通过 |
@@ -32,12 +34,13 @@
 - **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
 - **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
 
-当前验证状态总览（P28 复核，2026-12-13）：
+当前验证状态总览（P32 复核，2026-12-13）：
 
 | 平台 | L1 构建/单测 | L2 平台身份 | L3 契约矩阵 | L4 适配层 | L5 真实设备 | L6 交叉编译 |
 |---|---|---|---|---|---|---|
-| Linux（本机） | **PASS** | **PASS** | **PASS**（IPv4 12/12、IPv6 12/12） | **PASS** | **PASS**（TUN） | **PASS** |
+| Linux（本机） | **PASS** | **PASS** | **PASS**（IPv4 12/12、IPv6 三平台 60/60） | **PASS** | **PASS**（TUN） | **PASS** |
 | macOS | **COMPILE-ONLY** | **NATIVE-ONLY**（`TestPlatformSmokeDarwin` 已编译） | **PASS**（模拟 darwin target 本机执行）/ **NATIVE-ONLY** | **NATIVE-ONLY**（`TestContractUnsupportedPlatformDevice` 已编译） | **SKIP**（无树内后端） | **COMPILE-ONLY**（arm64 + amd64） |
+| Android | **COMPILE-ONLY** | **COMPILE-ONLY**（`TestPlatformSmokeAndroid` 已编译） | **PASS**（模拟 android target 本机执行）/ **COMPILE-ONLY** | **PASS**（fd 共享封装）/ **NATIVE-ONLY**（设备 fd） | **NATIVE-ONLY**（VpnService） | **COMPILE-ONLY**（arm64） |
 | Windows | **COMPILE-ONLY** | **NATIVE-ONLY** | **COMPILE-ONLY** | **PASS**（不加载 DLL）/ **NATIVE-ONLY**（DLL） | **NATIVE-ONLY**（Wintun） | **COMPILE-ONLY** |
 
 ## 2. 环境与通用命令
@@ -67,7 +70,7 @@ go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=
 # IPv6 分层契约：ICMPv6/UDPv6/TCPv6 每层至少 2 条断言
 go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
 
-# 完整 linux/darwin 转发一致性矩阵
+# 完整 xplat 转发一致性矩阵（IPv6 协议矩阵含 android）
 go test ./internal/contracts -run Xplat -count=1
 
 # 平台身份
@@ -84,9 +87,10 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-02 | L1 | 契约竞态检查 | `go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp ./internal/route -count=1` | 全部包 `ok` | **PASS** |
 | LX-03 | L2 | 平台身份字段 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=linux`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`cgo=false`、信号含 interrupt/terminated | **PASS** |
 | LX-04 | L3 | ICMP/UDP/TCP 三层 xplat（IPv4） | `go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v` | linux/darwin × 3 层 × 2 条 = 12 条叶子全部 PASS | **PASS**（12/12） |
-| LX-04b | L3 | ICMPv6/UDPv6/TCPv6 三层 xplat | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` | linux/darwin × 3 层 × 2 条 = 12 条 IPv6 叶子全部 PASS | **PASS**（12/12） |
-| LX-04c | L3 | IPv6 扩展头 xplat（P30） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin × 6 条 = 12 条叶子全部 PASS | **PASS**（12/12） |
-| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 10 个顶层用例全部 PASS | **PASS**（117 个 RUN 节点） |
+| LX-04b | L3 | ICMPv6/UDPv6/TCPv6 三层 xplat | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` | linux/darwin/android × 3 层 × 2 条 = 18 条 IPv6 叶子全部 PASS | **PASS**（18/18） |
+| LX-04c | L3 | IPv6 扩展头 xplat（P30/P32） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin/android × 6 条 = 18 条叶子全部 PASS | **PASS**（18/18） |
+| LX-04d | L3 | IPv6 三平台对照矩阵（P32） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | linux/darwin/android × 8 个用例 = 24 条叶子全部 PASS，三侧签名一致 | **PASS**（24/24） |
+| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（170 个 RUN 节点） |
 | LX-06 | L4 | Wintun/Tundev 共享封装 | `go test ./internal/wintun ./internal/tunio/tundev -run TestContract -count=1 -v` | 包边界、ring 容量、Android fd 重建/超长包用例 PASS | **PASS**（4 个用例） |
 | LX-07 | L5 | 真实 TUN ICMP | `sudo ./scripts/e2e-product.sh`（先单独看 ICMP 段） | `ping -c 5` 退出 0、丢包 0%、收到 5 个 reply | **PASS**（5/5，RTT 0.06 ms） |
 | LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
@@ -115,7 +119,7 @@ macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误�
 | MAC-01 | L1 | 短测试全套 | `CGO_ENABLED=0 go test -short ./... -count=1` | 全部包 `ok` | **COMPILE-ONLY** |
 | MAC-02 | L2 | 平台身份 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=darwin`、`tun_backend=unsupported (build-only)`、`vnet_hdr=false`、`cgo=false`、信号含 interrupt/terminated | **NATIVE-ONLY** |
 | MAC-03 | L3 | 三层 xplat（IPv4 + IPv6 + 扩展头） | `go test ./internal/contracts -run 'Xplat.*(LayeredForwardingContract|ExtensionHeaderContract)' -count=1 -v` | ICMP/UDP/TCP、ICMPv6/UDPv6/TCPv6 与 IPv6 扩展头各至少 2 条 PASS；darwin target 在宿主上真实执行 | **COMPILE-ONLY** |
-| MAC-04 | L3 | 完整 xplat 矩阵 | `go test ./internal/contracts -run Xplat -count=1` | 10 个顶层用例 PASS | **COMPILE-ONLY** |
+| MAC-04 | L3 | 完整 xplat 矩阵 | `go test ./internal/contracts -run Xplat -count=1` | 11 个顶层用例 PASS | **COMPILE-ONLY** |
 | MAC-05 | L4 | tundev / 非 Linux 后端契约 | `go test ./internal/tunio/... ./internal/wintun -count=1` | 共享封装用例 PASS；`Open` 对不支持的后端返回明确错误 | **COMPILE-ONLY** |
 | MAC-06 | L5 | 真实 TUN | — | 不适用（无树内 TUN 后端） | **SKIP** |
 | MAC-07 | L6 | 四目标交叉编译 | `SMOKE_TARGETS="windows/amd64 android/arm64 darwin/arm64 darwin/amd64" ./scripts/smoke-xplat.sh` | 所有目标编译通过，darwin 两个架构都包含 | **COMPILE-ONLY**（Linux 侧已验证） |
@@ -124,6 +128,7 @@ macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误�
 | MAC-10 | L4 | 不支持平台 TUN 错误契约（P28） | `go test ./internal/tunio -run TestContractUnsupportedPlatformDevice -count=1 -v` | `Open`/`FromFD` 都返回 nil 设备与包含 “implemented on Linux, Windows” 的错误，不 panic | **NATIVE-ONLY**（Linux 上已编译） |
 | MAC-11 | L6 | darwin 双架构产物身份与后端隔离（P28） | `./scripts/smoke-xplat.sh` 的 “darwin binaries” 段；或 `TARGETS="darwin/arm64 darwin/amd64" ./scripts/cross-check.sh` | `go version -m` 报告正确的 GOOS/GOARCH；产物含 `unsupported (build-only)`，且不含 Linux TUN / Wintun 后端标记 | **PASS**（本机执行） |
 | MAC-12 | L3 | darwin 协议对照矩阵（P28） | `go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v`；`smoke-xplat.sh` 的 “darwin data-plane profile” 段 | ICMP/UDP/TCP 每个协议至少 2 个 darwin 叶子 PASS，且 linux/darwin 归一化签名一致 | **PASS**（本机执行） |
+| MAC-13 | L3 | darwin IPv6 校验和边界（P32） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | UDPv6 零校验和与 TCPv6 坏校验和分别在 darwin target 下被拒绝，签名与 linux/android 一致 | **PASS**（本机模拟 target） |
 
 MAC-11/MAC-12 在 Linux 本机即可执行：前者交叉构建 darwin 两个架构并检查产物身份，
 后者让 `linux`/`darwin` 两套模拟 target 在同一次 `go test` 中执行并比对归一化
@@ -175,6 +180,28 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 任一步失败都记录 Windows 版本、`wintun.dll` 版本、进程架构与错误文本；这类
 失败不能由 Linux 交叉编译替代。
 
+### 3.5 Android（交叉编译 / 模拟目标）
+
+Android 由宿主应用通过 `VpnService.establish()` 取得 fd，再交给
+`tunio.FromVpnService`；fwdstack 不直接创建 TUN，也不需要 root。Linux CI 只能
+交叉编译 android/arm64 并执行模拟 target，真实 fd 生命周期与网络重建留给设备/
+模拟器。P32 在三平台 IPv6 对照矩阵中把 android 作为独立 target（无 virtio-net
+headroom），并新增 Android 产物身份与 VpnService 契约编译检查。
+
+| ID | 层 | 用例 | 命令（在 Linux 或设备上） | 通过条件 | 本机状态 |
+|---|---|---|---|---|---|
+| AND-01 | L1 | android/arm64 构建 | `CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./...` | 全部包编译通过 | **PASS**（交叉编译） |
+| AND-02 | L2 | Android 平台身份 | `CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -run TestPlatformSmokeAndroid ./internal/platform` | `goos=android`、`tun_backend=Android VpnService fd`、`vnet_hdr=false`、权限提示含 `VpnService`、信号含 interrupt/terminated | **COMPILE-ONLY**（Linux 上只编译） |
+| AND-03 | L3 | IPv6 三平台对照矩阵 android 叶子 | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | ICMPv6/UDPv6/TCPv6 在 android target 下各至少 2 条 PASS，签名与 linux/darwin 一致 | **PASS**（8/8 用例，24/24 叶子；分层与扩展头另计 36 叶子） |
+| AND-04 | L4 | VpnService fd 共享封装 | `go test ./internal/tunio/tundev -run TestContractAndroid -count=1 -v`；`CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -run TestContractAndroid ./internal/tunio ./internal/tunio/tundev` | `ReplaceFD` 保持 Device/名称/MTU/事件通道并关闭旧 fd；超长包返回 `io.ErrShortBuffer`；android 侧测试二进制编译通过 | **PASS**（共享封装本机执行）/ **COMPILE-ONLY**（android 专用用例） |
+| AND-05 | L6 | android/arm64 产物身份与后端隔离 | `./scripts/smoke-xplat.sh` 的 “android binary” 段 | `go version -m` 报告 `GOOS=android GOARCH=arm64`；产物含 `Android VpnService fd`，且不含 Linux TUN / Wintun 后端标记 | **PASS**（本机执行） |
+| AND-06 | L6 | 非宿主目标测试二进制编译 | `./scripts/cross-check.sh`（含 android/arm64） | android/arm64 的 `go build` 与 `go test -exec=true` 全部通过 | **PASS** |
+
+AND-03 的 android target 与 darwin 一样没有 virtio-net headroom，但保留独立
+名字，避免 Android-only 的 fd/校验和回归被 macOS 签名掩盖。真实设备上的
+`VpnService.establish()`、`protect()` 配对与网络重建后 `ReplaceFD` 仍按
+[PLATFORMS.md](PLATFORMS.md) §4 的设备清单执行，不能用模拟 target 代替。
+
 ## 4. 本机实跑结果（Linux / 2026-12-13）
 
 分支与基线：`p26-xplat-smoke`，基于 `origin/main@cb01d46`；除本文档与
@@ -186,9 +213,10 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 | LX-02 | PASS | `contracts/icmp/ip/udp/route` 在 `-race` 下全部 `ok` |
 | LX-03 | PASS | `goos=linux goarch=amd64 cgo=false`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`shutdown_signals=interrupt,terminated` |
 | LX-04 | PASS | 12/12 叶子：linux/darwin × ICMP/UDP/TCP × 2 |
-| LX-04b | PASS | 12/12 叶子：linux/darwin × ICMPv6/UDPv6/TCPv6 × 2 |
-| LX-04c | PASS | 12/12 叶子：linux/darwin × 扩展头 6 条 |
-| LX-05 | PASS | 10 个顶层用例 PASS，`-v` 输出 117 个 RUN 节点 |
+| LX-04b | PASS | 18/18 叶子：linux/darwin/android × ICMPv6/UDPv6/TCPv6 × 2 |
+| LX-04c | PASS | 18/18 叶子：linux/darwin/android × 扩展头 6 条 |
+| LX-04d | PASS | 24/24 叶子：linux/darwin/android × (ICMPv6 2 + UDPv6 3 + TCPv6 3) |
+| LX-05 | PASS | 11 个顶层用例 PASS，`-v` 输出 170 个 RUN 节点 |
 | LX-06 | PASS | `TestContractWintunPacketAndRingBoundaries` + 3 个 tundev 用例 PASS |
 | LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.074 ms` |
 | LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.055 ms` |
@@ -256,6 +284,36 @@ smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/
 MAC-02/MAC-03/MAC-04 的原生 `-platform-info` 与契约执行；这些不能由 Linux
 交叉编译替代。
 
+### 4.2 P32 IPv6 三平台矩阵扩展实跑（Linux 本机 / 2026-12-13）
+
+分支：`p32-ipv6-matrix-ext`，基于 `origin/main@4d80374`。除本文档与
+`scripts/smoke-xplat.sh` 外，只修改 `internal/contracts` 的 IPv6 套件：
+`xplat_ipv6_matrix_test.go` 把对照矩阵的 target 从 linux/darwin 扩到
+linux/darwin/android，并新增 `UDPv6/zero-checksum-rejected` 与
+`TCPv6/bad-checksum-rejected` 两个校验和边界用例；`xplat_ipv6_test.go` 与
+`xplat_ipv6_ext_test.go` 复用同一 target 列表，使分层与扩展头套件也覆盖 android。
+
+| 用例 | 本机结果 | 关键证据 |
+|---|---|---|
+| AND-01 | PASS | `CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./...` 通过 |
+| AND-02 | COMPILE-ONLY | `go test -exec=true -run TestPlatformSmokeAndroid ./internal/platform` 通过编译 |
+| AND-03 | PASS | 矩阵 24/24、分层 18/18、扩展头 18/18；每协议 × 3 target，日志逐条输出 `linux == darwin == android` 签名 |
+| AND-04 | PASS / COMPILE-ONLY | `TestContractAndroidVpnFD*` 3 条共享封装用例本机 PASS；android 专用测试二进制编译通过 |
+| AND-05 | PASS | `go version -m` 报告 `GOOS=android GOARCH=arm64`；产物含 VpnService 标记，不含 Linux TUN/Wintun 标记 |
+| AND-06 | PASS | `cross-check.sh` 的 android/arm64 build 与测试二进制编译通过 |
+| MAC-13 | PASS | darwin target 下 UDPv6 零校验和、TCPv6 坏校验和均被拒绝，签名与 linux/android 一致 |
+
+本机 `smoke-xplat.sh` 新增/更新段落输出：
+
+```text
+smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android)
+smoke-xplat: android/arm64 binary identity OK
+smoke-xplat: android contracts compile OK
+```
+
+Android 设备端仍未执行：真实 `VpnService.establish()`、`protect()` 配对和网络
+重建后的 `ReplaceFD` 需要设备/模拟器，按 §3.5 与 PLATFORMS.md §4 补跑。
+
 ## 5. 未在本机执行的项目
 
 | 项目 | 原因 | 补跑位置 / 方式 |
@@ -265,7 +323,7 @@ MAC-02/MAC-03/MAC-04 的原生 `-platform-info` 与契约执行；这些不能�
 | macOS `TestPlatformSmokeDarwin` / `TestContractUnsupportedPlatformDevice` | darwin build tag 在 Linux 被排除，只编译不执行 | `macos-latest` 的 `go test -short ./...`，按 MAC-09/MAC-10 |
 | Windows 原生平台/Wintun 契约 | Linux 上 `windows` build tag 被排除，只编译不执行 | `windows-latest` CI job，或 Windows 开发机，按 WIN-01–WIN-05 |
 | Windows 真实 Wintun 收发 | 需要 DLL、管理员和真实适配器 | Windows 设备，按 §3.4 |
-| Android 设备端 VpnService fd | 本轮范围只覆盖 Linux/macOS/Windows；Linux 仅交叉编译 | Android 设备/模拟器，见 [PLATFORMS.md](PLATFORMS.md) §4 |
+| Android 设备端 VpnService fd | P32 已覆盖模拟 android target 与共享 fd 封装；真实 `establish()`/`protect()`/网络重建仍需设备 | Android 设备/模拟器，见 [PLATFORMS.md](PLATFORMS.md) §4 |
 
 ## 6. 维护约定
 

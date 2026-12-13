@@ -4,7 +4,7 @@ package contracts_test
 //
 // The P22 suite covers ICMPv6/UDPv6/TCPv6 behind a plain 40-byte IPv6 header.
 // This file fixes the next layer of the forwarding contract: the extension
-// chain must be walked identically on both target profiles, the hop limit must
+// chain must be walked identically on every target profile, the hop limit must
 // be decremented in place without disturbing the chain, and the transport
 // checksum (which excludes extension headers) must stay valid.
 //
@@ -95,14 +95,15 @@ func buildIPv6Fragment(src, dst netip.Addr, fragOff int, more bool, id uint32, l
 }
 
 // TestXplatIPv6ExtensionHeaderContract runs the same extension-chain
-// assertions over the linux (10 B headroom) and darwin (no headroom) targets.
+// assertions over the linux (10 B headroom), darwin (no headroom) and android
+// (VpnService fd, no headroom) targets.
 func TestXplatIPv6ExtensionHeaderContract(t *testing.T) {
 	src := netip.MustParseAddr("2001:db8:ffff::10")
 	dst := netip.MustParseAddr("2001:db8::1")
 	payload := []byte("xplat-ext6")
 	l4 := ipv6UDPWithChecksum(src, dst, payload)
 
-	for _, target := range xplatTargets {
+	for _, target := range xplatIPv6Targets {
 		target := target
 		t.Run(target.name, func(t *testing.T) {
 			t.Run("hop-by-hop-dest-options", func(t *testing.T) {

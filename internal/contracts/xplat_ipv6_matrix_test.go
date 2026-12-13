@@ -6,28 +6,46 @@ package contracts_test
 // between the linux and darwin target profiles. IPv6 has a different transport
 // checksum pseudo-header and a distinct ICMP echo type, so the same comparison
 // is repeated here: every protocol has at least two cases, each case runs on
-// both profiles, and the two signatures must be byte-identical. This is the
-// IPv6 counterpart of the macOS data-plane smoke matrix and keeps a host GOOS
-// or headroom dependency from leaking into the v6 path unnoticed.
+// every profile, and all signatures must be byte-identical. This is the IPv6
+// counterpart of the macOS data-plane smoke matrix and keeps a host GOOS or
+// headroom dependency from leaking into the v6 path unnoticed.
+//
+// P32 extends the comparison to the Android VpnService profile. Android, like
+// darwin, receives whole IP packets with no virtio-net header, but it is a
+// separate supported platform whose fd/transport path must not diverge. The
+// matrix also pins the two checksum rules that differ from IPv4: an IPv6 UDP
+// checksum of zero is illegal, and a TCP checksum is mandatory.
 //
 // Cases:
 //
 //	ICMPv6  echo-reply, checksum-rejected
-//	UDPv6   datagram-roundtrip, bad-checksum-rejected
-//	TCPv6   handshake-tuple, mss-segmentation
+//	UDPv6   datagram-roundtrip, bad-checksum-rejected, zero-checksum-rejected
+//	TCPv6   handshake-tuple, mss-segmentation, bad-checksum-rejected
 
 import (
 	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/tcpterm/native"
 	"github.com/medivhc/fwdstack/internal/udp"
+)
+
+// xplatIPv6Targets adds the Android VpnService profile to the shared
+// linux/darwin buffer targets. Android hands whole IP packets to the data path
+// from a VpnService fd, so it has no virtio-net header, exactly like darwin;
+// keeping a distinct target name makes an Android-only regression visible
+// instead of being folded into the macOS signature.
+var xplatIPv6Targets = append(
+	append([]xplatTarget(nil), xplatTargets...),
+	xplatTarget{name: "android", headroom: 0},
 )
 
 type xplatIPv6Case struct {
@@ -51,6 +69,7 @@ var xplatIPv6Matrix = []struct {
 		cases: []xplatIPv6Case{
 			{name: "datagram-roundtrip", run: xplatMatrixUDPv6Datagram},
 			{name: "bad-checksum-rejected", run: xplatMatrixUDPv6Checksum},
+			{name: "zero-checksum-rejected", run: xplatMatrixUDPv6ZeroChecksum},
 		},
 	},
 	{
@@ -58,12 +77,13 @@ var xplatIPv6Matrix = []struct {
 		cases: []xplatIPv6Case{
 			{name: "handshake-tuple", run: xplatMatrixTCPv6Handshake},
 			{name: "mss-segmentation", run: xplatMatrixTCPv6MSS},
+			{name: "bad-checksum-rejected", run: xplatMatrixTCPv6Checksum},
 		},
 	},
 }
 
-// TestXplatIPv6ProtocolMatrix runs each IPv6 case under both targets and
-// requires the normalized outcomes to match.
+// TestXplatIPv6ProtocolMatrix runs each IPv6 case under linux, darwin and
+// android and requires every normalized outcome to match.
 func TestXplatIPv6ProtocolMatrix(t *testing.T) {
 	for _, group := range xplatIPv6Matrix {
 		group := group
@@ -71,8 +91,8 @@ func TestXplatIPv6ProtocolMatrix(t *testing.T) {
 			for _, tc := range group.cases {
 				tc := tc
 				t.Run(tc.name, func(t *testing.T) {
-					sigs := make(map[string]string, len(xplatTargets))
-					for _, target := range xplatTargets {
+					sigs := make(map[string]string, len(xplatIPv6Targets))
+					for _, target := range xplatIPv6Targets {
 						target := target
 						if ok := t.Run(target.name, func(t *testing.T) {
 							sigs[target.name] = tc.run(t, target)
@@ -80,15 +100,32 @@ func TestXplatIPv6ProtocolMatrix(t *testing.T) {
 							return
 						}
 					}
-					if sigs["linux"] != sigs["darwin"] {
-						t.Fatalf("platform outcomes differ:\nlinux:  %s\ndarwin: %s",
-							sigs["linux"], sigs["darwin"])
-					}
-					t.Logf("linux == darwin: %s", sigs["linux"])
+					xplatCompareIPv6Signatures(t, sigs)
 				})
 			}
 		})
 	}
+}
+
+// xplatCompareIPv6Signatures requires all target signatures to be identical and
+// logs the parity in the form smoke-xplat.sh can grep.
+func xplatCompareIPv6Signatures(t *testing.T, sigs map[string]string) {
+	t.Helper()
+	names := make([]string, len(xplatIPv6Targets))
+	for i, target := range xplatIPv6Targets {
+		names[i] = target.name
+	}
+	base := names[0]
+	want, ok := sigs[base]
+	if !ok {
+		t.Fatalf("%s signature missing", base)
+	}
+	for _, name := range names[1:] {
+		if got := sigs[name]; got != want {
+			t.Fatalf("platform outcomes differ:\n%s: %s\n%s: %s", base, want, name, got)
+		}
+	}
+	t.Logf("%s: %s", strings.Join(names, " == "), want)
 }
 
 func xplatMatrixICMPv6Echo(t *testing.T, target xplatTarget) string {
@@ -213,6 +250,76 @@ func xplatMatrixUDPv6Checksum(t *testing.T, target xplatTarget) string {
 		t.Fatalf("[%s] bad checksum produced %d egress packets", target.name, len(tx.packets()))
 	}
 	return fmt.Sprintf("handled=%t err=%v egress=0", handled, err)
+}
+
+func xplatMatrixUDPv6ZeroChecksum(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	tx := &xplatUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+	local := mustAddrPort(t, "[2001:db8::1]:5353")
+	remote := mustAddrPort(t, "[2001:db8::10]:12345")
+	if _, err := mux.Bind(local); err != nil {
+		t.Fatalf("[%s] Bind: %v", target.name, err)
+	}
+
+	raw := buildIPv6UDP(remote, local, []byte("zero-udp6")).Bytes()
+	raw = append([]byte(nil), raw...)
+	raw[40+6], raw[40+7] = 0, 0 // IPv6 forbids the IPv4 "checksum not computed" value
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || !errors.Is(err, udp.ErrChecksum) {
+		t.Fatalf("[%s] Deliver = %v, %v; want true, ErrChecksum", target.name, handled, err)
+	}
+	if len(tx.packets()) != 0 {
+		t.Fatalf("[%s] zero checksum produced %d egress packets", target.name, len(tx.packets()))
+	}
+	return fmt.Sprintf("handled=%t err=%v egress=0", handled, err)
+}
+
+// buildTCPv6 returns a complete IPv6/TCP packet with a valid pseudo-header
+// checksum. The segment carries no options and no payload.
+func buildTCPv6(src, dst netip.AddrPort, seq uint32, flags uint8, window uint16) []byte {
+	tcp := make([]byte, 20)
+	binary.BigEndian.PutUint16(tcp[0:2], src.Port())
+	binary.BigEndian.PutUint16(tcp[2:4], dst.Port())
+	binary.BigEndian.PutUint32(tcp[4:8], seq)
+	tcp[12] = 5 << 4
+	tcp[13] = flags
+	binary.BigEndian.PutUint16(tcp[14:16], window)
+	sum := ip.L4Checksum(src.Addr(), dst.Addr(), protoTCP, tcp)
+	if sum == 0 {
+		sum = 0xffff
+	}
+	binary.BigEndian.PutUint16(tcp[16:18], sum)
+	return buildIPv6Packet(src.Addr(), dst.Addr(), protoTCP, tcp).Bytes()
+}
+
+func xplatMatrixTCPv6Checksum(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	raw := buildTCPv6(
+		mustAddrPort(t, "[2001:db8::1]:40000"),
+		mustAddrPort(t, "[2001:db8::2]:8080"),
+		0x11223344, tcpFlagSYN, 64240,
+	)
+	raw[40+16] ^= 0xff // corrupt the TCP checksum field
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if info.Version != ip.V6 || info.Proto != protoTCP {
+		t.Fatalf("[%s] family/protocol = v%d/%d, want v6/6", target.name, info.Version, info.Proto)
+	}
+	stack := newXplatStack(t, nil)
+	if err := stack.e.Inject(in); !errors.Is(err, native.ErrChecksum) {
+		t.Fatalf("[%s] Inject corrupted TCPv6 = %v, want native.ErrChecksum", target.name, err)
+	}
+	return fmt.Sprintf("err=%v", native.ErrChecksum)
 }
 
 func xplatMatrixTCPv6Handshake(t *testing.T, target xplatTarget) string {

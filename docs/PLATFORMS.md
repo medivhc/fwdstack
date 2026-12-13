@@ -1,7 +1,9 @@
 # 平台支持：Linux / Windows / Android
 
 > 状态：W-40 落地（2026-12-12）；P16 增补 linux/darwin TCP/UDP 转发一致性
-> 契约（2026-12-13）。本文说明三个平台的 TUN 后端、构建/测试矩阵、路径/权限/
+> 契约（2026-12-13）；P32 把 IPv6 协议对照矩阵扩到 linux/darwin/android，
+> 并在跨平台冒烟中增加 Android 产物身份与 VpnService 编译检查。本文说明三个
+> 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
 
@@ -45,8 +47,11 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./...
 
 它会串联 `cross-check.sh`、Linux 平台身份测试、Wintun/Android 共享契约测试、
 `-platform-info` 字段和版本文档一致性检查；其中 ICMP/UDP/TCP 三层转发冒烟在
-linux/darwin 两套 target 下各至少要求 2 条通过断言，少于 2 条即失败。三层用例
-也可单独运行：
+linux/darwin 两套 target 下各至少要求 2 条通过断言，少于 2 条即失败；IPv6
+分层、扩展头与协议对照矩阵从 P32 起覆盖 linux/darwin/android 三套 target，并
+检查 UDPv6 零校验和与 TCPv6 坏校验和拒绝。脚本还会交叉构建 android/arm64
+产物，校验 `Android VpnService fd` 后端标记并排除 Linux TUN/Wintun 标记。三层
+用例也可单独运行：
 
 ```sh
 go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v
