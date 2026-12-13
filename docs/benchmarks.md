@@ -14,7 +14,8 @@
 > P32 在 `4d80374` 上再次复跑同一全组，37 个对比项最大变慢 +6.4%，仍无 >10%
 > 回归，并与 P31 逐项对比；P33 在 `8d51ca2` 上刷新转发路径三场景（固定单核、
 > 20 worker、IPv6 并发梯度），18 个对比项最大变慢 +5.7%，仍无 >10% 回归；
-> P33 发布候选在 `bd450c0` 上复跑全部 37 项，最大变慢 +8.3%，仍无 >10% 回归。
+> P33 发布候选在 `bd450c0` 上复跑全部 37 项，最大变慢 +8.3%，仍无 >10% 回归；
+> P34 在 `b936420` 上再次复跑全部 37 项，最大变慢 +7.6%，仍无 >10% 回归。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -2456,7 +2457,155 @@ P32 参考值见 §19.6。10 项变化在 -2.2%～+4.0% 内，`B/op` 与 `allocs
 - 边界与 P27–P32 相同：不含 IPv6 分片重组、真实 TUN 收发或生产网卡吞吐；
   数字只用于同机回归与发布候选基线，不代表生产转发能力。
 
-## 22. 相关报告与入口
+## 22. P34 数据面基准复测（2026-12-13）
+
+> 本节在 `origin/main@b936420` 上复跑数据面全组：每组独立 3 轮、每轮
+> `-count=5`，取合并中位数并与 §21 的 P33 发布候选基线对比。
+> `bd450c0..b936420` 之间只有 IPv6 契约测试、跨平台冒烟脚本与文档变更，
+> 数据面生产代码未改；37 个对比项全部在
+> -14.8%～+7.6% 内，最大变慢 +7.6%，
+> 没有 >10% 回归，因此不触发修复。
+
+### 22.1 方法与环境
+
+环境同 §2/§12：i7-12700、20 vCPU、Linux amd64、go1.23.1。6 条基准命令与
+§18.1 / §19.1 / §21.1 完全相同；每组 3 轮、每轮 `-count=5`，最终 ns/op 取
+15 样本的合并中位数，“3 轮中位数”列是 R1/R2/R3 各自 5 样本的中位数。
+对比基线为 §21 的 P33 合并中位数，基线提交为 `bd450c0`。
+
+3 轮采样期间 `/proc/loadavg` 的 1 分钟值在 1.4–10.4 之间
+（共享开发机）。20-worker 组自身会占满 0–19 号 CPU，判读以三轮中位数和
+15 样本区间为主。命令：
+
+```sh
+# 固定单核：IPv4 + IPv6，1/16/128/1024 条规则
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(1|16|128|1024)/workers=1$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 20 worker：16/1024 条规则，两种地址族
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(16|1024)/workers=20$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# IPv6 并发梯度：1024 条规则，workers=1/2/4/8/16/20
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench '^BenchmarkForwardIPv6Scaling/rules=1024/' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 纯 Lookup：IPv4 与 IPv6
+GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
+  -bench '^BenchmarkLookup' -benchmem -benchtime=1s -count=5
+
+# 报文/TCP 串行组 + IPv6 场景
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkIPv4Reassembly|BenchmarkICMPEchoIPv4|BenchmarkICMPErrorIPv4|BenchmarkUDPLocalDeliverIPv4|BenchmarkTCPThroughput|BenchmarkTCPManyConnections|BenchmarkForwardIPv6ExtensionHeader|BenchmarkICMPv6Echo|BenchmarkICMPv6Error|BenchmarkUDPLocalDeliverIPv6' \
+  -benchmem -benchtime=2s -count=5 -timeout 25m
+
+# 20 worker TCP 吞吐
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkTCPConcurrentThroughput' -benchmem -benchtime=2s -count=5
+```
+
+### 22.2 固定单核：规则规模
+
+IPv4，15 样本中位数，环比 §21.2 的 P33：
+
+| 规则数 | P34 ns/op | 3 轮中位数 | 环比 P33 | 吞吐 |
+|---:|---:|---|---:|---:|
+| 1 | 80.78 | 80.5 / 82.6 / 80.6 | +0.6% | 15,202.6 MB/s |
+| 16 | 105.60 | 104.8 / 123.0 / 105.1 | +0.8% | 11,624.5 MB/s |
+| 128 | 108.70 | 104.8 / 113.8 / 109.6 | +1.5% | 11,298.9 MB/s |
+| 1024 | 104.90 | 104.7 / 117.5 / 104.6 | -1.6% | 11,703.9 MB/s |
+
+IPv6：
+
+| 规则数 | P34 ns/op | 3 轮中位数 | 环比 P33 | 吞吐 |
+|---:|---:|---|---:|---:|
+| 1 | 78.71 | 78.4 / 79.2 / 78.5 | +0.1% | 15,855.8 MB/s |
+| 16 | 107.20 | 109.4 / 107.2 / 106.2 | +1.1% | 11,639.4 MB/s |
+| 128 | 107.90 | 108.9 / 108.6 / 107.0 | +0.3% | 11,564.5 MB/s |
+| 1024 | 105.50 | 105.4 / 105.5 / 106.4 | -2.0% | 11,834.9 MB/s |
+
+R2 的 IPv4 16 条规则中位 123.0 ns、1024 条规则 117.5 ns 对应采样窗口的
+一次负载尖峰（R1 结束 loadavg 10.4）；15 样本合并中位仍为 104.9–108.7 ns，
+IPv4/IPv6 8 项变化在 -2.0%～+1.5% 内，规则数从 1 增到 1024 没有吞吐衰减。
+全部转发项维持 0 B/op、0 allocs/op。
+
+### 22.3 20 worker 并发
+
+| 规则数 | 地址族 | P34 ns/op | 3 轮中位数 | 环比 P33 | 聚合吞吐 |
+|---:|---|---:|---|---:|---:|
+| 16 | IPv4 | 6.110 | 6.07 / 6.29 / 6.02 | -8.3% | 200,990.4 MB/s |
+| 1024 | IPv4 | 6.494 | 6.02 / 6.63 / 6.50 | +3.9% | 189,108.8 MB/s |
+| 16 | IPv6 | 6.680 | 6.41 / 6.81 / 7.07 | -0.0% | 186,817.6 MB/s |
+| 1024 | IPv6 | 6.498 | 6.29 / 6.47 / 6.99 | +1.1% | 192,049.9 MB/s |
+
+### 22.4 IPv6 并发梯度（1024 条规则）
+
+| workers | P34 ns/op | 3 轮中位数 | 环比 P33 | 聚合吞吐 | 相对 1 worker |
+|---:|---:|---|---:|---:|---:|
+| 1 | 66.540 | 65.7 / 66.7 / 66.3 | +1.2% | 18,755.3 MB/s | 1.00x |
+| 2 | 35.380 | 45.6 / 34.9 / 34.5 | +7.6% | 35,270.9 MB/s | 1.88x |
+| 4 | 17.630 | 18.86 / 17.18 / 17.27 | +3.6% | 70,771.7 MB/s | 3.77x |
+| 8 | 9.610 | 9.41 / 9.61 / 10.70 | +7.2% | 129,858.7 MB/s | 6.92x |
+| 16 | 6.720 | 6.65 / 6.67 / 6.99 | +1.1% | 185,703.4 MB/s | 9.90x |
+| 20 | 6.721 | 6.29 / 6.50 / 7.38 | +3.7% | 185,688.2 MB/s | 9.90x |
+
+R1 的 2 worker 中位为 45.6 ns、R2/R3 为 34.9/34.5 ns；R1 结束时
+`/proc/loadavg` 升至 10.4，尖峰把 2 worker 的 15 样本中位推到 35.4 ns
+（+7.6%）。8 worker 的 R2 中位 10.70 ns 也是同类扰动。R2/R3 已回落到
+P33 的 32.9 / 9.0 ns 附近，梯度形状与上轮一致；20 worker 相对 1 worker
+仍为 9.90x。
+
+### 22.5 纯 Lookup
+
+| 规则数 | IPv4 ns/op | 3 轮中位数 | 环比 P33 | IPv6 ns/op | 3 轮中位数 | 环比 P33 |
+|---:|---:|---|---:|---:|---|---:|
+| 1 | 26.48 | 26.4 / 27.7 / 26.5 | +0.6% | 25.76 | 25.7 / 25.9 / 25.8 | -1.0% |
+| 16 | 52.20 | 51.9 / 52.9 / 51.8 | +0.7% | 53.76 | 53.8 / 55.3 / 53.6 | -0.8% |
+| 128 | 51.77 | 51.8 / 53.4 / 51.8 | -0.2% | 53.62 | 54.6 / 55.3 / 53.2 | -0.4% |
+| 1024 | 51.10 | 51.0 / 53.7 / 50.6 | -1.1% | 53.80 | 53.4 / 54.6 / 53.8 | -0.0% |
+
+### 22.6 报文/TCP 与 IPv6 场景
+
+| 用例 | P34 ns/op | 3 轮中位数 | 环比 P33 | 吞吐 | B/op | allocs/op |
+|---|---:|---|---:|---:|---:|---:|
+| `BenchmarkIPv4Reassembly` | 6,326 | 6353.0 / 6511.0 / 6278.0 | -0.3% | 309.8 MB/s | 12,056 | 10 |
+| `BenchmarkICMPEchoIPv4` | 237.90 | 244.4 / 237.9 / 226.0 | +0.0% | 235.4 MB/s | 240 | 3 |
+| `BenchmarkICMPErrorIPv4` | 342.50 | 339.4 / 342.5 / 343.2 | -0.3% | — | 224 | 5 |
+| `BenchmarkUDPLocalDeliverIPv4` | 950.90 | 957.4 / 947.7 / 946.4 | -1.3% | 1,262.0 MB/s | 1,344 | 2 |
+| `BenchmarkICMPv6Echo` | 259.70 | 263.0 / 259.4 / 256.7 | -4.3% | 215.7 MB/s | 256 | 3 |
+| `BenchmarkICMPv6Error` | 470.40 | 473.3 / 470.4 / 466.2 | -1.4% | — | 280 | 5 |
+| `BenchmarkUDPLocalDeliverIPv6` | 972.00 | 979.7 / 969.0 / 970.4 | -0.8% | 1,234.6 MB/s | 1,344 | 2 |
+| `BenchmarkForwardIPv6ExtensionHeader` | 115.10 | 114.2 / 116.5 / 115.1 | -0.4% | 10,978.3 MB/s | 0 | 0 |
+| `BenchmarkTCPThroughput` | 3,267 | 3299.0 / 3322.0 / 3237.0 | -0.4% | 446.8 MB/s | 1,760 | 6 |
+| `BenchmarkTCPManyConnections` | 3,658 | 3803.0 / 3581.0 / 3658.0 | -0.2% | 399.1 MB/s | 1,760 | 6 |
+
+20 worker 的 `BenchmarkTCPConcurrentThroughput` 15 样本中位为 **522.7 ns/op**、
+**2,793.1 MB/s**，3 轮中位数为 604.2 / 522.7 / 513.5，区间
+511.4–616.7 ns/op；P33 为 613.7 ns/op。分配仍为 1,760 B/op、6 allocs/op。
+
+### 22.7 回归判定
+
+- 37 个对比项全部在 **-14.8%～+7.6%** 内，没有任何一项超过 10%，本轮不触发修复。
+- 最大变慢是 `BenchmarkForwardIPv6Scaling/rules=1024/workers=2` 的 **+7.6%**，最大变快是 `BenchmarkTCPConcurrentThroughput` 的 **-14.8%**。
+- IPv6 梯度的 +7.6%（2 worker）与 +7.2%（8 worker）来自 R1/R2 的负载尖峰：
+  R1 结束 loadavg 10.4，R2 期间 8 worker 中位升到 10.70 ns；R2/R3 的 2 worker
+  中位已回到 34.9/34.5 ns，接近 P33 的 32.88 ns。15 样本中位仍低于 10% 预算。
+- 并发 TCP 的 -14.8% 是变快而非回退：R1/R2/R3 中位为 604.2 / 522.7 / 513.5 ns，
+  P33 为 613.7 ns；P34 的 15 样本区间 511.4–616.7 整体低于 P33 的
+  545.7–668.2 ns。该组对共享机 CPU 状态敏感，本轮不作为优化结论。
+- 20-worker 转发四组为 -8.3%～+3.9%，纯 Lookup 为 -1.1%～+0.7%，报文/TCP
+  为 -4.3%～+0.0%；均与 P33 的轮间区间重叠。
+- 分配路径完全一致：转发、Lookup、扩展头为 0 B/op、0 allocs/op；报文/TCP
+  各项的 `B/op`、`allocs/op` 与 §21.6 相同。
+- 门禁与参考基线不变：§12.6 的 `TestPerformanceGate` 参考值、预算继续生效；
+  `BenchmarkForward*Scaling`、IPv6 场景与并发 TCP 仍不进入自动门禁。
+- 边界与 P27–P33 相同：不含 IPv6 分片重组、真实 TUN 收发或生产网卡吞吐；
+  数字只用于同机回归与发布候选基线，不代表生产转发能力。
+
+## 23. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
