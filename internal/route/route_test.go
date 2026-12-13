@@ -421,6 +421,47 @@ func TestLookupMappedIPv6IsNotIPv4(t *testing.T) {
 	}
 }
 
+// TestLookupIPv6HostRoutes locks the maximum-prefix edge case: /128 routes are
+// unique keys in the index, the last inserted host route is reachable, and a
+// neighbouring address does not borrow a route. It also keeps the lookup
+// allocation-free at the maximum prefix length.
+func TestLookupIPv6HostRoutes(t *testing.T) {
+	tbl := New()
+	const rules = 1024
+	var dst netip.Addr
+	for i := 0; i < rules; i++ {
+		addr := netip.AddrFrom16([16]byte{
+			0x20, 0x01, 0x0d, 0xb8,
+			0, 0, 0, 0,
+			0, 0, 0x01, byte(i >> 8), byte(i), 0x01,
+		})
+		if err := tbl.Add(Route{Dst: netip.PrefixFrom(addr, 128), IfIndex: 1, Metric: 10}); err != nil {
+			t.Fatalf("Add(%v): %v", addr, err)
+		}
+		dst = addr
+	}
+	got, ok := tbl.Lookup(dst)
+	if !ok {
+		t.Fatalf("Lookup(%v) failed", dst)
+	}
+	if got.Dst != netip.PrefixFrom(dst, 128) || got.IfIndex != 1 {
+		t.Fatalf("Lookup(%v) = %+v", dst, got)
+	}
+	neighbour := netip.AddrFrom16(dst.As16())
+	neighbour = neighbour.Next()
+	if _, ok := tbl.Lookup(neighbour); ok {
+		t.Fatalf("Lookup(%v) matched a neighbouring /128", neighbour)
+	}
+	allocs := testing.AllocsPerRun(1000, func() {
+		if _, ok := tbl.Lookup(dst); !ok {
+			t.Fatal("lookup failed")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Lookup allocated %.2f objects per call, want 0", allocs)
+	}
+}
+
 // BenchmarkLookupIPv6 isolates the 128-bit longest-prefix lookup so the index
 // cost can be compared with BenchmarkLookup and across rule counts. Every rule
 // is a /64; the target is the last rule, matching the forwarding benchmark.

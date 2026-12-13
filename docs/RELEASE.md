@@ -1,7 +1,8 @@
 # fwdstack 发布工程
 
 > 状态：P15 跨平台发布准备（2026-12-13，仓库版本 `0.7.0`）；P33 发布候选在
-> §1 汇总当前功能边界与平台支持矩阵。本文说明版本号、构建元数据、Linux
+> §1 汇总当前功能边界与平台支持矩阵，P34 在候选冻结后补 IPv6 扩展头链上限与
+> `/128` 主机路由加固。本文说明版本号、构建元数据、Linux
 > 发布归档、校验和与解包验收；Windows/Android 的源码安装、
 > CI 构建与跨平台冒烟见 [INSTALL.md](INSTALL.md) 和
 > [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md)。
@@ -68,6 +69,22 @@
 “数据面可用”指 `tunio.Device` 能收发完整 IP 包；`forward`、`conntrack`、`nat`、
 `portmap` 仍未完成，不因平台支持而变成生产可用。平台差异、交叉编译与冒烟命令
 见 [PLATFORMS.md](PLATFORMS.md)，安装步骤见 [INSTALL.md](INSTALL.md)。
+
+### 1.3 v1.1 候选后的 IPv6/边缘加固（P34）
+
+P33 冻结的 v1.1 发布候选基线之后，P34 只加固 IPv6 边缘路径，不改变对外配置、
+平台矩阵或 `VERSION`（仓库语义版本仍为 `0.7.0`）：
+
+- **扩展头链上限修正**：`maxExtHeaders = 16` 现在表示“最多 16 个扩展头之后
+  仍能识别传输层”。此前 16 个扩展头会在走完链后被误判为链过长；17 个及以上
+  仍以 `ErrMalformed` 拒绝。新增 `TestParseIPv6ExtensionChainBoundary` 固定
+  这两个边界。
+- **最大前缀主机路由**：1024 条 `/128` 路由进入转发基准，验证最长前缀查找在
+  最大前缀长度下仍是索引命中，没有退化成线性扫描。
+- **扩展头链深度基准**：1/4/8/12/16 个 8 字节 destination-options 头，量化
+  每增加一个头带来的解析成本，并保持 0 B/op、0 allocs/op。
+- **门禁不变**：`go build`、`go vet`、`go test ./...` 全绿；数字与结论见
+  [benchmarks.md](benchmarks.md) §22。
 
 ## 2. 版本来源
 
