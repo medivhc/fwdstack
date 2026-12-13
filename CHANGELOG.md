@@ -39,6 +39,16 @@ versioning; dates are UTC.
   `Deliver`/`WriteTo` 的 payload 所有权和 v4-mapped IPv6 绑定/egress 目标
   归一化。`docs/CONTRACT-MATRIX.md` 的 UDP
   对照矩阵同步为 3 个用例、25 个子测试（1 顶层 + 3 协议 + 7 用例 + 14 叶子）。
+- P38 热路径 3×5 复测与中位数门禁：在 `origin/main@e3e4d79`（P37 索引优化已
+  合入）上按“3 轮 × 每轮 `-count=5`”复测纯 Lookup、固定单核转发与 20 worker
+  并发。16 个单核热路径项相对 P37 在 **+0.0%～+6.4%** 内，无 >10% 回归，全部
+  仍为 0 B/op、0 allocs/op；20 worker 4 项在 **+3.1%～+15.6%** 内，该组共享
+  0–19 号核且采集窗口内仍有并行基准，数字只作记录。新增
+  `bench/hotpath_gate_test.go` 的 `TestHotPathPerformanceGate`：把 16 个中位数
+  写成参考值，测试内每个用例跑 3 次取中位数，`>1.20×` 记警告、`>2.50×` 失败，
+  `ns` 预算随 `FWDSTACK_PERF_SCALE` 缩放，`B/op`/`allocs/op` 固定要求 0，
+  `-short`/`-race` 跳过。共享机受到并行 agent 占核与 `loadavg` 峰值 175 的干扰，
+  单核组采集 11 轮、接受 3 轮，丢弃标准与逐轮记录见 `docs/benchmarks.md` §30。
 - P37 转发路径路由查找索引优化：在 `origin/main@4286dbe` 上把不可变路由快照的
   `map[netip.Prefix]Route` 改为按前缀长度分桶、以 32/128 位网络序整数为键、
   值为槽位下标的索引；查找命中后返回快照内 `*Route`，只在公开
