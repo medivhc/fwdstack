@@ -20,15 +20,28 @@
 
 ## 2. CLI
 
+当前 CLI 是**单命令 + 模式 flag**，没有子命令。源码用
+`go run ./cmd/fwdstack ...`，安装后把前缀换成 `./fwdstack`。每个模式：
+
 ```sh
+# 帮助（usage 与示例输出到 stderr，退出码 0）
+go run ./cmd/fwdstack -h
+go run ./cmd/fwdstack --help
+
+# 版本（一行到 stdout，退出码 0）
+go run ./cmd/fwdstack -version
+
+# 平台、TUN 后端与目录（key=value 到 stdout，退出码 0）
+go run ./cmd/fwdstack -platform-info
+
 # 校验配置；成功输出 configuration OK，退出码 0
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 
-# 打印应用默认值后的有效配置，可直接保存为新模板
+# 打印应用默认值后的有效配置，可直接保存为新模板，退出码 0
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml
 
-# 版本
-go run ./cmd/fwdstack -version
+# 默认启动：先校验配置，再报告数据面尚未实现，退出码 1
+go run ./cmd/fwdstack -config examples/fwdstack.yaml
 ```
 
 编译后同样适用：
@@ -39,10 +52,11 @@ go build -o fwdstack ./cmd/fwdstack
 ./fwdstack -version
 ```
 
-`-version` 输出 `fwdstack <version> (commit <sha>, built <time>)`。源码构建的
-默认值是 `0.7.0-dev (commit none, built unknown)`；发布归档由
-`scripts/release.sh` 注入真实值，见 [RELEASE.md](RELEASE.md)。从 tar.gz 安装后
-可直接使用 `bin/fwdstack`，不需要 Go 工具链。
+`-h` 的 usage 末尾带有上述四个常用示例；`-version` 输出
+`fwdstack <version> (commit <sha>, built <time>)`。源码构建的默认值是
+`0.7.0-dev (commit none, built unknown)`；发布归档由 `scripts/release.sh` 注入
+真实值，见 [RELEASE.md](RELEASE.md)。从 tar.gz 安装后可直接使用 `bin/fwdstack`，
+不需要 Go 工具链。
 
 退出码：
 

@@ -49,6 +49,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "flags:")
 		fs.PrintDefaults()
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, "examples:")
+		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -check-config")
+		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml")
+		fmt.Fprintln(out, "  fwdstack -version")
+		fmt.Fprintln(out, "  fwdstack -platform-info")
 	}
 
 	if err := fs.Parse(args); err != nil {
