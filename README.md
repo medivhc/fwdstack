@@ -157,8 +157,10 @@ TCP 代理，并写入 `out/e2e-baseline.json`：
 sudo ./scripts/e2e-product.sh
 ```
 
-断言、失败排查和基线字段见 [docs/E2E.md](docs/E2E.md)。这一步验证的是“真实
-TUN 上的三条路径”，不等于生产容量承诺。
+断言、失败排查和基线字段见 [docs/E2E.md](docs/E2E.md)。IPv6 路径用
+`sudo ./scripts/e2e-ipv6.sh`；容器内复验用
+`sudo ./scripts/container-ipv6-e2e.sh`，两者都写出独立的 JSON 基线。这一步
+验证的是“真实 TUN 上的三条路径”，不等于生产容量承诺。
 
 ### 3.3 把 native TCP 终结嵌入你的程序
 
@@ -382,7 +384,7 @@ flag provided but not defined: -nope
 | CLI 配置检查与打印 | 可用 | `cmd/fwdstack` |
 | 版本/commit/构建时间元数据 | 可用 | `internal/version`、`cmd/fwdstack -version` |
 | tar.gz 发布归档与 SHA-256 | 可用 | `scripts/release.sh` |
-| 真实 TUN 三路径验收（ICMP/UDP/TCP） | 可用 | `cmd/fwdstack-demo`、`scripts/e2e-product.sh` |
+| 真实 TUN 三路径验收（IPv4/IPv6 的 ICMP/UDP/TCP） | 可用 | `cmd/fwdstack-demo`、`scripts/e2e-product.sh`、`scripts/e2e-ipv6.sh` |
 | 转发决策基准（规则规模 × 并发梯度） | 可用（P8） | `bench/forward_bench_test.go`、[docs/benchmarks.md §3.1](docs/benchmarks.md) |
 | 性能回归门禁（ns/op、B/op、allocs/op） | 可用 | `bench/gate_test.go`、`internal/config/gate_test.go` |
 | 故障降级决策与告警接入点 | 可用 | `internal/resilience`、`internal/alert` |
@@ -411,7 +413,7 @@ flag provided but not defined: -nope
 | 报告 / 产物 | 内容 |
 |---|---|
 | [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例 |
-| [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
+| [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线；P37 补 IPv6 路径、容器复验与 [e2e-ipv6-baseline.json](docs/e2e-ipv6-baseline.json) |
 | [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟，P33 扩到四 target 并补 Packet Too Big/坏长度用例，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
@@ -443,7 +445,7 @@ flag provided but not defined: -nope
 | [docs/TRACE.md](docs/TRACE.md) | tracekit 事件与 NDJSON 查询 |
 | [docs/RELIABILITY.md](docs/RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [docs/benchmarks.md](docs/benchmarks.md) | 基准方法、当前数字、P17 门禁复校准与回归基线 |
-| [docs/E2E.md](docs/E2E.md) | 真实 TUN 三路径验收、断言与基线 |
+| [docs/E2E.md](docs/E2E.md) | 真实 TUN IPv4/IPv6 三路径验收、断言、容器复验与基线 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 版本元数据、tar.gz 打包、校验和与安装；P33 增补功能边界与平台支持矩阵，P34 补候选后的 IPv6 边缘加固范围 |
 | [docs/RELEASE-NOTES-xplat.md](docs/RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界与验证矩阵 |
 | [docs/CHAOS.md](docs/CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |

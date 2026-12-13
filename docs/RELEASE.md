@@ -2,7 +2,8 @@
 
 > 状态：P15 跨平台发布准备（2026-12-13，仓库版本 `0.7.0`）；P33 发布候选在
 > §1 汇总当前功能边界与平台支持矩阵，P34 在候选冻结后补 IPv6 扩展头链上限与
-> `/128` 主机路由加固，P36 复验三平台 IPv6 矩阵并刷新数据面/边缘基准。本文说明版本号、构建元数据、Linux
+> `/128` 主机路由加固，P36 复验三平台 IPv6 矩阵并刷新数据面/边缘基准，
+> P37 补 IPv6 真实 TUN/容器验收。本文说明版本号、构建元数据、Linux
 > 发布归档、校验和与解包验收；Windows/Android 的源码安装、
 > CI 构建与跨平台冒烟见 [INSTALL.md](INSTALL.md) 和
 > [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md)。
@@ -108,6 +109,23 @@ P36 在 `origin/main@578ca14` 上复验 P35 收口的 IPv6 矩阵，并刷新数
   线性路径、0 分配）与 `BenchmarkForwardIPv6HostRouteMixed`；1024 条 `/64` +
   1 条 `/128` 命中为 105.40 ns、0 B/op、0 allocs/op（§26）。
 - **门禁不变**：`gofmt`、`go build`、`go vet`、`go test ./...` 全绿。
+
+### 1.5 P37 IPv6 容器复验与真实 TUN 修复（2026-12-14）
+
+P37 在 `main@48d1e5a` 上复验 IPv6 数据面，不改变对外配置、平台矩阵或
+`VERSION`（仍为 `0.7.0`）：
+
+- **容器复验**：`fwdstack-ipv6-e2e:local`（Alpine + Go 1.23.12）带
+  `/dev/net/tun` 与 `NET_ADMIN` 运行；`go build`、`go vet`、`go test ./...`
+  全绿，`TestXplatIPv6*` 124 条 `--- PASS`。
+- **修复**：`cmd/fwdstack-demo` 原为 IPv4-only，现已接受双栈
+  `-listen`/`-udp`，并在 `readLoop` 分发 ICMPv6/UDPv6/TCPv6；UDP 回显按地址族
+  生成 IPv4/IPv6 头和伪首部校验和。新增 `TestBuildUDP` 固定双栈编码。
+- **真实 TUN**：新增 `scripts/e2e-ipv6.sh` 与
+  `scripts/container-ipv6-e2e.sh`；容器内 ICMPv6 5/5、UDPv6 5/5、TCPv6
+  小/大响应逐字节一致，`parse_errors=0`。IPv4 `e2e-product.sh` 回归通过。
+- **证据**：方法与容器参数见 [E2E.md](E2E.md) §9，基线为
+  [e2e-ipv6-baseline.json](e2e-ipv6-baseline.json)。
 
 ## 2. 版本来源
 
@@ -215,10 +233,13 @@ Windows（Wintun DLL + 源码构建）和 Android（VpnService fd 嵌入）的�
 
 ```sh
 sudo ./scripts/e2e-product.sh
+sudo ./scripts/e2e-ipv6.sh
 ```
 
 脚本会创建 TUN、启动 `fwdstack-demo` 和本地 HTTP 后端，验证 ICMP echo、
-UDP echo、TCP 代理，并写出 `out/e2e-baseline.json`。方法与断言见
+UDP echo、TCP 代理，并写出 `out/e2e-baseline.json`；IPv6 脚本使用同一拓扑，
+写出 `out/e2e-ipv6.json`。容器内可用
+`sudo ./scripts/container-ipv6-e2e.sh` 复验。方法与断言见
 [E2E.md](E2E.md)。
 
 发布前最低检查：
@@ -231,6 +252,7 @@ go test ./... -count=1
 ./scripts/chaos-drill.sh
 ./scripts/release.sh
 sudo ./scripts/e2e-product.sh
+sudo ./scripts/e2e-ipv6.sh
 sha256sum -c dist/*.sha256
 ```
 

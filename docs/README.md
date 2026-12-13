@@ -36,6 +36,7 @@ go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 
 ```sh
 sudo ./scripts/e2e-product.sh
+sudo ./scripts/e2e-ipv6.sh
 ```
 
 ## 2. 运行与运维
@@ -64,9 +65,10 @@ sudo ./scripts/e2e-product.sh
 |---|---|
 | [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
 | [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36 数字、自动回归门禁与后续计划 |
-| [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
+| [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言、IPv6 路径/容器复验与失败排查 |
 | [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
-| [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |
+| [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的 IPv4 参考验收基线（字段说明见 E2E.md §5） |
+| [e2e-ipv6-baseline.json](e2e-ipv6-baseline.json) | P37 容器内 IPv6 参考验收基线（字段说明见 E2E.md §9） |
 | [CHAOS.md](CHAOS.md) | 确定性混沌演练与 staging 故障注入证据要求 |
 | [GA-CHECKLIST.md](GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
 

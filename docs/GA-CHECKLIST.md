@@ -72,6 +72,10 @@ grep -n 'Version =' internal/version/version.go
 - [ ] `sudo ./scripts/release-e2e.sh` 全绿，报告已归档到
       [release-e2e.md](release-e2e.md)（构建、冒烟、示例拓扑一次留证）。
 - [ ] `sudo ./scripts/e2e-product.sh` 通过，`out/e2e-baseline.json` 已更新。
+- [ ] `sudo ./scripts/e2e-ipv6.sh` 通过，ICMPv6/UDPv6/TCPv6 内容一致，
+      `out/e2e-ipv6.json` 已更新。
+- [ ] `sudo ./scripts/container-ipv6-e2e.sh` 通过，容器镜像、TUN/权限参数与
+      基线已归档（见 [E2E.md](E2E.md) §9）。
 - [ ] staging 节点断连演练通过，记录恢复时间。
 - [ ] staging `tc netem` 抖动演练通过，确认 throttle 告警和回滚命令。
 - [ ] staging 受限 tmpfs 磁盘满演练通过，确认 `trace.degraded`、内存 ring、

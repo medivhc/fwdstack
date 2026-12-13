@@ -1,7 +1,8 @@
 # 真实 TUN 端到端验收
 
 > 状态：P6 落地。`scripts/e2e-product.sh` 在真实 Linux TUN 上同时验证
-> ICMP echo、UDP echo 和 TCP 代理，不是内存 sink 基准。
+> ICMP echo、UDP echo 和 TCP 代理，不是内存 sink 基准。P37 补齐 IPv6 真实
+> TUN 路径，并在容器内复验 ICMPv6/UDPv6/TCPv6（§9）。
 
 ## 1. 覆盖路径
 
@@ -124,6 +125,86 @@ P10 文档迭代在 2026-12-12（commit `194c431`）按 README 快速开始复�
 该次运行写入 `out/e2e-baseline.json`（`/out/` 已忽略，不提交）；仓库参考基线
 仍是 [docs/e2e-baseline.json](e2e-baseline.json)。不同机器和负载下 RTT/吞吐会
 变化，只比较路径是否通过、内容是否一致和统计是否齐全。
+
+## 9. IPv6 路径与容器复验（P37）
+
+P37 在 `main@48d1e5a` 上补齐全链路的 IPv6 真实 TUN 验收，并在容器内复验。
+入口脚本：
+
+```sh
+# 宿主机（root，/dev/net/tun）
+sudo ./scripts/e2e-ipv6.sh
+
+# 容器（自动构建 scripts/container/ipv6-e2e.Dockerfile）
+sudo ./scripts/container-ipv6-e2e.sh
+```
+
+拓扑与 §1 相同，只把地址族换成 IPv6：
+
+```
+ping -6 fd00:198:18::1
+  -> 内核路由 -> TUN fwdst6 -> fwdstack-demo -> ICMPv6 echo reply
+UDPv6 datagram -> [fd00:198:18::1]:18081
+  -> TUN -> fwdstack-demo -> UDPv6 echo
+curl http://[fd00:198:18::1]:18080/<file>
+  -> TUN -> native TCPv6 -> 127.0.0.1:19000 (python http.server)
+```
+
+### 9.1 复验发现与修复
+
+复验发现 `cmd/fwdstack-demo` 仍是 IPv4-only：`-listen`/`-udp` 拒绝 IPv6 地址，
+`readLoop` 丢弃所有非 IPv4 包。`internal/icmp`、`internal/udp` 和
+`internal/tcpterm/native` 已能处理 IPv6，但真实 TUN 入口没有把它们接起来，
+因此此前的 IPv6 覆盖只到内存契约，无法在容器内跑通用户可见路径。
+
+P37 的修复：
+
+- `-listen`/`-udp` 接受 IPv4 或 IPv6，仍要求 UDP 地址与 listen 地址完全一致；
+- `readLoop` 接收 IPv6 单包，ICMPv4/ICMPv6 共用 handler，UDP 与 native TCP
+  继续按协议号分发；分片仍跳过（demo 不做重组）；
+- UDP 回显改为 `buildUDP`，按地址族生成 IPv4/IPv6 头与伪首部校验和；
+  IPv6 的零校验和编码为 `0xffff`；
+- 新增 `cmd/fwdstack-demo` 的 `TestBuildUDP`，覆盖双栈头、校验和、载荷和
+  地址族不匹配拒绝。
+
+### 9.2 容器环境与证据
+
+容器镜像由 `scripts/container/ipv6-e2e.Dockerfile` 构建：
+
+```dockerfile
+FROM golang:1.23-alpine
+RUN apk add --no-cache bash curl git iproute2 iputils python3
+```
+
+`scripts/container-ipv6-e2e.sh` 以
+`--device /dev/net/tun --cap-add NET_ADMIN` 启动，并显式设置
+`net.ipv6.conf.all.disable_ipv6=0`、`net.ipv6.conf.default.disable_ipv6=0`；
+宿主 Go module cache 只读挂载，避免容器重新下载依赖。
+
+P37 实跑环境与结果（2026-12-14）：
+
+| 项目 | 值 |
+|---|---|
+| 宿主 | Linux 5.15.0-139-generic x86_64，Go 1.23.1 |
+| 容器 | `fwdstack-ipv6-e2e:local`，镜像 ID `fca3fd2d3bcf`，303 MB |
+| 容器 Go | go1.23.12 linux/amd64 |
+| 容器内检查 | `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿 |
+| IPv6 契约 | `go test ./internal/contracts -run '^TestXplatIPv6' -v`：124 条 `--- PASS` |
+| ICMPv6 | `ping -6 -c 5`：5/5，丢包 0%，平均 0.074 ms |
+| UDPv6 | 5/5 原样回显，平均 0.108 ms |
+| TCPv6 小响应 | 36 字节逐字节一致 |
+| TCPv6 大响应 | 262144 字节逐字节一致，1.5 ms，约 1433 Mbit/s |
+| demo 统计 | `icmp_replies=5 udp_echoes=5 accepted=2 parse_errors=0` |
+| 基线 | [e2e-ipv6-baseline.json](e2e-ipv6-baseline.json) |
+
+同一脚本在宿主机（非容器）也通过：ICMPv6 5/5、UDPv6 5/5、TCPv6
+262144 字节一致，`parse_errors=0`。IPv4 路径用
+`scripts/e2e-product.sh` 回归，仍为 5/5、5/5、大小响应一致，说明双栈改动
+没有破坏原路径。
+
+容器共享宿主内核，因此这里验证的是 Linux TUN + IPv6 用户态数据面，不是
+macOS/Windows 原生 TUN，也不是生产网卡吞吐。ICMPv6/UDPv6/TCPv6 的跨 target
+契约仍见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9/§3.10。
 
 相关入口：[文档总索引](README.md)、[基准与门禁](benchmarks.md)、
 [混沌演练](CHAOS.md)、[GA 检查清单](GA-CHECKLIST.md)。

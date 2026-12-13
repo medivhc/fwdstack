@@ -7,6 +7,19 @@ versioning; dates are UTC.
 
 ### Added
 
+- P37 IPv6 数据面容器复验与修复：在 `main@48d1e5a` 上用
+  `fwdstack-ipv6-e2e:local`（`golang:1.23-alpine` + bash/curl/git/iproute2/
+  iputils/python3）复验。容器带 `/dev/net/tun`、`NET_ADMIN` 并显式启用 IPv6；
+  `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿，
+  `TestXplatIPv6*` 124 条 `--- PASS`。真实 TUN 路径为 ICMPv6 5/5、UDPv6 5/5、
+  TCPv6 小响应 36 字节与大响应 262144 字节逐字节一致，`parse_errors=0`。
+  复验发现 `cmd/fwdstack-demo` 仍是 IPv4-only，`-listen`/`-udp` 拒绝 IPv6 且
+  `readLoop` 丢弃非 IPv4 包；P37 让 demo 接受双栈地址、按协议号分发 ICMPv6/
+  UDPv6/TCPv6、用 `buildUDP` 生成 IPv4/IPv6 UDP 头与伪首部校验和，并新增
+  `TestBuildUDP`。新增 `scripts/e2e-ipv6.sh`、`scripts/container-ipv6-e2e.sh`
+  与 `scripts/container/ipv6-e2e.Dockerfile`；IPv4 `e2e-product.sh` 回归仍为
+  5/5、5/5、大小响应一致。方法与证据见 `docs/E2E.md` §9，参考基线为
+  `docs/e2e-ipv6-baseline.json`。
 - P36 IPv6 三平台矩阵复验：在 `origin/main@578ca14` 上重跑
   `TestXplatIPv6ProtocolMatrix`（10 用例 × 4 target = 40 叶子）、IPv6 三层
   （24 叶子）与扩展头（24 叶子），linux/darwin/android/windows 全部 PASS，并用
@@ -26,8 +39,7 @@ versioning; dates are UTC.
   邻接、同前缀多接口 metric/ifindex 决胜、Remove/Replace 回落、网关必须直连本
   接口、≤4 条小表线性路径与 1024 `/64` + 1 `/128` 的 0 分配；新增
   `BenchmarkForwardIPv6HostRouteMixed`（16/128/1024 条 `/64` 内嵌一条 `/128`），
-  命中主机路由仍为 0 B/op、0 allocs/op。
-- P35 IPv6 矩阵收口：`TestXplatIPv6ProtocolMatrix` 的 10 个用例（ICMPv6 3 /
+  命中主机路由仍为 0 B/op、0 allocs/op。- P35 IPv6 矩阵收口：`TestXplatIPv6ProtocolMatrix` 的 10 个用例（ICMPv6 3 /
   UDPv6 4 / TCPv6 3）在 linux/darwin/android/windows 四个 target 上精确齐全，
   `scripts/smoke-xplat.sh` 从“每协议 ≥2 条”收紧为每 target 精确计数（40 条
   叶子），并保留四个边界用例的逐 target 断言。`docs/CONTRACT-MATRIX.md` 新增

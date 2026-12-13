@@ -61,7 +61,10 @@ ls -l /dev/net/tun
 ```
 
 容器中运行时，需要把 `/dev/net/tun` 映射进去，并显式授予 `NET_ADMIN`；
-只加 `--cap-add NET_ADMIN` 但设备不存在仍然无法打开。
+只加 `--cap-add NET_ADMIN` 但设备不存在仍然无法打开。默认容器网络可能关闭
+IPv6，做 IPv6 TUN 验收时还要设置
+`net.ipv6.conf.all.disable_ipv6=0` 与 `net.ipv6.conf.default.disable_ipv6=0`，
+可参考 `scripts/container-ipv6-e2e.sh`。
 
 ## 3. 构建与自检
 

@@ -82,40 +82,63 @@ type udpTx struct {
 }
 
 func (t *udpTx) Send(payload []byte, src, dst netip.AddrPort) error {
-	raw, err := buildIPv4UDP(src, dst, payload)
+	raw, err := buildUDP(src, dst, payload)
 	if err != nil {
 		return err
 	}
 	return t.link.write(raw)
 }
 
-// buildIPv4UDP builds a complete IPv4/UDP packet with valid checksums.
-func buildIPv4UDP(src, dst netip.AddrPort, payload []byte) ([]byte, error) {
-	if !src.Addr().Is4() || !dst.Addr().Is4() {
-		return nil, errors.New("udp tx requires IPv4 addresses")
+// buildUDP builds a complete IPv4 or IPv6 UDP packet with valid checksums.
+// IPv6 requires a non-zero UDP checksum; a computed zero is encoded as 0xffff
+// on both families, matching the data-plane encoders under internal/udp.
+func buildUDP(src, dst netip.AddrPort, payload []byte) ([]byte, error) {
+	if !src.IsValid() || !dst.IsValid() || src.Port() == 0 || dst.Port() == 0 {
+		return nil, errors.New("udp tx requires valid source and destination addresses")
 	}
-	total := 20 + 8 + len(payload)
-	if total > 65535 {
+	if src.Addr().Is4() != dst.Addr().Is4() || src.Addr().Is6() != dst.Addr().Is6() {
+		return nil, errors.New("udp tx requires matching address families")
+	}
+	v6 := src.Addr().Is6()
+	ipHdr := 20
+	if v6 {
+		ipHdr = 40
+	}
+	total := ipHdr + 8 + len(payload)
+	if 8+len(payload) > 65535 || (!v6 && total > 65535) {
 		return nil, fmt.Errorf("udp payload too large: %d", len(payload))
 	}
 	b := make([]byte, total)
-	b[0] = 0x45
-	binary.BigEndian.PutUint16(b[2:4], uint16(total))
-	b[8] = 64
-	b[9] = 17
-	s4, d4 := src.Addr().As4(), dst.Addr().As4()
-	copy(b[12:16], s4[:])
-	copy(b[16:20], d4[:])
-	binary.BigEndian.PutUint16(b[20:22], src.Port())
-	binary.BigEndian.PutUint16(b[22:24], dst.Port())
-	binary.BigEndian.PutUint16(b[24:26], uint16(8+len(payload)))
-	copy(b[28:], payload)
-	ip.UpdateChecksum(b, ip.Info{Version: ip.V4, IHL: 20})
-	sum := ip.L4Checksum(src.Addr(), dst.Addr(), 17, b[20:])
-	if sum == 0 {
-		sum = 0xffff // IPv4 zero means "no checksum"; use the wire alternative.
+	if v6 {
+		b[0] = 0x60
+		binary.BigEndian.PutUint16(b[4:6], uint16(8+len(payload)))
+		b[6] = 17
+		b[7] = 64
+		s6, d6 := src.Addr().As16(), dst.Addr().As16()
+		copy(b[8:24], s6[:])
+		copy(b[24:40], d6[:])
+	} else {
+		b[0] = 0x45
+		binary.BigEndian.PutUint16(b[2:4], uint16(total))
+		b[8] = 64
+		b[9] = 17
+		s4, d4 := src.Addr().As4(), dst.Addr().As4()
+		copy(b[12:16], s4[:])
+		copy(b[16:20], d4[:])
 	}
-	binary.BigEndian.PutUint16(b[26:28], sum)
+	l4 := b[ipHdr:]
+	binary.BigEndian.PutUint16(l4[0:2], src.Port())
+	binary.BigEndian.PutUint16(l4[2:4], dst.Port())
+	binary.BigEndian.PutUint16(l4[4:6], uint16(8+len(payload)))
+	copy(l4[8:], payload)
+	sum := ip.L4Checksum(src.Addr(), dst.Addr(), 17, l4)
+	if sum == 0 {
+		sum = 0xffff // zero is illegal for IPv6; use the wire alternative.
+	}
+	binary.BigEndian.PutUint16(l4[6:8], sum)
+	if !v6 {
+		ip.UpdateChecksum(b, ip.Info{Version: ip.V4, IHL: 20})
+	}
 	return b, nil
 }
 
@@ -139,9 +162,6 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parse -listen: %w", err)
 	}
-	if !listenAddr.Addr().Is4() {
-		return fmt.Errorf("-listen must be IPv4: %s", listenAddr)
-	}
 	stackIP := listenAddr.Addr().Unmap()
 
 	var udpAddr netip.AddrPort
@@ -149,9 +169,6 @@ func run() error {
 		udpAddr, err = netip.ParseAddrPort(*udpAddrStr)
 		if err != nil {
 			return fmt.Errorf("parse -udp: %w", err)
-		}
-		if !udpAddr.Addr().Is4() {
-			return fmt.Errorf("-udp must be IPv4: %s", udpAddr)
 		}
 		if udpAddr.Addr().Unmap() != stackIP {
 			return fmt.Errorf("-udp address must match -listen address: %s vs %s", udpAddr.Addr(), stackIP)
@@ -265,12 +282,12 @@ func readLoop(dev tunio.Device, engine *native.Engine, icmpHandler icmp.Handler,
 				st.parseErrors.Add(1)
 				continue
 			}
-			if info.Version != ip.V4 || info.IsFrag {
+			if info.IsFrag {
 				// The demo advertises a 1500-byte MTU and does not reassemble.
 				continue
 			}
 			switch info.Proto {
-			case 1: // ICMPv4
+			case 1, 58: // ICMPv4 / ICMPv6
 				if !enableICMP || info.Dst.Unmap() != stackIP {
 					continue
 				}
