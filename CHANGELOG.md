@@ -7,19 +7,14 @@ versioning; dates are UTC.
 
 ### Added
 
-- P35 IPv6 矩阵收口：`TestXplatIPv6ProtocolMatrix` 的 10 个用例（ICMPv6 3 /
-  UDPv6 4 / TCPv6 3）在 linux/darwin/android/windows 四个 target 上精确齐全，
-  `scripts/smoke-xplat.sh` 从“每协议 ≥2 条”收紧为每 target 精确计数（40 条
-  叶子），并保留四个边界用例的逐 target 断言。`docs/CONTRACT-MATRIX.md` 新增
-  §3.9，逐用例标注 Linux **PASS**、macOS/Windows **PASS(SIM)** 与原生
-  **NATIVE-ONLY**，写明未原生验证原因（无 macOS runner、无树内 darwin TUN、
-  无 Windows runner/`wintun.dll`）；`docs/xplat-smoke.md` 同步 P35 复核状态。
-- P35 数据面基准复测：在 `origin/main@6d856f8` 上按 §22 的 6 条命令复跑 37 项，
-  每组 3 个干净轮次 × `-count=5`。`b936420..6d856f8` 只有文档变更，36 项在
-  -6.4%～+4.2% 内，无 >10% 回归；并发 TCP 631.7 ns/op 相对 P34 记录值 +20.9%，
-  但回到 P33 水平（+2.9%），判为基线离群值，不触发修复。转发/Lookup/扩展头
-  仍为 0 B/op、0 allocs/op，报文/TCP 分配路径与 §22.6 一致。
-  `docs/benchmarks.md` 新增 §23，原“相关报告与入口”顺延为 §24。
+- P34 IPv6/边缘加固：修正 IPv6 扩展头链上限，16 个扩展头仍能识别传输层，
+  17 个及以上继续返回 `ErrMalformed`；新增 `TestParseIPv6ExtensionChainBoundary`
+  与 `/128` 主机路由的 `TestLookupIPv6HostRoutes`。`docs/benchmarks.md` 新增
+  §23，补扩展头链深度 1/4/8/12/16 与 `/128` 主机路由 1/16/128/1024 条基准：
+  16 头为 140.50 ns（约 2.2 ns/头），1024 条 `/128` 为 109.30 ns，均
+  0 B/op、0 allocs/op；2 头对照 115.30 ns 与 §22.6 的 115.10 ns 对齐。
+  `docs/RELEASE.md` §1.3 记录 v1.1 候选后的加固范围，README 与 docs 索引同步；
+  `go build`、`go vet`、`go test ./...` 全绿。
 - P34 数据面基准复测：在 `origin/main@b936420` 上按“3 轮 × 每轮 `-count=5`”
   复跑全部 37 项数据面基准，并与 §21 的 P33 发布候选基线逐项对比。
   `bd450c0..b936420` 之间只有 IPv6 契约测试、跨平台冒烟脚本与文档变更，数据面
