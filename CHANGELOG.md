@@ -7,6 +7,13 @@ versioning; dates are UTC.
 
 ### Added
 
+- P30 IPv6 跨平台协议对照矩阵：新增
+  `internal/contracts/xplat_ipv6_matrix_test.go` 的
+  `TestXplatIPv6ProtocolMatrix`，把 P21 的 linux/darwin 归一化签名比对扩展到
+  ICMPv6（echo-reply、checksum-rejected）、UDPv6（datagram-roundtrip、
+  bad-checksum-rejected）、TCPv6（handshake-tuple、mss-segmentation），每协议
+  ≥2 用例、共 12 条 target 叶子，两侧签名逐字节一致；`docs/CONTRACT-MATRIX.md`
+  新增 §3.5 并补充矩阵行与测试入口。
 - P29 数据面转发路径 3×5 复测：在 `origin/main@1ff0f3c` 上按“3 轮 × 每轮
   `-count=5`”复测固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
   报文/TCP 与 IPv6 场景，逐项与 P27 对比；30 个对比项最大变慢 +3.8%，无
