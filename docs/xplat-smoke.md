@@ -13,7 +13,9 @@
 > 条 target 叶子；P35 把矩阵检查收紧为“每 target 精确 10 个用例”，逐用例标注
 > Linux/macOS/Windows 状态与未原生验证原因（见 CONTRACT-MATRIX.md §3.9）；
 > P36 在 `main@578ca14` 上复验该矩阵，40/24/24 条叶子全部 PASS，并记录环境、
-> 命令与日志路径（CONTRACT-MATRIX.md §3.10）。本文
+> 命令与日志路径（CONTRACT-MATRIX.md §3.10）；P39 在 `main@91fc152` 上复核
+> 四 target 矩阵、三层、扩展头（40/24/24）与四目标交叉编译，结论不变，并把
+> 脚本输出片段同步到当前措辞。本文
 > 把数据面在四个平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机
 > （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
@@ -40,7 +42,7 @@
 - **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
 - **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
 
-当前验证状态总览（P36 复验，2026-12-13）：
+当前验证状态总览（P39 复核，2026-12-14，`main@91fc152`；矩阵形态与 P36 相同）：
 
 | 平台 | L1 构建/单测 | L2 平台身份 | L3 契约矩阵 | L4 适配层 | L5 真实设备 | L6 交叉编译 |
 |---|---|---|---|---|---|---|
@@ -64,18 +66,24 @@ target（40/40），三层为 6/6 每 target（24/24），扩展头为 6/6 每 t
 证据文件为 `out/p36-matrix/`（被 git 忽略），命令与逐 target 叶子数见
 [CONTRACT-MATRIX.md §3.10](CONTRACT-MATRIX.md#310-p36-ipv6-三平台矩阵复验2026-12-13)。
 
+P39 复核（`main@91fc152`，2026-12-14）在 P37/P38 合并后重跑同一清单：P37 只改
+路由索引，P38 只改 UDP 基准/UDP 契约（IPv4 协议矩阵因此增加 UDP 长度/填充
+用例），四 target IPv6 矩阵、三层和扩展头仍为 40/24/24，`smoke-xplat.sh`
+仍完成四目标交叉编译与产物身份校验。复核命令、环境和输出见 §4.4；真实 TUN
+用例本次未复跑（当前环境为普通用户），沿用 §4 的 P26 记录。
+
 ## 2. 环境与通用命令
 
-本机记录（2026-12-13，P26 复核）：
+本机记录（P26 首次记录，P39 复核沿用同一主机）：
 
 | 项 | 值 |
 |---|---|
 | 主机 / 内核 | `xc-pc-linux` / `Linux 5.15.0-139-generic` |
 | 架构 / Go | `linux/amd64` / `go1.23.1` |
 | cgo | `CGO_ENABLED=0`（发布冒烟要求 cgo=false） |
-| 权限 | root，`/dev/net/tun` 存在 |
+| 权限 | P26：root，`/dev/net/tun` 存在；P39：普通用户 `appen`，只跑免 root 用例 |
 | 基础工具 | `ip`、`ping`、`curl`、`python3`、`sha256sum` 均可用 |
-| 基线 | `origin/main@cb01d46`（工作区仅含本文档改动） |
+| 基线 | P39：`origin/main@91fc152`；P26：`origin/main@cb01d46` |
 
 通用入口（在仓库根目录执行；Go 不在 PATH 时先 `export PATH=/usr/local/go/bin:$PATH`）：
 
@@ -111,7 +119,7 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-04b | L3 | ICMPv6/UDPv6/TCPv6 三层 xplat（P33） | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` | linux/darwin/android/windows × 3 层 × 2 条 = 24 条 IPv6 叶子全部 PASS | **PASS**（24/24） |
 | LX-04c | L3 | IPv6 扩展头 xplat（P30/P32/P33） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin/android/windows × 6 条 = 24 条叶子全部 PASS | **PASS**（24/24） |
 | LX-04d | L3 | IPv6 四平台对照矩阵（P33） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | linux/darwin/android/windows × 10 个用例 = 40 条叶子全部 PASS，四侧签名一致 | **PASS**（40/40） |
-| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（170 个 RUN 节点） |
+| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（11 个顶层用例 / 208 个 RUN 节点，P39 复核） |
 | LX-06 | L4 | Wintun/Tundev 共享封装 | `go test ./internal/wintun ./internal/tunio/tundev -run TestContract -count=1 -v` | 包边界、ring 容量、Android fd 重建/超长包用例 PASS | **PASS**（4 个用例） |
 | LX-07 | L5 | 真实 TUN ICMP | `sudo ./scripts/e2e-product.sh`（先单独看 ICMP 段） | `ping -c 5` 退出 0、丢包 0%、收到 5 个 reply | **PASS**（5/5，RTT 0.06 ms） |
 | LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
@@ -224,10 +232,12 @@ AND-03 的 android target 与 darwin 一样没有 virtio-net headroom，但保�
 `VpnService.establish()`、`protect()` 配对与网络重建后 `ReplaceFD` 仍按
 [PLATFORMS.md](PLATFORMS.md) §4 的设备清单执行，不能用模拟 target 代替。
 
-## 4. 本机实跑结果（Linux / 2026-12-13）
+## 4. 本机实跑结果（Linux）
 
-分支与基线：`p26-xplat-smoke`，基于 `origin/main@cb01d46`；除本文档与
-`scripts/smoke-xplat.sh` 外无生产代码改动。数据面用例在 P22 合入后的树上重跑。
+P26 在 `origin/main@cb01d46` 上完成了下表全部用例；P39 在
+`origin/main@91fc152` 上复跑了免 root 的 LX-01–LX-06、LX-11–LX-13，结果一致
+（LX-05 的 RUN 节点数从 170 增至 208）。真实 TUN 的 LX-07–LX-10 仍为 P26 在
+root 环境下的记录，P39 未复跑。
 
 | 用例 | 结果 | 关键证据 |
 |---|---|---|
@@ -238,7 +248,7 @@ AND-03 的 android target 与 darwin 一样没有 virtio-net headroom，但保�
 | LX-04b | PASS | 24/24 叶子：linux/darwin/android/windows × ICMPv6/UDPv6/TCPv6 × 2 |
 | LX-04c | PASS | 24/24 叶子：linux/darwin/android/windows × 扩展头 6 条 |
 | LX-04d | PASS | 40/40 叶子：linux/darwin/android/windows × (ICMPv6 3 + UDPv6 4 + TCPv6 3) |
-| LX-05 | PASS | 11 个顶层用例 PASS，`-v` 输出 170 个 RUN 节点 |
+| LX-05 | PASS | 11 个顶层用例 PASS；`-v` 输出 P26 为 170、P39 为 208 个 RUN 节点 |
 | LX-06 | PASS | `TestContractWintunPacketAndRingBoundaries` + 3 个 tundev 用例 PASS |
 | LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.074 ms` |
 | LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.055 ms` |
@@ -248,7 +258,7 @@ AND-03 的 android target 与 darwin 一样没有 virtio-net headroom，但保�
 | LX-12 | PASS | `backend identity OK (linux/amd64, cgo=false)`；身份字段与 `go env` 及 LX-03 一致 |
 | LX-13 | PASS | `host binary and config validation OK (fwdstack 0.7.0-dev …)`；非法网关地址族被拒 |
 
-真实 TUN 基线（本次写入 `/tmp`，未覆盖仓库内
+真实 TUN 基线（P26 本次写入 `/tmp`，未覆盖仓库内
 [docs/e2e-baseline.json](e2e-baseline.json)）：
 
 ```json
@@ -262,7 +272,7 @@ AND-03 的 android target 与 darwin 一样没有 virtio-net headroom，但保�
 }
 ```
 
-`smoke-xplat.sh` 的结尾输出：
+P26 当时 `smoke-xplat.sh` 的结尾输出（历史记录）：
 
 ```text
 smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)
@@ -273,6 +283,8 @@ smoke-xplat: backend identity OK (linux/amd64, cgo=false)
 smoke-xplat: host binary and config validation OK (fwdstack 0.7.0-dev (commit none, built unknown))
 smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64)
 ```
+
+P39 起脚本已把 IPv6 断言扩到四 target，结尾输出以 §4.4 为准。
 
 ### 4.1 P28 macOS 冒烟扩展实跑（Linux 本机 / 2026-12-13）
 
@@ -325,7 +337,8 @@ linux/darwin/android，并新增 `UDPv6/zero-checksum-rejected` 与
 | AND-06 | PASS | `cross-check.sh` 的 android/arm64 build 与测试二进制编译通过 |
 | MAC-13 | PASS | darwin target 下 UDPv6 零校验和、TCPv6 坏校验和均被拒绝，签名与 linux/android 一致 |
 
-本机 `smoke-xplat.sh` 新增/更新段落输出：
+本机 `smoke-xplat.sh` 新增/更新段落输出（P32 当时的措辞；P39 已改为四 target
+精确计数，当前输出见 §4.4）：
 
 ```text
 smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android)
@@ -356,7 +369,8 @@ Android 设备端仍未执行：真实 `VpnService.establish()`、`protect()` �
 | AND-03 | PASS | android target 10/10 用例、40/40 叶子；新增 packet-too-big 与 bad-length 的 android 签名与另外三侧一致 |
 | WIN-03 | PASS | windows target 10/10 用例、40/40 叶子；Wintun 无 headroom 路径与 darwin 签名一致 |
 
-本机 `smoke-xplat.sh` 新增/更新段落输出：
+本机 `smoke-xplat.sh` 新增/更新段落输出（P33 当时的措辞；P39 的矩阵结论行已
+改为 `10 cases x 4 targets = 40 leaves`，见 §4.4）：
 
 ```text
 smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android+windows)
@@ -368,7 +382,63 @@ smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/
 Windows 原生 Wintun 收发与 Android 设备端 VpnService 仍未在本机执行，按 §5
 在对应 runner/设备补跑。
 
+### 4.4 P39 免 root 复核（Linux 本机 / 2026-12-14）
+
+分支：`p39-docs-iteration`，基于 `origin/main@91fc152`；只改文档，无生产代码
+改动。当前用户为普通用户 `appen`，未执行需要 root 的真实 TUN 用例；可离线
+执行的构建、测试、四目标交叉编译、混沌演练和发布归档全部通过。
+
+执行命令：
+
+```sh
+gofmt -l .
+CGO_ENABLED=0 go build ./...
+CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=0 go test ./... -count=1
+go test ./internal/contracts -run Xplat -count=1 -v
+./scripts/smoke-xplat.sh
+./scripts/chaos-drill.sh
+./scripts/release.sh 0.7.0 /tmp/p39-dist
+```
+
+| 检查 | 结果 | 关键证据 |
+|---|---|---|
+| gofmt | PASS | 无输出 |
+| build / vet | PASS | 无错误输出 |
+| 全量测试 | PASS | 所有包 `ok`，无 FAIL |
+| xplat 矩阵 | PASS | 11 个顶层用例，208 个 RUN 节点 |
+| `smoke-xplat.sh` | PASS | 退出码 0；40/24/24 条叶子；四目标交叉编译与产物身份通过 |
+| `chaos-drill.sh` | PASS | 确定性断连/抖动/磁盘满与 trace 回退全部 PASS |
+| `release.sh` | PASS | 生成 `fwdstack-0.7.0-linux-amd64.tar.gz` 与 `.sha256`，解包后 `-version` 为 `fwdstack 0.7.0 (commit 91fc152, built …)` |
+
+`smoke-xplat.sh` 当前的关键输出：
+
+```text
+smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)
+smoke-xplat: IPv6 profile matrix OK (10 cases x 4 targets = 40 leaves)
+smoke-xplat: darwin/arm64 binary identity OK
+smoke-xplat: darwin/amd64 binary identity OK
+smoke-xplat: android/arm64 binary identity OK
+smoke-xplat: android contracts compile OK
+smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)
+smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android+windows)
+smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin+android+windows)
+smoke-xplat: VERSION=0.7.0
+smoke-xplat: backend identity OK (linux/amd64, cgo=false)
+smoke-xplat: host binary and config validation OK (fwdstack 0.7.0-dev (commit none, built unknown))
+smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/amd64)
+```
+
+已知限制（P39 未改变）：
+
+- macOS/Windows/Android 侧仍是 Linux 上的模拟 target，原生执行保持
+  **NATIVE-ONLY**；没有新增 macOS/Windows runner 或 Android 设备证据。
+- 真实 TUN 三路径（LX-07–LX-10）和 `release-e2e.sh` 需要 root，本次未复跑。
+- 性能门禁和基准数字随机器负载变化；本次只确认功能与契约，不刷新基准表。
+
 ## 5. 未在本机执行的项目
+
+P39 补跑了全部免 root 的 Linux 用例；仍未执行的项目与原因如下（结论未变）：
 
 | 项目 | 原因 | 补跑位置 / 方式 |
 |---|---|---|
@@ -383,6 +453,8 @@ Windows 原生 Wintun 收发与 Android 设备端 VpnService 仍未在本机执�
 
 - 新增平台或适配层时，先补本清单的行，再补测试；文档中的命令必须能在当前
   仓库直接执行。
+- 每次复验都要记录日期、基线 commit、运行用户/权限和命令；脚本输出措辞变化时，
+  同步更新本页的“当前输出”片段，历史片段保留并标注时点。
 - 任何 **NATIVE-ONLY** 用例在目标平台失败，都应附上 GOOS/GOARCH、内核或
   Windows 版本、Go 版本、命令和完整错误文本。
 - 真实 TUN/Wintun 的结果只用于路径与内容正确性，不作为吞吐承诺；数字随共享
