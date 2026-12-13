@@ -462,6 +462,176 @@ func TestLookupIPv6HostRoutes(t *testing.T) {
 	}
 }
 
+// TestLookupIPv6HostRouteEdges covers the /128 cases that are easy to get
+// wrong once host routes meet broader prefixes: longest-prefix precedence,
+// address boundaries, duplicate host routes, control-plane transitions,
+// gateway resolution and the small-table linear path.
+func TestLookupIPv6HostRouteEdges(t *testing.T) {
+	mustAdd := func(t *testing.T, tbl Table, routes ...Route) {
+		t.Helper()
+		for _, rt := range routes {
+			if err := tbl.Add(rt); err != nil {
+				t.Fatalf("Add(%+v): %v", rt, err)
+			}
+		}
+	}
+	lookup := func(t *testing.T, tbl Table, addr string, wantIf int, wantBits int) {
+		t.Helper()
+		got, ok := tbl.Lookup(netip.MustParseAddr(addr))
+		if !ok {
+			t.Fatalf("Lookup(%s) failed", addr)
+		}
+		if got.IfIndex != wantIf || got.Dst.Bits() != wantBits {
+			t.Fatalf("Lookup(%s) = if%d /%d, want if%d /%d",
+				addr, got.IfIndex, got.Dst.Bits(), wantIf, wantBits)
+		}
+	}
+
+	t.Run("longest-prefix", func(t *testing.T) {
+		tbl := New()
+		mustAdd(t, tbl,
+			r("::/0", "", "", 1, 0),
+			r("2001:db8::/32", "", "", 2, 0),
+			r("2001:db8:1::/64", "", "", 3, 0),
+			r("2001:db8:1::5/128", "", "", 4, 0),
+		)
+		lookup(t, tbl, "::", 1, 0)
+		lookup(t, tbl, "2001:db8:2::1", 2, 32)
+		lookup(t, tbl, "2001:db8:1::6", 3, 64)
+		lookup(t, tbl, "2001:db8:1::5", 4, 128)
+	})
+
+	t.Run("address-boundaries", func(t *testing.T) {
+		tbl := New()
+		mustAdd(t, tbl,
+			r("::/0", "", "", 1, 0),
+			r("::/128", "", "", 2, 0),
+			r("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128", "", "", 3, 0),
+			r("fe80::/10", "", "", 4, 0),
+			r("fe80::1/128", "", "", 5, 0),
+		)
+		lookup(t, tbl, "::", 2, 128)
+		lookup(t, tbl, "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 3, 128)
+		lookup(t, tbl, "fe80::1", 5, 128)
+		lookup(t, tbl, "fe80::2", 4, 10)
+		lookup(t, tbl, "2001:db8::1", 1, 0)
+		// A /128 must not act as a /127: the neighbour stays on the /10.
+		lookup(t, tbl, "fe80::0", 4, 10)
+	})
+
+	t.Run("adjacent-127-and-128", func(t *testing.T) {
+		tbl := New()
+		mustAdd(t, tbl,
+			r("2001:db8:2::/64", "", "", 1, 0),
+			r("2001:db8:2::2/127", "", "", 2, 0),
+			r("2001:db8:2::3/128", "", "", 3, 0),
+		)
+		lookup(t, tbl, "2001:db8:2::1", 1, 64)
+		lookup(t, tbl, "2001:db8:2::2", 2, 127)
+		lookup(t, tbl, "2001:db8:2::3", 3, 128)
+	})
+
+	t.Run("duplicate-host-routes", func(t *testing.T) {
+		tbl := New()
+		host := "2001:db8:3::7/128"
+		mustAdd(t, tbl,
+			r(host, "", "", 2, 10),
+			r(host, "", "", 1, 10),
+		)
+		// Equal metric: the lower interface index wins.
+		lookup(t, tbl, "2001:db8:3::7", 1, 128)
+		mustAdd(t, tbl, r(host, "", "", 3, 5))
+		lookup(t, tbl, "2001:db8:3::7", 3, 128)
+		if err := tbl.Replace(r(host, "", "", 3, 50)); err != nil {
+			t.Fatalf("Replace(%s): %v", host, err)
+		}
+		// The replaced metric loses to the untouched equal-prefix route.
+		lookup(t, tbl, "2001:db8:3::7", 1, 128)
+	})
+
+	t.Run("transitions", func(t *testing.T) {
+		tbl := New()
+		mustAdd(t, tbl,
+			r("2001:db8:4::/64", "", "", 1, 0),
+			r("2001:db8:4::9/128", "", "", 2, 0),
+		)
+		lookup(t, tbl, "2001:db8:4::9", 2, 128)
+		if !tbl.Remove(netip.MustParsePrefix("2001:db8:4::9/128"), 2) {
+			t.Fatal("Remove(/128) failed")
+		}
+		lookup(t, tbl, "2001:db8:4::9", 1, 64)
+		mustAdd(t, tbl, r("2001:db8:4::9/128", "2001:db8:4::1", "", 1, 0))
+		got, ok := tbl.Lookup(netip.MustParseAddr("2001:db8:4::9"))
+		if !ok || got.IfIndex != 1 || !got.Gateway.IsValid() {
+			t.Fatalf("re-added /128 = %+v, %v; want if1 via gateway", got, ok)
+		}
+	})
+
+	t.Run("gateway-resolution", func(t *testing.T) {
+		tbl := New()
+		mustAdd(t, tbl,
+			r("2001:db8:5::/64", "", "", 1, 10),
+			r("2001:db8:6::5/128", "2001:db8:5::1", "", 1, 10),
+		)
+		got, ok := tbl.Lookup(netip.MustParseAddr("2001:db8:6::5"))
+		if !ok || got.Gateway.String() != "2001:db8:5::1" {
+			t.Fatalf("host route via direct /64 = %+v, %v", got, ok)
+		}
+		// The lower-metric host route wins but its gateway is not direct on
+		// its own interface, so the lookup must miss rather than leak across
+		// interfaces.
+		mustAdd(t, tbl, r("2001:db8:6::5/128", "2001:db8:5::1", "", 2, 0))
+		if _, ok := tbl.Lookup(netip.MustParseAddr("2001:db8:6::5")); ok {
+			t.Fatal("host route matched with a gateway that is not direct on its interface")
+		}
+		// Making the gateway's prefix direct on if2 restores the host route.
+		mustAdd(t, tbl, r("2001:db8:5::/64", "", "", 2, 0))
+		got, ok = tbl.Lookup(netip.MustParseAddr("2001:db8:6::5"))
+		if !ok || got.IfIndex != 2 {
+			t.Fatalf("host route after direct if2 = %+v, %v; want if2", got, ok)
+		}
+	})
+
+	t.Run("small-table-linear-path", func(t *testing.T) {
+		tbl := New()
+		mustAdd(t, tbl,
+			r("2001:db8:7::/64", "", "", 1, 0),
+			r("2001:db8:7::1/128", "", "", 2, 0),
+		)
+		lookup(t, tbl, "2001:db8:7::1", 2, 128)
+		lookup(t, tbl, "2001:db8:7::2", 1, 64)
+		if _, ok := tbl.Lookup(netip.MustParseAddr("2001:db9::1")); ok {
+			t.Fatal("small-table /128 lookup matched an unrelated address")
+		}
+	})
+
+	t.Run("mixed-zero-allocs", func(t *testing.T) {
+		tbl := New()
+		for i := 0; i < 1024; i++ {
+			addr := netip.AddrFrom16([16]byte{
+				0x20, 0x01, 0x0d, 0xb8,
+				byte(i >> 8), byte(i), 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0,
+			})
+			mustAdd(t, tbl, Route{Dst: netip.PrefixFrom(addr, 64), IfIndex: 1, Metric: 10})
+		}
+		host := netip.MustParseAddr("2001:db8:1::5")
+		mustAdd(t, tbl, Route{Dst: netip.PrefixFrom(host, 128), IfIndex: 2, Metric: 0})
+		neighbour := netip.MustParseAddr("2001:db8:1::6")
+		allocs := testing.AllocsPerRun(1000, func() {
+			if _, ok := tbl.Lookup(host); !ok {
+				t.Fatal("host lookup failed")
+			}
+			if _, ok := tbl.Lookup(neighbour); !ok {
+				t.Fatal("neighbour lookup failed")
+			}
+		})
+		if allocs != 0 {
+			t.Fatalf("mixed /64+/128 Lookup allocated %.2f objects per call, want 0", allocs)
+		}
+	})
+}
+
 // BenchmarkLookupIPv6 isolates the 128-bit longest-prefix lookup so the index
 // cost can be compared with BenchmarkLookup and across rule counts. Every rule
 // is a /64; the target is the last rule, matching the forwarding benchmark.

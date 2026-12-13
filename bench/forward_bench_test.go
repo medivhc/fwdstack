@@ -450,6 +450,62 @@ func forwardBenchTableV6Host(tb testing.TB, rules int) (route.Table, netip.Addr)
 	return tbl, last
 }
 
+// forwardBenchTableV6Mixed builds rules /64 routes plus one overlapping /128
+// host route. The packet targets the host route, so the lookup must prefer the
+// longer prefix even though the /64 index entry also contains it.
+func forwardBenchTableV6Mixed(tb testing.TB, rules int) (route.Table, netip.Addr) {
+	tb.Helper()
+	tbl := route.New()
+	for i := 0; i < rules; i++ {
+		addr := netip.AddrFrom16([16]byte{
+			0x20, 0x01, 0x0d, 0xb8,
+			byte(i >> 8), byte(i), 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+		})
+		r := route.Route{
+			Dst:     netip.PrefixFrom(addr, 64),
+			IfIndex: 1,
+			Metric:  10,
+		}
+		if err := tbl.Add(r); err != nil {
+			tb.Fatalf("Add(%v): %v", r, err)
+		}
+	}
+	host := netip.MustParseAddr("2001:db8::1")
+	r := route.Route{Dst: netip.PrefixFrom(host, 128), IfIndex: 2, Metric: 0}
+	if err := tbl.Add(r); err != nil {
+		tb.Fatalf("Add(%v): %v", r, err)
+	}
+	return tbl, host
+}
+
+// BenchmarkForwardIPv6HostRouteMixed measures longest-prefix selection when a
+// /128 host route overlaps a table of /64 rules. It complements the all-/128
+// case and checks that the host route wins without a linear scan.
+func BenchmarkForwardIPv6HostRouteMixed(b *testing.B) {
+	for _, rules := range []int{16, 128, 1024} {
+		rules := rules
+		b.Run(fmt.Sprintf("rules=%d", rules), func(b *testing.B) {
+			tbl, dst := forwardBenchTableV6Mixed(b, rules)
+			base := forwardBenchPacketV6(b, dst)
+			want, ok := tbl.Lookup(dst)
+			if !ok || want.Dst.Bits() != 128 || want.IfIndex != 2 {
+				b.Fatalf("Lookup(%v) = %+v, %v; want /128 dev 2", dst, want, ok)
+			}
+			pkt := base.Clone(nil)
+
+			b.SetBytes(int64(base.Len))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if !forwardBenchStepV6(pkt, tbl, want) {
+					b.Fatal("forwarding decision failed")
+				}
+			}
+		})
+	}
+}
+
 // BenchmarkForwardIPv6HostRoute measures longest-prefix lookup when every rule
 // is a /128 host route. It complements BenchmarkForwardIPv6Scaling (/64) and
 // checks that the edge prefix length does not introduce a linear scan or
