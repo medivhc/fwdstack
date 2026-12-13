@@ -254,7 +254,7 @@ P39 的真实 TUN 数字与命令见 §4.4；下表保留 P26 的原始证据。
 | LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.055 ms` |
 | LX-09 | PASS | TCP `small=40 B`、`large=262144 B`、`sha256=729b6981…6a7e421`、`2097.152 Mb/s` |
 | LX-10 | PASS | demo stats：`accepted=2 icmp_replies=5 udp_echoes=5 parse_errors=0 dropped=0` |
-| LX-11 | PASS | windows/amd64、android/arm64、darwin/arm64 的 build 与测试二进制编译全部通过 |
+| LX-11 | PASS | windows/amd64、android/arm64、darwin/arm64、darwin/amd64 的 build 与测试二进制编译全部通过 |
 | LX-12 | PASS | `backend identity OK (linux/amd64, cgo=false)`；身份字段与 `go env` 及 LX-03 一致 |
 | LX-13 | PASS | `host binary and config validation OK (fwdstack 0.7.0-dev …)`；非法网关地址族被拒 |
 
