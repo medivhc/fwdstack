@@ -1,6 +1,7 @@
 # fwdstack 文档索引
 
-> 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明。
+> 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明；
+> P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -11,6 +12,7 @@
 | [../README.md](../README.md) | 产品定位、当前能力矩阵、快速开始与已知限制 |
 | [INSTALL.md](INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
+| [api-contract.md](api-contract.md) | 核心 API 端点表、退出码、输出流向、配置严格性与兼容规则 |
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
 | [PLATFORMS.md](PLATFORMS.md) | Linux/Windows/Android 平台矩阵、Wintun/VpnService fd 接入、路径/权限/信号差异 |
