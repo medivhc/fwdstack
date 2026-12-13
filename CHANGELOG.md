@@ -7,6 +7,11 @@ versioning; dates are UTC.
 
 ### Added
 
+- P21 ICMP/UDP/TCP 跨平台对照矩阵：新增 `TestXplatProtocolMatrix`，每个协议
+  ≥2 个对照用例（ICMP echo/fragment、UDP roundtrip/malformed、TCP
+  handshake/MSS），在 linux（10 B virtio-net headroom）与 darwin（无 headroom）
+  下各跑一次并比较归一化签名，两侧必须完全一致；`docs/CONTRACT-MATRIX.md`
+  增补对照矩阵表、签名示例与运行方式。
 - P21 跨平台冒烟清单：新增 `docs/xplat-smoke.md`，按 Linux/macOS/Windows
   分层列出构建、平台身份、ICMP/UDP/TCP 契约、适配层、真实 TUN/Wintun 与目标
   编译用例，记录 Linux 本机（root + `/dev/net/tun`）全部通过的结果，并明确
