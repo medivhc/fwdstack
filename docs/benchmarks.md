@@ -5,7 +5,8 @@
 > P8 增加转发规则规模与并发梯度、P12 把时间门禁改为可缩放的相对预算、
 > P13 做全矩阵复测并复核门禁余量，同时补 Windows/Android 适配层契约测试；
 > P17 复跑全矩阵与 xplat smoke，并按本次实测校准三个性能门禁的参考值与
-> 分配预算；P20 把 `route.Lookup` 改为最长前缀索引并做前后对比。
+> 分配预算；P20 把 `route.Lookup` 改为最长前缀索引并做前后对比；P24 复跑
+> IPv4 并补齐 IPv6 转发、并发梯度与纯 Lookup 基准。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -1331,11 +1332,127 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
 - 尚未实现每流路由缓存；路由表变更仍会重建整份快照，控制面高频更新不在本轮
   优化范围。规则数继续增大时，索引内存约为每条路由一个 map 项加一个前缀长度。
 - IPv4 与 IPv6 共用同一套索引，探测时跳过超过地址族位数的长度；IPv6 专项
-  规模基准仍可在后续补充。
+  规模与并发基准已在 P24 补齐，见 §14。
 - 本轮不改 `TestPerformanceGate` 的任何参考值或预算；`BenchmarkForwardIPv4Scaling`
   仍不属于自动门禁，P17 的门禁结论不变。
 
-## 14. 相关报告与入口
+## 14. P24 并行基准复跑（含 IPv6，2026-12-13）
+
+> 本节在 `main@ee72d1f`（已合入 P20 路由索引与 P22 IPv6 契约）上复跑转发决策
+> 基准，并新增 IPv6/UDP 规则规模、20-worker 并发梯度和纯 Lookup 微基准。
+> 生产代码未改；只增加 `BenchmarkForwardIPv6Scaling` 与 `BenchmarkLookupIPv6`，
+> 用同一套固定亲和性方法检查 IPv4 是否回退、IPv6 是否与 IPv4 同量级。
+
+### 14.1 新增用例
+
+- `BenchmarkForwardIPv6Scaling`：构造 1/16/128/1024 条互不重叠的 `/64` 路由
+  （`2001:db8::/32` 内），解析 1268 B IPv6/UDP 包（40 B IP + 8 B UDP +
+  1200 B payload）、hop limit 减一、最长前缀查找；IPv6 没有头部校验和。
+- `BenchmarkLookupIPv6`：只测 128 位最长前缀查找，排除解析与包构造，便于与
+  P20 的 `BenchmarkLookup` 直接对照。
+- 两个用例都复用与 IPv4 相同的 worker 模型：每个 worker 独占包缓冲、共享
+  只读路由快照，读路径保持 0 B/op、0 allocs/op。
+
+### 14.2 环境与复现
+
+环境同 §2/§12：i7-12700、20 vCPU、Linux amd64、go1.23.1。最终采数期间
+`/proc/loadavg` 在 3.1–9.1 之间波动；一次 20-worker 运行发生在 loadavg 24
+（其他并行任务），已丢弃并复跑。所有组固定 CPU 亲和性与 `GOMAXPROCS`，
+`-benchtime=1s -count=5` 取中位数。
+
+```sh
+# 固定单核：IPv4 + IPv6，1/16/128/1024 条规则
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(1|16|128|1024)/workers=1$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 20 worker：16/1024 条规则，两种地址族
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(16|1024)/workers=20$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# IPv6 并发梯度：1024 条规则，workers=1/2/4/8/16/20
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench '^BenchmarkForwardIPv6Scaling/rules=1024/' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 纯 Lookup：IPv4 与 IPv6
+GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
+  -bench '^BenchmarkLookup' -benchmem -benchtime=1s -count=5
+```
+
+### 14.3 固定单核结果
+
+`workers=1`、5 轮中位数；括号内为相对 P20 同项 IPv4 数字的变化：
+
+| 规则数 | IPv4 ns/op | IPv4 吞吐 | IPv6 ns/op | IPv6 吞吐 | IPv6 vs IPv4 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 80.75 (+0.4%) | 15,206.8 MB/s | 78.06 | 15,987.8 MB/s | 0.97x |
+| 16 | 106.10 (+1.3%) | 11,568.6 MB/s | 108.30 | 11,525.7 MB/s | 1.02x |
+| 128 | 104.80 (-0.2%) | 11,722.1 MB/s | 107.10 | 11,652.3 MB/s | 1.02x |
+| 1024 | 104.60 (+0.3%) | 11,738.9 MB/s | 106.20 | 11,746.2 MB/s | 1.02x |
+
+IPv4 四项相对 P20 均在 1.3% 以内，说明 P20 合并后的索引没有回退。IPv6 在
+16 条以上规则时稳定在约 106–108 ns，仅比 IPv4 高约 2%；1 条规则时
+`smallIndexThreshold` 走线性路径，IPv6 略快属于噪声。
+
+### 14.4 20 worker 结果
+
+| 规则数 | IPv4 ns/op | IPv4 聚合吞吐 | IPv6 ns/op | IPv6 聚合吞吐 | IPv6 vs IPv4 |
+|---:|---:|---:|---:|---:|---:|
+| 16 | 5.92 | 207,247.3 MB/s | 6.33 | 197,299.9 MB/s | 1.07x |
+| 1024 | 6.13 | 200,195.3 MB/s | 6.47 | 192,992.2 MB/s | 1.06x |
+
+P20 同项 IPv4 为 5.84/6.07 ns，当前 5.92/6.13 ns，回退在 1.4% 以内，仍在
+噪声与共享机频率波动范围内。IPv6 的 20-worker 聚合吞吐约 193–197 GB/s，
+与 IPv4 的 200–207 GB/s 同量级；两种地址族在 1024 条规则下都没有出现
+“规则数越多越慢”的线性扫描特征。
+
+### 14.5 IPv6 并发梯度（1024 条规则）
+
+`ns/op` 是 20 worker 内部的墙钟均值，吞吐为聚合值：
+
+| workers | ns/op | 聚合吞吐 | 相对 1 worker |
+|---:|---:|---:|---:|
+| 1 | 66.71 | 18,708.7 MB/s | 1.00x |
+| 2 | 33.44 | 37,323.7 MB/s | 2.00x |
+| 4 | 16.95 | 73,612.7 MB/s | 3.94x |
+| 8 | 9.02 | 138,383.1 MB/s | 7.40x |
+| 16 | 6.76 | 184,483.2 MB/s | 9.87x |
+| 20 | 6.15 | 202,972.2 MB/s | 10.85x |
+
+1 worker 的 66.71 ns 与固定单核的 106.20 ns 不同：前者允许在 0–19 号核间
+调度，后者固定在 CPU 19；这与 §3.1/§12 的对照关系一致。8 worker 之后
+每 worker 的墙钟均值已接近共享缓存/内存带宽极限，继续加 worker 的收益递减。
+
+### 14.6 纯 Lookup 微基准
+
+5 轮中位数；全部 0 B/op、0 allocs/op：
+
+| 规则数 | IPv4 ns/op | IPv6 ns/op |
+|---:|---:|---:|
+| 1 | 26.24 | 25.68 |
+| 16 | 51.39 | 54.23 |
+| 128 | 51.33 | 53.99 |
+| 1024 | 51.99 | 53.49 |
+
+超过 `smallIndexThreshold` 后，查找成本由“出现过的前缀长度数”决定，而不是
+规则总数；本 fixture 只有一个 `/64` 长度，所以 16/128/1024 条规则基本持平。
+IPv6 的 128 位掩码与 map key 比 IPv4 多几个字节，纯查找慢约 4%，但仍稳定在
+约 54 ns。
+
+### 14.7 结论与边界
+
+- IPv4 转发决策在 P20 合并后无 >5% 回退；1024 条规则、1 worker 为 104.6 ns，
+  与 P20 的 104.3 ns 持平。
+- IPv6 与 IPv4 同量级：固定单核 106.2 ns，20 worker 聚合 193 GB/s；路由索引
+  对 128 位前缀同样有效。
+- 本轮 fixture 只覆盖 IPv6/UDP 单包转发，不含扩展头、分片、ICMPv6 或 TCPv6
+  吞吐；这些语义由 P22 的契约测试覆盖，不在这里做性能承诺。
+- 仍未实现每流路由缓存；控制面更新会重建整份快照。`BenchmarkForward*Scaling`
+  仍不进入自动门禁，门禁结论以 §12 的 `TestPerformanceGate` 为准。
+
+## 15. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
