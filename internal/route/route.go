@@ -72,9 +72,15 @@ type lookupIndex struct {
 
 type lengthIndex struct {
 	bits int
-	v4   map[uint32]int32
-	v6   map[[2]uint64]int32
+	v4   map[uint32]*Route
+	v6   map[[2]uint64]*Route
 }
+
+// blockedRoute is the sentinel a prefix maps to when its best route has a
+// gateway that is not directly connected on its interface. Folding the check
+// into the index keeps the packet path at one map probe and one pointer
+// compare: the winning pointer is either a real route or this sentinel.
+var blockedRoute = Route{}
 
 // smallIndexThreshold keeps tiny tables on the original linear scan: the index
 // setup and map probes cost more than a couple of Contains checks.
@@ -131,8 +137,9 @@ func (t *table) Lookup(dst netip.Addr) (Route, bool) {
 	}
 	// A gateway is usable only when a directly connected route on the same
 	// interface covers it. We deliberately do not recurse through other
-	// gateways (MVP boundary from the design).
-	if !gatewayReachable(snap, best) {
+	// gateways (MVP boundary from the design). The snapshot encodes this in the
+	// index entry, so the packet path does not walk a second index.
+	if best == &blockedRoute {
 		t.lookupMiss(dst, "gateway_unreachable")
 		return Route{}, false
 	}
@@ -378,20 +385,34 @@ func newSnapshot(routes []Route) *snapshot {
 	}
 	snap := &snapshot{
 		routes: routes,
-		index:  buildLookupIndex(routes),
 		direct: make(map[int]lookupIndex, len(direct)),
 	}
 	for ifIndex, rs := range direct {
-		snap.direct[ifIndex] = buildLookupIndex(rs)
+		snap.direct[ifIndex] = buildLookupIndex(rs, nil)
 	}
+	// Resolve gateway reachability once per snapshot and fold the result into
+	// the index slot. Every control-plane transition rebuilds the snapshot, so
+	// the packet path never re-checks the directly connected tables.
+	snap.index = buildLookupIndex(routes, func(r Route) bool {
+		if !r.Gateway.IsValid() {
+			return false
+		}
+		d, ok := snap.direct[r.IfIndex]
+		if !ok {
+			return true
+		}
+		_, ok = d.lookup(r.Gateway)
+		return !ok
+	})
 	return snap
 }
 
 // buildLookupIndex keeps the best route per exact prefix, then groups those
 // prefixes by length and address family. Updates are control-plane work, so
 // paying O(n log n) here keeps packet-path lookups at one map probe per
-// present length.
-func buildLookupIndex(routes []Route) lookupIndex {
+// present length. blocked, when non-nil, marks prefixes whose best route must
+// be reported as unreachable instead of matched.
+func buildLookupIndex(routes []Route, blocked func(Route) bool) lookupIndex {
 	idx := lookupIndex{routes: make([]Route, 0, len(routes))}
 	pos := make(map[netip.Prefix]int32, len(routes))
 	for _, r := range routes {
@@ -414,23 +435,27 @@ func buildLookupIndex(routes []Route) lookupIndex {
 			li = &lengthIndex{bits: bits}
 			byBits[bits] = li
 		}
+		ptr := &idx.routes[i]
+		if blocked != nil && blocked(idx.routes[i]) {
+			ptr = &blockedRoute
+		}
 		addr := p.Addr()
 		if addr.Is4() {
 			if li.v4 == nil {
-				li.v4 = make(map[uint32]int32)
+				li.v4 = make(map[uint32]*Route)
 			}
 			a := addr.As4()
-			li.v4[binary.BigEndian.Uint32(a[:])] = int32(i)
+			li.v4[binary.BigEndian.Uint32(a[:])] = ptr
 			continue
 		}
 		if li.v6 == nil {
-			li.v6 = make(map[[2]uint64]int32)
+			li.v6 = make(map[[2]uint64]*Route)
 		}
 		a := addr.As16()
 		li.v6[[2]uint64{
 			binary.BigEndian.Uint64(a[:8]),
 			binary.BigEndian.Uint64(a[8:]),
-		}] = int32(i)
+		}] = ptr
 	}
 
 	idx.byLen = make([]lengthIndex, 0, len(byBits))
@@ -454,8 +479,8 @@ func (idx *lookupIndex) lookup(dst netip.Addr) (*Route, bool) {
 			if li.v4 == nil {
 				continue
 			}
-			if slot, ok := li.v4[mask4(key, li.bits)]; ok {
-				return &idx.routes[slot], true
+			if r, ok := li.v4[mask4(key, li.bits)]; ok {
+				return r, true
 			}
 		}
 		return nil, false
@@ -469,8 +494,8 @@ func (idx *lookupIndex) lookup(dst netip.Addr) (*Route, bool) {
 			continue
 		}
 		h, l := mask6(hi, lo, li.bits)
-		if slot, ok := li.v6[[2]uint64{h, l}]; ok {
-			return &idx.routes[slot], true
+		if r, ok := li.v6[[2]uint64{h, l}]; ok {
+			return r, true
 		}
 	}
 	return nil, false

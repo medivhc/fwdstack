@@ -477,6 +477,11 @@ CGO_ENABLED=0 go test ./internal/contracts \
 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1，矩阵复验记录见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.11。
 
+复核补充（`p40-fwd-idx`，同一 `main@9bdd43e`）：`go test ./internal/contracts
+-run Xplat -count=1 -v` 仍为 11 个顶层用例、208 个 RUN 节点、0 FAIL；
+`sudo ./scripts/e2e-product.sh` 的 ICMP 5/5、UDP 5/5、TCP 262,144 B 校验
+一致全部 PASS。计数未变，本轮不改用例。
+
 ## 5. 未在本机执行的项目
 
 P39 补跑了 Linux 的免 root 用例，并以 `sudo` 复跑真实 TUN 三路径；仍未执行

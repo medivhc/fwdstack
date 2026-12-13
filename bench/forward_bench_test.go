@@ -299,6 +299,119 @@ func BenchmarkForwardIPv6Scaling(b *testing.B) {
 	}
 }
 
+// forwardBenchGatewayTable builds a forwarding-shaped table: one directly
+// connected /24 plus `rules` prefixes that all point at a gateway inside that
+// /24. Real forwarding tables look like this, so the packet path must resolve
+// the gateway on every match instead of only once at control-plane time.
+func forwardBenchGatewayTable(tb testing.TB, rules int) (route.Table, netip.Addr) {
+	tb.Helper()
+	tbl := route.New()
+	connected := route.Route{
+		Dst:     netip.MustParsePrefix("192.0.2.0/24"),
+		IfIndex: 1,
+	}
+	if err := tbl.Add(connected); err != nil {
+		tb.Fatalf("Add(%v): %v", connected, err)
+	}
+	gw := netip.MustParseAddr("192.0.2.1")
+	for i := 0; i < rules; i++ {
+		r := route.Route{
+			Dst:     netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i / 256), byte(i % 256), 0}), 24),
+			Gateway: gw,
+			IfIndex: 1,
+			Metric:  10,
+		}
+		if err := tbl.Add(r); err != nil {
+			tb.Fatalf("Add(%v): %v", r, err)
+		}
+	}
+	last := netip.AddrFrom4([4]byte{10, byte((rules - 1) / 256), byte((rules - 1) % 256), 1})
+	return tbl, last
+}
+
+// forwardBenchGatewayTableV6 is the IPv6 counterpart: one directly connected
+// /48 and `rules` /64 prefixes via a gateway inside it.
+func forwardBenchGatewayTableV6(tb testing.TB, rules int) (route.Table, netip.Addr) {
+	tb.Helper()
+	tbl := route.New()
+	connected := route.Route{
+		Dst:     netip.MustParsePrefix("2001:db8:ffff::/48"),
+		IfIndex: 1,
+	}
+	if err := tbl.Add(connected); err != nil {
+		tb.Fatalf("Add(%v): %v", connected, err)
+	}
+	gw := netip.MustParseAddr("2001:db8:ffff::1")
+	for i := 0; i < rules; i++ {
+		r := route.Route{
+			Dst: netip.PrefixFrom(netip.AddrFrom16([16]byte{
+				0x20, 0x01, 0x0d, 0xb8,
+				0, 0, byte(i >> 8), byte(i),
+				0, 0, 0, 0, 0, 0, 0, 0,
+			}), 64),
+			Gateway: gw,
+			IfIndex: 1,
+			Metric:  10,
+		}
+		if err := tbl.Add(r); err != nil {
+			tb.Fatalf("Add(%v): %v", r, err)
+		}
+	}
+	last := netip.AddrFrom16([16]byte{
+		0x20, 0x01, 0x0d, 0xb8,
+		0, 0, byte((rules - 1) >> 8), byte((rules - 1) % 256),
+		0, 0, 0, 0, 0, 0, 0, 1,
+	})
+	return tbl, last
+}
+
+// BenchmarkForwardGateway measures the forwarding decision when every route
+// uses a gateway. The bound snapshot resolves gateway reachability up front, so
+// the packet path pays one longest-prefix probe instead of also walking the
+// directly connected index of the egress interface.
+func BenchmarkForwardGateway(b *testing.B) {
+	const rules = 1024
+	for _, tc := range []struct {
+		name string
+		v6   bool
+	}{
+		{"ipv4", false},
+		{"ipv6", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var (
+				tbl  route.Table
+				dst  netip.Addr
+				base *pkt.Buffer
+			)
+			if tc.v6 {
+				tbl, dst = forwardBenchGatewayTableV6(b, rules)
+				base = forwardBenchPacketV6(b, dst)
+			} else {
+				tbl, dst = forwardBenchGatewayTable(b, rules)
+				base = forwardBenchPacket(b, dst)
+			}
+			want, ok := tbl.Lookup(dst)
+			if !ok {
+				b.Fatalf("Lookup(%v) failed", dst)
+			}
+			pkt := base.Clone(nil)
+			step := forwardBenchStep
+			if tc.v6 {
+				step = forwardBenchStepV6
+			}
+			b.SetBytes(int64(base.Len))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if !step(pkt, tbl, want) {
+					b.Fatal("forwarding decision failed")
+				}
+			}
+		})
+	}
+}
+
 // buildIPv6WithExtensions serializes an IPv6 packet whose transport segment is
 // preceded by a hop-by-hop and a destination-options header. Both are 8 bytes
 // (hdr ext len = 0). The caller supplies the IPv6 pseudo-header checksum, which
