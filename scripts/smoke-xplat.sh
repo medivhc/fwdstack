@@ -62,14 +62,14 @@ for protocol in ICMP UDP TCP; do
 done
 echo "smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)"
 
-echo "smoke-xplat: darwin/android IPv6 data-plane profile (simulated targets, host execution)"
+echo "smoke-xplat: linux/darwin/android/windows IPv6 data-plane profile (simulated targets, host execution)"
 if ! DARWIN_MATRIX6=$(CGO_ENABLED=0 go test -short -count=1 -v \
     -run '^TestXplatIPv6ProtocolMatrix$' ./internal/contracts 2>&1); then
     printf '%s\n' "$DARWIN_MATRIX6" >&2
     exit 1
 fi
 printf '%s\n' "$DARWIN_MATRIX6"
-for target in linux darwin android; do
+for target in linux darwin android windows; do
     for protocol in ICMPv6 UDPv6 TCPv6; do
         count=$(grep -c -- "--- PASS: TestXplatIPv6ProtocolMatrix/${protocol}/.*/${target}" <<<"$DARWIN_MATRIX6" || true)
         if ((count < 2)); then
@@ -78,15 +78,15 @@ for target in linux darwin android; do
         fi
     done
 done
-for case in UDPv6/zero-checksum-rejected TCPv6/bad-checksum-rejected; do
-    for target in linux darwin android; do
+for case in ICMPv6/packet-too-big UDPv6/zero-checksum-rejected UDPv6/bad-length-rejected TCPv6/bad-checksum-rejected; do
+    for target in linux darwin android windows; do
         grep -q -- "--- PASS: TestXplatIPv6ProtocolMatrix/${case}/${target}" <<<"$DARWIN_MATRIX6" || {
-            echo "smoke-xplat: ${target} IPv6 checksum case ${case} did not pass" >&2
+            echo "smoke-xplat: ${target} IPv6 edge case ${case} did not pass" >&2
             exit 1
         }
     done
 done
-echo "smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android)"
+echo "smoke-xplat: IPv6 profile matrix OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android+windows)"
 
 echo "smoke-xplat: darwin binaries (arm64 + amd64 identity and backend isolation)"
 for arch in arm64 amd64; do
@@ -175,7 +175,7 @@ if ! LAYERED6=$(CGO_ENABLED=0 go test -short -count=1 -v \
     exit 1
 fi
 printf '%s\n' "$LAYERED6"
-for target in linux darwin android; do
+for target in linux darwin android windows; do
     for layer in ICMPv6 UDPv6 TCPv6; do
         count=$(grep -c -- "--- PASS: TestXplatIPv6LayeredForwardingContract/${target}/${layer}/" <<<"$LAYERED6" || true)
         if ((count < 2)); then
@@ -184,7 +184,7 @@ for target in linux darwin android; do
         fi
     done
 done
-echo "smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android)"
+echo "smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin+android+windows)"
 
 echo "smoke-xplat: IPv6 extension header assertions"
 if ! EXT6=$(CGO_ENABLED=0 go test -short -count=1 -v \
@@ -193,14 +193,14 @@ if ! EXT6=$(CGO_ENABLED=0 go test -short -count=1 -v \
     exit 1
 fi
 printf '%s\n' "$EXT6"
-for target in linux darwin android; do
+for target in linux darwin android windows; do
     count=$(grep -c -- "--- PASS: TestXplatIPv6ExtensionHeaderContract/${target}/" <<<"$EXT6" || true)
     if ((count < 2)); then
         echo "smoke-xplat: ${target}/ipv6-ext assertions = ${count}, want at least 2" >&2
         exit 1
     fi
 done
-echo "smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin+android)"
+echo "smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin+android+windows)"
 
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)

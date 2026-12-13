@@ -18,8 +18,9 @@ package contracts_test
 //
 // Cases:
 //
-//	ICMPv6  echo-reply, checksum-rejected
-//	UDPv6   datagram-roundtrip, bad-checksum-rejected, zero-checksum-rejected
+//	ICMPv6  echo-reply, checksum-rejected, packet-too-big
+//	UDPv6   datagram-roundtrip, bad-checksum-rejected, zero-checksum-rejected,
+//	        bad-length-rejected
 //	TCPv6   handshake-tuple, mss-segmentation, bad-checksum-rejected
 
 import (
@@ -38,14 +39,16 @@ import (
 	"github.com/medivhc/fwdstack/internal/udp"
 )
 
-// xplatIPv6Targets adds the Android VpnService profile to the shared
-// linux/darwin buffer targets. Android hands whole IP packets to the data path
-// from a VpnService fd, so it has no virtio-net header, exactly like darwin;
-// keeping a distinct target name makes an Android-only regression visible
-// instead of being folded into the macOS signature.
+// xplatIPv6Targets adds the Android VpnService and Windows Wintun profiles to
+// the shared linux/darwin buffer targets. Android hands whole IP packets to the
+// data path from a VpnService fd and Wintun does the same from its session
+// ring, so neither has a virtio-net header; keeping distinct target names
+// makes a single-platform regression visible instead of being folded into the
+// macOS signature.
 var xplatIPv6Targets = append(
 	append([]xplatTarget(nil), xplatTargets...),
 	xplatTarget{name: "android", headroom: 0},
+	xplatTarget{name: "windows", headroom: 0},
 )
 
 type xplatIPv6Case struct {
@@ -62,6 +65,7 @@ var xplatIPv6Matrix = []struct {
 		cases: []xplatIPv6Case{
 			{name: "echo-reply", run: xplatMatrixICMPv6Echo},
 			{name: "checksum-rejected", run: xplatMatrixICMPv6Checksum},
+			{name: "packet-too-big", run: xplatMatrixICMPv6PacketTooBig},
 		},
 	},
 	{
@@ -70,6 +74,7 @@ var xplatIPv6Matrix = []struct {
 			{name: "datagram-roundtrip", run: xplatMatrixUDPv6Datagram},
 			{name: "bad-checksum-rejected", run: xplatMatrixUDPv6Checksum},
 			{name: "zero-checksum-rejected", run: xplatMatrixUDPv6ZeroChecksum},
+			{name: "bad-length-rejected", run: xplatMatrixUDPv6BadLength},
 		},
 	},
 	{
@@ -82,8 +87,8 @@ var xplatIPv6Matrix = []struct {
 	},
 }
 
-// TestXplatIPv6ProtocolMatrix runs each IPv6 case under linux, darwin and
-// android and requires every normalized outcome to match.
+// TestXplatIPv6ProtocolMatrix runs each IPv6 case under linux, darwin, android
+// and windows and requires every normalized outcome to match.
 func TestXplatIPv6ProtocolMatrix(t *testing.T) {
 	for _, group := range xplatIPv6Matrix {
 		group := group
@@ -187,6 +192,56 @@ func xplatMatrixICMPv6Checksum(t *testing.T, target xplatTarget) string {
 	return fmt.Sprintf("handled=%t err=%v replies=0", handled, err)
 }
 
+func xplatMatrixICMPv6PacketTooBig(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	src := mustAddrPort(t, "[2001:db8::10]:12345")
+	dst := mustAddrPort(t, "[2001:db8::1]:443")
+	orig := xplatBuffer(
+		buildIPv6UDP(src, dst, []byte("xplat-ptb6")).Bytes(),
+		target.headroom,
+	)
+	info, err := ip.Parse(orig.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	tx := &icmpTx{}
+	if err := icmp.NewHandler(icmp.Config{}, tx).SendError(icmp.ErrFragNeeded, orig, info, 900); err != nil {
+		t.Fatalf("[%s] SendError: %v", target.name, err)
+	}
+	if len(tx.packets) != 1 {
+		t.Fatalf("[%s] packet-too-big produced %d packets, want 1", target.name, len(tx.packets))
+	}
+	reply := tx.packets[0]
+	oi, err := ip.Parse(reply.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse reply: %v", target.name, err)
+	}
+	if oi.Version != ip.V6 || oi.Proto != 58 {
+		t.Fatalf("[%s] reply family/protocol = v%d/%d, want v6/58", target.name, oi.Version, oi.Proto)
+	}
+	if oi.Src != info.Dst || oi.Dst != info.Src {
+		t.Fatalf("[%s] reply tuple = %v -> %v, want %v -> %v",
+			target.name, oi.Src, oi.Dst, info.Dst, info.Src)
+	}
+	msg := reply.Bytes()[oi.L4Off : oi.L4Off+oi.L4Len]
+	if len(msg) < 8 || msg[0] != 2 || msg[1] != 0 {
+		t.Fatalf("[%s] reply type/code = %d/%d, want 2/0", target.name, msg[0], msg[1])
+	}
+	mtu := binary.BigEndian.Uint32(msg[4:8])
+	if mtu != 1280 {
+		t.Fatalf("[%s] packet-too-big MTU = %d, want clamped 1280", target.name, mtu)
+	}
+	if ip.L4Checksum(oi.Src, oi.Dst, 58, msg) != 0 {
+		t.Fatalf("[%s] reply ICMPv6 checksum does not validate", target.name)
+	}
+	wantQuote := orig.Bytes()[:info.IHL+8]
+	if !bytes.Equal(msg[8:], wantQuote) {
+		t.Fatalf("[%s] quoted bytes = %x, want %x", target.name, msg[8:], wantQuote)
+	}
+	return fmt.Sprintf("replies=1 type=%d code=%d mtu=%d quoted=%d src=%s dst=%s",
+		msg[0], msg[1], mtu, len(msg)-8, oi.Src, oi.Dst)
+}
+
 func xplatMatrixUDPv6Datagram(t *testing.T, target xplatTarget) string {
 	t.Helper()
 	payload := []byte("xplat-matrix-udp6")
@@ -277,6 +332,37 @@ func xplatMatrixUDPv6ZeroChecksum(t *testing.T, target xplatTarget) string {
 	}
 	if len(tx.packets()) != 0 {
 		t.Fatalf("[%s] zero checksum produced %d egress packets", target.name, len(tx.packets()))
+	}
+	return fmt.Sprintf("handled=%t err=%v egress=0", handled, err)
+}
+
+func xplatMatrixUDPv6BadLength(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	tx := &xplatUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+	local := mustAddrPort(t, "[2001:db8::1]:5353")
+	remote := mustAddrPort(t, "[2001:db8::10]:12345")
+	if _, err := mux.Bind(local); err != nil {
+		t.Fatalf("[%s] Bind: %v", target.name, err)
+	}
+
+	raw := buildIPv6UDP(remote, local, []byte("bad-len-udp6")).Bytes()
+	raw = append([]byte(nil), raw...)
+	// A UDP length larger than the IPv6 payload is structurally invalid even
+	// though the checksum was computed over the original datagram.
+	binary.BigEndian.PutUint16(raw[40+4:40+6], uint16(len(raw)))
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || !errors.Is(err, udp.ErrMalformed) {
+		t.Fatalf("[%s] Deliver = %v, %v; want true, ErrMalformed", target.name, handled, err)
+	}
+	if len(tx.packets()) != 0 {
+		t.Fatalf("[%s] bad length produced %d egress packets", target.name, len(tx.packets()))
 	}
 	return fmt.Sprintf("handled=%t err=%v egress=0", handled, err)
 }

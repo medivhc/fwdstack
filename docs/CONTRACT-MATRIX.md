@@ -10,7 +10,9 @@
 > 矩阵，把 §3.3 的签名比对扩展到 ICMPv6/UDPv6/TCPv6；P31 增补核心 API 契约，
 > 固定 15 个 CLI 端点与 10 个库级端点的退出码、输出流向与配置严格性；P32 把
 > IPv6 对照矩阵扩到 linux/darwin/android 三套 target，并补 UDPv6 零校验和与
-> TCPv6 坏校验和拒绝用例。
+> TCPv6 坏校验和拒绝用例；P33 把 IPv6 三条套件的 target 扩到
+> linux/darwin/android/windows 四套，补 ICMPv6 packet-too-big 与 UDPv6 坏长度
+> 拒绝用例。
 > 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -27,9 +29,10 @@
 | TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort`、`TestXplatLayeredForwardingContract/TCP` |
 | 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个 target 至少覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言；`smoke-xplat.sh` 解析 `-v` 输出，任何一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | 跨平台协议对照 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个协议 ≥2 个对照用例；每个用例在 linux/darwin 下各跑一次并生成归一化签名，两侧签名必须完全一致 | `TestXplatProtocolMatrix` |
-| IPv6 跨平台转发 | `xplatTargets` | ICMPv6 / UDPv6 / TCPv6 数据面 | linux（10 B headroom）与 darwin（无 headroom）下，ICMPv6 echo reply、UDPv6 本地交付/egress 归属、TCPv6 握手/流回环各至少 2 条断言；IPv6 伪首部校验和必须有效 | `TestXplatIPv6LayeredForwardingContract`、`scripts/smoke-xplat.sh` |
-| IPv6 跨平台协议对照 | `xplatIPv6Targets` | ICMPv6 → UDPv6 → TCPv6 数据面 | ICMPv6/UDPv6/TCPv6 共 8 个对照用例；每个用例在 linux/darwin/android 下各跑一次并生成归一化签名，三侧签名必须完全一致 | `TestXplatIPv6ProtocolMatrix` |
-| IPv6 校验和边界 | `udp.Mux` / `tcpterm/native` | IPv6 传输层校验和 | IPv6 禁止 UDP 零校验和（与 IPv4 不同）；UDPv6 零校验和与 TCPv6 坏校验和都必须返回 sentinel、不产生 egress/reply，且在三个 target 下签名一致 | `TestXplatIPv6ProtocolMatrix/UDPv6/zero-checksum-rejected`、`TestXplatIPv6ProtocolMatrix/TCPv6/bad-checksum-rejected` |
+| IPv6 跨平台转发 | `xplatIPv6Targets` | ICMPv6 / UDPv6 / TCPv6 数据面 | linux（10 B headroom）与 darwin/android/windows（无 headroom）下，ICMPv6 echo reply、UDPv6 本地交付/egress 归属、TCPv6 握手/流回环各至少 2 条断言；IPv6 伪首部校验和必须有效 | `TestXplatIPv6LayeredForwardingContract`、`scripts/smoke-xplat.sh` |
+| IPv6 跨平台协议对照 | `xplatIPv6Targets` | ICMPv6 → UDPv6 → TCPv6 数据面 | ICMPv6/UDPv6/TCPv6 共 10 个对照用例；每个用例在 linux/darwin/android/windows 下各跑一次并生成归一化签名，四侧签名必须完全一致 | `TestXplatIPv6ProtocolMatrix` |
+| IPv6 校验和边界 | `udp.Mux` / `tcpterm/native` | IPv6 传输层校验和 | IPv6 禁止 UDP 零校验和（与 IPv4 不同）；UDPv6 零校验和与 TCPv6 坏校验和都必须返回 sentinel、不产生 egress/reply，且在四个 target 下签名一致 | `TestXplatIPv6ProtocolMatrix/UDPv6/zero-checksum-rejected`、`TestXplatIPv6ProtocolMatrix/TCPv6/bad-checksum-rejected` |
+| IPv6 结构与 ICMPv6 错误边界 | `udp.Mux` / `icmp.Handler` | IPv6 长度字段与 Packet Too Big | UDP 长度字段大于 IPv6 载荷时返回 `udp.ErrMalformed` 且无 egress；ICMPv6 Packet Too Big 的 MTU 钳制到 1280、错误元组镜像并引用原包，四 target 签名一致 | `TestXplatIPv6ProtocolMatrix/UDPv6/bad-length-rejected`、`TestXplatIPv6ProtocolMatrix/ICMPv6/packet-too-big` |
 | IPv4 重组 → UDP | `ip.Reassembler` | `udp.Mux.Deliver` | 乱序分片完成后得到非分片、校验和有效的完整包；调用 `Deliver` 不转移 buffer 所有权 | `TestContractIPv4ReassemblyFeedsUDPMux` |
 | IPv4 重组 → TCP | `ip.Reassembler` | `tcpterm/native.Inject` | 重组后的 SYN 必须能被 native 引擎接受；SYN-ACK 是校验和有效的 IPv4/TCP 包，五元组与监听地址一致 | `TestContractReassembledTCPHandshakeReachesNativeEngine` |
 | buffer 池 → 重组器 | `pkt.Pool` | `ip.Reassembler` | 输入分片由重组器消费并归还；完成包是新所有权的池对象，调用方使用后归还；`Outstanding()` 可检测泄漏 | `TestContractIPv4ReassemblyFeedsUDPMux`、`TestContractICMPFragmentWaitsForReassembly` |
@@ -75,9 +78,9 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
 ./scripts/smoke-xplat.sh   # 同时检查 IPv4 与 IPv6 每层通过数 >= 2
 
-# P30/P32 IPv6 跨平台对照矩阵（8 用例 × linux/darwin/android = 24 叶子）
+# P30/P32/P33 IPv6 跨平台对照矩阵（10 用例 × 四 target = 40 叶子）
 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
-./scripts/smoke-xplat.sh   # 检查三 target 每协议 >= 2 叶子及两个校验和边界用例
+./scripts/smoke-xplat.sh   # 检查四 target 每协议 >= 2 叶子及四个边界用例
 
 # P31 核心 API 契约（15 个 CLI + 10 个库级端点，逐 ID 输出 PASS）
 go test ./cmd/fwdstack -run '^TestCoreAPI' -count=1 -v
@@ -157,7 +160,8 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 
 `TestXplatIPv6LayeredForwardingContract` 复用 §3.2 的 target 与 IPv4 TCP
 辅助栈，把相同的“有/无 headroom”差异套到 IPv6 上；P32 起同时覆盖 android
-（VpnService 整包 fd，无 headroom）。IPv6 的传输层校验和带
+（VpnService 整包 fd，无 headroom），P33 起覆盖 windows（Wintun 整包，
+无 headroom）。IPv6 的传输层校验和带
 伪首部，UDP 校验和为 0 非法（编码为 `0xffff`），ICMPv6 echo 的类型是 128/129
 而不是 8/0；这些都不能靠 IPv4 用例覆盖。
 
@@ -170,19 +174,20 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 | TCPv6 | `handshake` | Dial/Accept 完成，两端 IPv6 tuple 互为镜像，握手错误为 0 |
 | TCPv6 | `stream-roundtrip` | MSS=64 下 197 B 流分段落在 `(0, MSS]`，总字节数守恒且内容一致 |
 
-三个 target × 3 层 × 2 条 = 18 条叶子。`scripts/smoke-xplat.sh` 与 IPv4 层一样
+四个 target × 3 层 × 2 条 = 24 条叶子。`scripts/smoke-xplat.sh` 与 IPv4 层一样
 解析 `-v` 输出，任一 target 任一层的通过数少于 2 即失败。
 
-### 3.5 P30/P32 IPv6 跨平台对照矩阵
+### 3.5 P30/P32/P33 IPv6 跨平台对照矩阵
 
 §3.3 只覆盖 IPv4。IPv6 的传输层校验和带伪首部、UDP 校验和 0 非法、ICMPv6
-echo 使用 128/129，因此需要同一套“每协议 ≥2 用例、三平台签名逐字节一致”的
+echo 使用 128/129，因此需要同一套“每协议 ≥2 用例、四平台签名逐字节一致”的
 对照矩阵。`TestXplatIPv6ProtocolMatrix` 复用 §3.2 的 target 与 §3.4 的 IPv6
 辅助栈，把归一化签名比较扩展到 ICMPv6/UDPv6/TCPv6；P32 又加入独立的 android
-target 与两个校验和边界用例。
+target 与两个校验和边界用例；P33 再加入 windows target、ICMPv6 Packet Too Big
+与 UDPv6 坏长度拒绝。
 
 ```sh
-# 只跑 IPv6 协议对照矩阵（36 个子测试：1 顶层 + 3 协议 + 8 用例 + 24 target 叶子）
+# 只跑 IPv6 协议对照矩阵（54 个子测试：1 顶层 + 3 协议 + 10 用例 + 40 target 叶子）
 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
 ```
 
@@ -190,18 +195,22 @@ go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
 |---|---|---|---|
 | ICMPv6 | `echo-reply` | type=128 echo request 恰好产生 1 个 type=129 reply；五元组镜像、伪首部校验和有效、id/seq 与 payload 固定 | `replies=1 type=129 code=0 src=2001:db8::1 dst=2001:db8::10 id=0x6a6a seq=7 payload="xplat-icmp6"` |
 | ICMPv6 | `checksum-rejected` | 损坏 ICMPv6 校验和后 `Handle` 返回 `handled=true, ErrChecksum`，且不产生 reply | `handled=true err=icmp: bad checksum replies=0` |
+| ICMPv6 | `packet-too-big` | 对 IPv6/UDP 原包生成 type=2/code=0 的 Packet Too Big；MTU 下限钳制到 1280，元组镜像，引用字节与原始 IPv6 头 + 8 B 一致 | `replies=1 type=2 code=0 mtu=1280 quoted=48 src=2001:db8::1 dst=2001:db8::10` |
 | UDPv6 | `datagram-roundtrip` | `ReadFrom` 返回完整 payload、远端源地址与绑定本地地址；`WriteTo` 后 egress 恰好 1 个数据报且 IPv6 五元组正确 | `payload="xplat-matrix-udp6" src=[2001:db8::10]:12345 local=[2001:db8::1]:5353 egress=1` |
 | UDPv6 | `bad-checksum-rejected` | 损坏 UDPv6 校验和后 `Deliver` 返回 `handled=true, ErrChecksum`，且不产生 egress 包 | `handled=true err=udp: bad checksum egress=0` |
 | UDPv6 | `zero-checksum-rejected` | 校验和字段为 0 时按 IPv6 规则拒绝（IPv4 的“未计算”语义不适用），不产生 egress 包 | `handled=true err=udp: bad checksum egress=0` |
+| UDPv6 | `bad-length-rejected` | UDP 长度字段大于 IPv6 载荷时，`Deliver` 返回 `handled=true, ErrMalformed`，且不产生 egress 包 | `handled=true err=udp: ip: malformed packet egress=0` |
 | TCPv6 | `handshake-tuple` | Dial/Accept 完成且两端 IPv6 tuple 互为镜像；`Dialed`/`Accepted` 各 1，握手错误为 0 | `client=[2001:db8::1]:40000->[2001:db8::2]:8080 server=… dialed=1 accepted=1 handshake_err=0` |
 | TCPv6 | `mss-segmentation` | MSS=64 下 197 B 流被切成 `[5 64 64 64]`，每段落在 `(0, MSS]`，总字节数守恒 | `segments=[5 64 64 64] bytes=197` |
 | TCPv6 | `bad-checksum-rejected` | 损坏 TCP 校验和的 SYN 被 native engine 以 `tcp: bad checksum` 拒绝，不建立连接 | `err=tcp: bad checksum` |
 
 与 §3.3 一样，矩阵覆盖 linux（10 B virtio-net headroom）与 darwin（无
 headroom）这一平台差异；P32 增加 android（无 headroom，VpnService 整包语义），
-三侧签名一旦分叉即说明宿主机 GOOS、syscall 或 buffer 偏移泄漏进了 IPv6 数据面。
-`scripts/smoke-xplat.sh` 会额外运行该用例并解析 linux/darwin/android 叶子，
-任一 IPv6 协议少于 2 条或两个校验和边界用例缺失即失败。
+P33 增加 windows（无 headroom，Wintun 整包语义），四侧签名一旦分叉即说明
+宿主机 GOOS、syscall 或 buffer 偏移泄漏进了 IPv6 数据面。
+`scripts/smoke-xplat.sh` 会额外运行该用例并解析
+linux/darwin/android/windows 叶子，任一 IPv6 协议少于 2 条或四个边界用例缺失
+即失败。
 
 ### 3.6 P31 核心 API 端点契约
 
@@ -239,6 +248,29 @@ macOS 签名折叠。同一 target 列表也用于 §3.4 的 IPv6 三层契约�
 显式要求两个校验和边界用例在 linux/darwin/android 下都存在；新增
 android/arm64 产物身份检查（含 `Android VpnService fd`、不含 Linux TUN/Wintun
 标记）与 VpnService 契约编译检查。
+
+### 3.8 P33 IPv6 四目标矩阵与结构边界
+
+P33 把 `xplatIPv6Targets` 从三套 target 扩为四套：linux（10 B virtio-net
+headroom）、darwin（无 headroom）、android（VpnService 整包）、windows（Wintun
+整包）。android 与 windows 的 buffer 形态都和 darwin 相同，但保留独立 target
+名，避免单平台 fd/适配层回归被 macOS 签名折叠。同一列表用于 §3.4 的分层契约、
+P30 的扩展头契约与 §3.5 的协议矩阵，因此三条 IPv6 套件同时变为四 target。
+
+新增两个用例，覆盖此前只在 `internal/udp` 或 `internal/icmp` 单包测试里出现的
+结构边界：
+
+| 用例 | 输入 | 期望 |
+|---|---|---|
+| `ICMPv6/packet-too-big` | 900 B MTU 触发的 IPv6/UDP 原包 | type=2/code=0，MTU 钳制为 1280，元组镜像，引用原始 IPv6 头 + 8 B，校验和有效 |
+| `UDPv6/bad-length-rejected` | UDP 长度字段大于 IPv6 载荷 | `Deliver` 返回 `handled=true, udp.ErrMalformed`，不产生 egress |
+
+矩阵规模从 8 用例 × 3 target 变为 10 用例 × 4 target：40 条 target 叶子、
+54 个 RUN 节点；分层与扩展头各 24 条叶子。`scripts/smoke-xplat.sh` 逐
+target/协议检查至少 2 条叶子，并显式要求
+`ICMPv6/packet-too-big`、`UDPv6/zero-checksum-rejected`、
+`UDPv6/bad-length-rejected`、`TCPv6/bad-checksum-rejected` 在四套 target 下
+都存在。
 
 ## 4. 未覆盖边界
 

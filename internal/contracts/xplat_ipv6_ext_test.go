@@ -95,8 +95,9 @@ func buildIPv6Fragment(src, dst netip.Addr, fragOff int, more bool, id uint32, l
 }
 
 // TestXplatIPv6ExtensionHeaderContract runs the same extension-chain
-// assertions over the linux (10 B headroom), darwin (no headroom) and android
-// (VpnService fd, no headroom) targets.
+// assertions over the linux (10 B headroom), darwin (no headroom), android
+// (VpnService fd, no headroom) and windows (Wintun session, no headroom)
+// targets.
 func TestXplatIPv6ExtensionHeaderContract(t *testing.T) {
 	src := netip.MustParseAddr("2001:db8:ffff::10")
 	dst := netip.MustParseAddr("2001:db8::1")
