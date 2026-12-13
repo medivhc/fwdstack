@@ -7,6 +7,20 @@ versioning; dates are UTC.
 
 ### Added
 
+- P38 UDP 数据路径基准与契约补强：在 `origin/main@e3e4d79` 上新增
+  `bench/udp_bench_test.go`，覆盖 IPv4/IPv6、64/512/1200 B 的
+  `deliver-read` 与 `egress` 两个方向，以及 p50/p90/p99/p99.9/max 时延分位。
+  19 号 E-core、3 轮 × `-count=5` 取 15 样本中位数：1200 B deliver-read
+  为 958.40/982.00 ns（1,252.0/1,222.0 MB/s），egress 为 210.20/209.90 ns
+  （5,709.7/5,715.9 MB/s）；deliver-read 稳定为 2 allocs/op，egress 为
+  1 alloc/op，均未池化。方法与完整 3×5 表见 `docs/benchmarks.md` §29。
+- P38 UDP 契约缺口：新增 `TestXplatProtocolMatrix/UDP/ip-padding-ignored`，
+  固定 UDP 长度字段是数据报边界、IPv4 尾部填充不交付也不参与校验和；新增
+  `TestContractUDPMuxPayloadOwnership`、`TestDeliverCopiesPayload`、
+  `TestWriteToCopiesPayload` 与 `TestBindUnmapsIPv4Mapped`，固定
+  `Deliver`/`WriteTo` 的 payload 所有权和 v4-mapped IPv6 绑定/egress 目标
+  归一化。`docs/CONTRACT-MATRIX.md` 的 UDP
+  对照矩阵同步为 3 个用例、25 个子测试（1 顶层 + 3 协议 + 7 用例 + 14 叶子）。
 - P37 转发路径路由查找索引优化：在 `origin/main@4286dbe` 上把不可变路由快照的
   `map[netip.Prefix]Route` 改为按前缀长度分桶、以 32/128 位网络序整数为键、
   值为槽位下标的索引；查找命中后返回快照内 `*Route`，只在公开

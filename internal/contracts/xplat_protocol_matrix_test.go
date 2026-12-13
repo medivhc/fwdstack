@@ -48,6 +48,7 @@ var xplatProtocolMatrix = []struct {
 		cases: []xplatProtocolCase{
 			{name: "datagram-roundtrip", run: xplatMatrixUDPDatagram},
 			{name: "malformed-length-rejected", run: xplatMatrixUDPMalformed},
+			{name: "ip-padding-ignored", run: xplatMatrixUDPPadding},
 		},
 	},
 	{
@@ -274,6 +275,65 @@ func xplatMatrixUDPMalformed(t *testing.T, target xplatTarget) string {
 		t.Fatalf("[%s] malformed datagram produced %d egress packets", target.name, len(tx.packets()))
 	}
 	return fmt.Sprintf("handled=%t err=%v egress=0", handled, err)
+}
+
+// xplatMatrixUDPPadding pins the UDP length field as the authoritative
+// datagram boundary. Bytes appended after the UDP datagram are part of the IP
+// payload, but they must be neither delivered to the endpoint nor included in
+// checksum validation; the IPv4 total length is updated so the packet itself
+// stays structurally valid.
+func xplatMatrixUDPPadding(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	tx := &xplatUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+
+	local := mustAddrPort(t, "192.0.2.1:5353")
+	remote := mustAddrPort(t, "198.51.100.10:12345")
+	ep, err := mux.Bind(local)
+	if err != nil {
+		t.Fatalf("[%s] Bind: %v", target.name, err)
+	}
+
+	payload := []byte("udp-length-is-authoritative")
+	base := testutil.BuildIPv4UDP(remote, local, payload)
+	padding := []byte{0xde, 0xad, 0xbe, 0xef, 0x00, 0x11}
+	raw := append(append([]byte(nil), base.Bytes()...), padding...)
+	binary.BigEndian.PutUint16(raw[2:4], uint16(len(raw)))
+	ip.UpdateChecksum(raw, ip.Info{Version: ip.V4, IHL: 20})
+	in := xplatBuffer(raw, target.headroom)
+
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if want := 8 + len(payload) + len(padding); info.L4Len != want {
+		t.Fatalf("[%s] parser L4Len = %d, want %d (UDP datagram plus IP padding)",
+			target.name, info.L4Len, want)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || err != nil {
+		t.Fatalf("[%s] Deliver = %v, %v; want true, nil", target.name, handled, err)
+	}
+
+	buf := make([]byte, len(payload)+len(padding))
+	n, src, err := ep.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("[%s] ReadFrom: %v", target.name, err)
+	}
+	if n != len(payload) || !bytes.Equal(buf[:n], payload) {
+		t.Fatalf("[%s] ReadFrom = %d bytes %q, want %d bytes %q (padding must be ignored)",
+			target.name, n, buf[:n], len(payload), payload)
+	}
+	if src != remote {
+		t.Fatalf("[%s] ReadFrom source = %v, want %v", target.name, src, remote)
+	}
+	if len(tx.packets()) != 0 {
+		t.Fatalf("[%s] padded delivery produced %d egress packets", target.name, len(tx.packets()))
+	}
+
+	return fmt.Sprintf("payload=%q ip-l4=%d padding=%d delivered=%d",
+		payload, info.L4Len, len(padding), n)
 }
 
 func xplatMatrixTCPHandshake(t *testing.T, target xplatTarget) string {

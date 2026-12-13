@@ -27,6 +27,17 @@ const (
 	fragID = 0x5151
 )
 
+// retainUDPTx keeps the slice passed to Send without copying so the contract
+// test can prove WriteTo owns its egress copy.
+type retainUDPTx struct {
+	payload []byte
+}
+
+func (t *retainUDPTx) Send(payload []byte, _, _ netip.AddrPort) error {
+	t.payload = payload
+	return nil
+}
+
 func mustAddrPort(t *testing.T, s string) netip.AddrPort {
 	t.Helper()
 	ap, err := netip.ParseAddrPort(s)
@@ -467,6 +478,59 @@ func TestContractIPv6ExtensionHeadersReachUDPMux(t *testing.T) {
 	}
 	if string(buf[:n]) != string(payload) || src != remote {
 		t.Fatalf("ReadFrom = %q from %v, want %q from %v", buf[:n], src, payload, remote)
+	}
+}
+
+// TestContractUDPMuxPayloadOwnership pins the buffer boundary between the IP
+// parser, udp.Mux and an egress Tx: Deliver and WriteTo must copy payloads so
+// callers can immediately reuse their buffers (for example a packet pool).
+func TestContractUDPMuxPayloadOwnership(t *testing.T) {
+	local := mustAddrPort(t, "192.0.2.1:5353")
+	remote := mustAddrPort(t, "198.51.100.10:12345")
+	tx := &retainUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+
+	ep, err := mux.Bind(local)
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	payload := []byte("contract-udp-ownership")
+	in := xplatBuffer(testutil.BuildIPv4UDP(remote, local, payload).Bytes(), 10)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("ip.Parse: %v", err)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || err != nil {
+		t.Fatalf("Deliver = %v, %v; want true, nil", handled, err)
+	}
+
+	// A pool-backed ingress path may overwrite the whole buffer as soon as
+	// Deliver returns; the queued datagram must be independent of it.
+	for i := range in.B {
+		in.B[i] ^= 0xff
+	}
+	got := make([]byte, len(payload))
+	n, src, err := ep.ReadFrom(got)
+	if err != nil {
+		t.Fatalf("ReadFrom: %v", err)
+	}
+	if n != len(payload) || string(got[:n]) != string(payload) || src != remote {
+		t.Fatalf("ReadFrom = %q from %v, %v; want %q from %v",
+			got[:n], src, err, payload, remote)
+	}
+
+	// The application owns the WriteTo buffer and may reuse it immediately.
+	out := []byte("contract-udp-egress")
+	if n, err := ep.WriteTo(out, remote); err != nil || n != len(out) {
+		t.Fatalf("WriteTo = %d, %v", n, err)
+	}
+	for i := range out {
+		out[i] = 0
+	}
+	if string(tx.payload) != "contract-udp-egress" {
+		t.Fatalf("Tx retained %q, want contract-udp-egress", tx.payload)
 	}
 }
 
