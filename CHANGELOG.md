@@ -7,6 +7,13 @@ versioning; dates are UTC.
 
 ### Added
 
+- P39 文档迭代：把根 README 重排为部署旅程（概览/能力 → 前置条件 → 快速开始
+  → 配置 → 启动/部署 → 验证 → 运维/故障排查 → 参考），并修正构建与平台身份
+  命令统一使用 `CGO_ENABLED=0`。在 `origin/main@91fc152` 上复核
+  `docs/xplat-smoke.md`：四 target IPv6 矩阵、分层和扩展头仍为 40/24/24，
+  `smoke-xplat.sh`、`chaos-drill.sh`、`release.sh`、全量测试和
+  `sudo ./scripts/e2e-product.sh` 均通过；同步脚本输出措辞、四目标交叉编译
+  列表、LX-05 RUN 节点数（208）和 P39 真实 TUN 结果。
 - P38 UDP 数据路径基准与契约补强：在 `origin/main@e3e4d79` 上新增
   `bench/udp_bench_test.go`，覆盖 IPv4/IPv6、64/512/1200 B 的
   `deliver-read` 与 `egress` 两个方向，以及 p50/p90/p99/p99.9/max 时延分位。

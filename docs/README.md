@@ -13,14 +13,14 @@
 
 | 文档 | 内容 |
 |---|---|
-| [../README.md](../README.md) | 产品定位、用户旅程（安装→首连→核心场景→排障）、能力矩阵与已知限制 |
+| [../README.md](../README.md) | 产品定位、部署旅程（概览→前置条件→快速开始→配置→启动/部署→验证→运维/排障→参考）、能力矩阵与已知限制 |
 | [INSTALL.md](INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
 | [api-contract.md](api-contract.md) | 核心 API 端点表、退出码、输出流向、配置严格性与兼容规则 |
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
 | [PLATFORMS.md](PLATFORMS.md) | Linux/Windows/Android 平台矩阵、Wintun/VpnService fd 接入、路径/权限/信号差异 |
-| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式；P32 覆盖 IPv6 三平台矩阵与 Android 产物身份，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径 |
+| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式；P32 覆盖 IPv6 三平台矩阵与 Android 产物身份，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子，P39 在 `main@91fc152` 上复核矩阵、交叉编译与真实 TUN |
 
 最短自检路径（不需要 root/TUN）：
 
