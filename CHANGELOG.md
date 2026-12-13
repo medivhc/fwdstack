@@ -7,11 +7,6 @@ versioning; dates are UTC.
 
 ### Added
 
-- P26 跨平台冒烟状态复核：`docs/xplat-smoke.md` 增加三平台分层状态总览并
-  更新 Linux 实跑数字；`scripts/smoke-xplat.sh` 新增两条可执行用例——XS-12
-  校验 `-platform-info` 的 GOOS/后端/vnet_hdr/目录/信号与宿主一致，XS-13
-  构建并执行宿主二进制，校验 `-version`、二进制与 `go run` 身份一致、合法
-  配置通过且非法配置被拒。
 - P25 数据面性能复跑：在 `origin/main@3c6804f` 上复跑 IPv4/IPv6 规则规模、
   20-worker 并发、IPv6 1–20 worker 梯度、纯 Lookup 以及报文/TCP 串行组。
   相对 P24/P17 无 >10% 回退（最大变慢 +3.9%，其余在噪声内），分配数与参考
