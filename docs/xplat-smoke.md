@@ -477,10 +477,24 @@ CGO_ENABLED=0 go test ./internal/contracts \
 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1，矩阵复验记录见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.11。
 
-复核补充（`p40-fwd-idx`，同一 `main@9bdd43e`）：`go test ./internal/contracts
--run Xplat -count=1 -v` 仍为 11 个顶层用例、208 个 RUN 节点、0 FAIL；
-`sudo ./scripts/e2e-product.sh` 的 ICMP 5/5、UDP 5/5、TCP 262,144 B 校验
-一致全部 PASS。计数未变，本轮不改用例。
+### 4.6 P41 IPv6 扩展头链上限契约（Linux 本机 / 2026-12-14）
+
+分支：`p41-contract-extlimit`，基于 `origin/main@682fde6`；只新增契约测试，
+不改生产代码。环境：`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、
+`CGO_ENABLED=0`。`TestXplatIPv6ExtensionHeaderContract` 新增
+`extension-chain-limit`：16 层目的选项头仍能解析出 UDP，17 层返回
+`ip.ErrMalformed`。
+
+| 检查 | 结果 | 关键证据 |
+|---|---|---|
+| IPv6 协议矩阵 | PASS | 40/40 叶子，0 FAIL |
+| IPv6 三层转发 | PASS | 24/24 叶子，0 FAIL |
+| IPv6 扩展头 | PASS | 7 用例 × 4 target = 28/28 叶子（新增 `extension-chain-limit`） |
+| `smoke-xplat.sh` | PASS | 退出码 0；四目标交叉编译与身份校验通过 |
+
+平台状态不变：Linux 原生 PASS；macOS、Windows 与 Android 仍为 Linux 上模拟
+target 的 PASS(SIM)，原生执行保持 NATIVE-ONLY。契约记录见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.12。
 
 ## 5. 未在本机执行的项目
 

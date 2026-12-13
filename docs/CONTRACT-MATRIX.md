@@ -18,7 +18,9 @@
 > 日志路径（§3.10）；P38 在 `e3e4d79` 上补 UDP 长度/填充边界，新增
 > `ip-padding-ignored` 对照用例，并补 payload 所有权与 v4-mapped 地址归一化
 > 断言（§3.3、§1）；P40 在 `main@9bdd43e` 上复验同一 IPv6 矩阵（40/24/24），
-> 并把三平台状态与部署边界落到 `DEPLOYMENT.md` §2.1（§3.11）。
+> 并把三平台状态与部署边界落到 `DEPLOYMENT.md` §2.1（§3.11）；P41 在
+> `682fde6` 上把扩展头链上限（16 层接受、17 层拒绝）加入四 target 契约，
+> 扩展头叶子由 24 增至 28（§3.12）。
 > 日期：2026-12-14
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -276,7 +278,8 @@ P30 的扩展头契约与 §3.5 的协议矩阵，因此三条 IPv6 套件同时
 | `UDPv6/bad-length-rejected` | UDP 长度字段大于 IPv6 载荷 | `Deliver` 返回 `handled=true, udp.ErrMalformed`，不产生 egress |
 
 矩阵规模从 8 用例 × 3 target 变为 10 用例 × 4 target：40 条 target 叶子、
-54 个 RUN 节点；分层与扩展头各 24 条叶子。`scripts/smoke-xplat.sh` 逐
+54 个 RUN 节点；分层与扩展头各 24 条叶子（P41 把扩展头扩到 28 条，见
+§3.12）。`scripts/smoke-xplat.sh` 逐
 target/协议检查至少 2 条叶子，并显式要求
 `ICMPv6/packet-too-big`、`UDPv6/zero-checksum-rejected`、
 `UDPv6/bad-length-rejected`、`TCPv6/bad-checksum-rejected` 在四套 target 下
@@ -417,6 +420,28 @@ target 是 Linux 上的模拟执行 **PASS(SIM)**，原生执行仍为 **NATIVE-
 原始日志保存在被 git 忽略的
 `out/p40-matrix/{env.txt,ipv6-protocol-matrix.log,ipv6-layered.log,ipv6-ext.log,smoke-xplat.log}`，
 按上述命令可复现相同叶子计数。
+
+### 3.12 P41 IPv6 扩展头链上限契约（2026-12-14）
+
+P41 在 `origin/main@682fde6` 上把 `internal/ip` 已有的 16 层扩展头链上限
+（`maxExtHeaders`，单测见 `TestParseIPv6ExtensionChainBoundary`）提升为四
+target 契约：`TestXplatIPv6ExtensionHeaderContract` 新增
+`extension-chain-limit`，固定第 16 个扩展头仍能解析出 UDP、第 17 个返回
+`ip.ErrMalformed`，避免 linux（10 B headroom）、darwin、android、windows
+（无 headroom）在长度/偏移处理上分叉。仅新增契约测试，不改生产代码。
+
+| 套件 | 用例/target | linux | darwin | android | windows | 叶子合计 |
+|---|---:|---|---|---|---|---|
+| IPv6 扩展头 | 7 | 7/7 | 7/7 | 7/7 | 7/7 | **28/28 PASS** |
+
+协议矩阵与三层转发不变（40/40、24/24）。`smoke-xplat.sh` 的扩展头检查仍是
+每 target ≥2 条，但会执行整条套件，因此包含新用例。复验命令：
+
+```sh
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
+./scripts/smoke-xplat.sh
+```
 
 ## 4. 未覆盖边界
 

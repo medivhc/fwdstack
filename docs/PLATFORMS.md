@@ -5,7 +5,8 @@
 > 并在跨平台冒烟中增加 Android 产物身份与 VpnService 编译检查；P33 再把
 > IPv6 矩阵扩到 windows（Wintun 整包），补 Packet Too Big 与 UDPv6 坏长度
 > 拒绝用例；P40 在 `origin/main@9bdd43e` 上复验 IPv6 四 target 矩阵（40/24/24
-> 条叶子），并把三平台状态与部署边界同步到 `DEPLOYMENT.md` §2.1。本文说明三个
+> 条叶子），并把三平台状态与部署边界同步到 `DEPLOYMENT.md` §2.1。P41 把扩展
+> 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限。本文说明三个
 > 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。

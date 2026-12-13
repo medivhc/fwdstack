@@ -56,7 +56,7 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11） |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12） |
 
 ## 4. 验证报告与基线
 

@@ -7,15 +7,13 @@ versioning; dates are UTC.
 
 ### Added
 
-- P40 转发路径网关路由查找优化：在 `origin/main@9bdd43e` 上把网关可达性从
-  包路径移到快照构建，`internal/route` 的前缀索引直接保存 `*Route` 并用
-  `blockedRoute` 哨兵表示“更具体但网关不可达”，语义与线性参考一致。新增
-  `BenchmarkForwardGateway` 与 `TestLookupIndexGatewayBlocking`
-  （IPv4/IPv6）。18 号 E-core 交替 3×5：带网关转发 IPv4 从 97.24 ns 降到
-  84.03 ns（-13.6%），IPv6 从 127.60 ns 降到 98.30 ns（-23.0%）；无网关
-  转发与纯 Lookup 均无 >10% 变慢，全部 0 B/op、0 allocs/op。同一提交复验
-  四 target IPv6 矩阵 40/24/24、11 个顶层/208 个 RUN 节点和真实 TUN 三路径。
-  详见 `docs/benchmarks.md` §33。
+- P41 契约测试：IPv6 扩展头链上限跨平台契约。`TestXplatIPv6ExtensionHeaderContract`
+  新增 `extension-chain-limit`，在 linux/darwin/android/windows 四 target 上固定
+  16 层目的选项头仍解析出 UDP、17 层返回 `ip.ErrMalformed`，与
+  `TestParseIPv6ExtensionChainBoundary` 的单测上限一致；扩展头套件由 6 个
+  用例扩到 7 个（24 → 28 条 target 叶子）。协议矩阵与三层转发保持 40/40、
+  24/24，`smoke-xplat.sh` 退出码 0；`docs/CONTRACT-MATRIX.md` 新增 §3.12，
+  `docs/xplat-smoke.md` 补 §4.6。
 - P40 文档：IPv6 三平台状态矩阵复验与部署边界。在 `origin/main@9bdd43e` 上
   复跑 IPv6 协议矩阵（10 用例 × 4 target）、三层转发与扩展头套件，叶子计数
   40/24/24 全部 PASS，`smoke-xplat.sh` 退出码 0 并完成

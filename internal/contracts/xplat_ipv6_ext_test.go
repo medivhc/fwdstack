@@ -11,7 +11,8 @@ package contracts_test
 // Leaves per target:
 //
 //	hop-by-hop-dest-options, hop-limit-decrement, routing-header-lengths,
-//	fragment-first, fragment-non-first, truncated-extension-rejected
+//	fragment-first, fragment-non-first, truncated-extension-rejected,
+//	extension-chain-limit
 
 import (
 	"bytes"
@@ -223,6 +224,34 @@ func TestXplatIPv6ExtensionHeaderContract(t *testing.T) {
 				_, err := ip.Parse(xplatBuffer(raw, target.headroom).Bytes())
 				if !errors.Is(err, ip.ErrMalformed) {
 					t.Fatalf("truncated extension header error = %v, want ErrMalformed", err)
+				}
+			})
+
+			t.Run("extension-chain-limit", func(t *testing.T) {
+				// Extension-chain parsing is capped at 16 headers. The cap must
+				// behave the same on every target buffer shape: the 16th header
+				// is accepted, the 17th is rejected as malformed.
+				const limit = 16
+				chain := func(depth int) []byte {
+					types := make([]uint8, depth)
+					sizes := make([]int, depth)
+					for i := range types {
+						types[i] = 60 // destination options
+						sizes[i] = 8
+					}
+					return buildIPv6ExtChain(src, dst, types, sizes, l4)
+				}
+				info, err := ip.Parse(xplatBuffer(chain(limit), target.headroom).Bytes())
+				if err != nil {
+					t.Fatalf("parse %d-header chain: %v", limit, err)
+				}
+				if info.IHL != 40+limit*8 || info.L4Off != info.IHL || info.Proto != protoUDP || info.L4Len != len(l4) {
+					t.Fatalf("%d-header offsets = IHL %d L4Off %d proto %d L4Len %d, want %d/%d/17/%d",
+						limit, info.IHL, info.L4Off, info.Proto, info.L4Len,
+						40+limit*8, 40+limit*8, len(l4))
+				}
+				if _, err := ip.Parse(xplatBuffer(chain(limit+1), target.headroom).Bytes()); !errors.Is(err, ip.ErrMalformed) {
+					t.Fatalf("%d-header chain error = %v, want ErrMalformed", limit+1, err)
 				}
 			})
 		})
