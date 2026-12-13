@@ -1,6 +1,7 @@
 package udp
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"net/netip"
@@ -197,6 +198,97 @@ func TestDeliverIPv6(t *testing.T) {
 	n, src, err := ep.ReadFrom(buf)
 	if err != nil || string(buf[:n]) != "v6" || src != remote {
 		t.Fatalf("ReadFrom = %q, %v, %v", buf[:n], src, err)
+	}
+}
+
+// TestDeliverZeroLengthPayload pins the empty-datagram boundary: a UDP header
+// whose length field is exactly 8 is valid, delivers an empty payload, and
+// still reports the remote source to the application.
+func TestDeliverZeroLengthPayload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v6   bool
+	}{
+		{"ipv4", false},
+		{"ipv6", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := mustAddrPort(t, "192.0.2.1:5353")
+			remote := mustAddrPort(t, "198.51.100.10:12345")
+			if tc.v6 {
+				local = mustAddrPort(t, "[2001:db8::1]:5353")
+				remote = mustAddrPort(t, "[2001:db8::10]:12345")
+			}
+
+			m := NewMux(Config{}, &captureTx{})
+			defer m.Close()
+			ep, err := m.Bind(local)
+			if err != nil {
+				t.Fatalf("Bind: %v", err)
+			}
+
+			var pktIn *pkt.Buffer
+			var info ip.Info
+			if tc.v6 {
+				pktIn = ipv6UDP(remote, local, nil, true)
+				info, err = ip.Parse(pktIn.Bytes())
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+			} else {
+				pktIn = testutil.BuildIPv4UDP(remote, local, nil)
+				info = parseIPv4(t, pktIn)
+			}
+			if info.L4Len != 8 {
+				t.Fatalf("L4Len = %d, want 8", info.L4Len)
+			}
+			handled, err := m.Deliver(pktIn, info)
+			if err != nil || !handled {
+				t.Fatalf("Deliver = %v, %v", handled, err)
+			}
+
+			buf := make([]byte, 8)
+			n, src, err := ep.ReadFrom(buf)
+			if err != nil || n != 0 || src != remote {
+				t.Fatalf("ReadFrom = %d from %v, %v; want 0 from %v", n, src, err, remote)
+			}
+		})
+	}
+}
+
+// TestDeliverMaxIPv4Payload pins the largest legal IPv4/UDP payload: the
+// 65,535-byte IP total length leaves 65,507 bytes after the 20-byte IP and
+// 8-byte UDP headers, and the endpoint must deliver all of it verbatim.
+func TestDeliverMaxIPv4Payload(t *testing.T) {
+	const payloadLen = 65507
+
+	local := mustAddrPort(t, "192.0.2.1:5353")
+	remote := mustAddrPort(t, "198.51.100.10:12345")
+	m := NewMux(Config{}, &captureTx{})
+	defer m.Close()
+	ep, err := m.Bind(local)
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	payload := bytes.Repeat([]byte{0x5a}, payloadLen)
+	pktIn := testutil.BuildIPv4UDP(remote, local, payload)
+	if got := len(pktIn.Bytes()); got != 20+8+payloadLen {
+		t.Fatalf("packet length = %d, want %d", got, 20+8+payloadLen)
+	}
+	info := parseIPv4(t, pktIn)
+	if info.L4Len != 8+payloadLen {
+		t.Fatalf("L4Len = %d, want %d", info.L4Len, 8+payloadLen)
+	}
+	handled, err := m.Deliver(pktIn, info)
+	if err != nil || !handled {
+		t.Fatalf("Deliver = %v, %v", handled, err)
+	}
+
+	buf := make([]byte, payloadLen)
+	n, src, err := ep.ReadFrom(buf)
+	if err != nil || n != payloadLen || src != remote || !bytes.Equal(buf, payload) {
+		t.Fatalf("ReadFrom = %d from %v, %v; want %d from %v", n, src, err, payloadLen, remote)
 	}
 }
 
@@ -401,6 +493,60 @@ func TestWriteToCopiesPayload(t *testing.T) {
 	}
 	if string(tx.payload) != "caller-buffer" {
 		t.Fatalf("Tx retained %q, want caller-buffer", tx.payload)
+	}
+}
+
+// TestWriteToZeroLengthPayload pins empty egress: nil and zero-length buffers
+// are legal application payloads, produce a zero-length datagram, and still
+// carry the bound source and requested destination to Tx.
+func TestWriteToZeroLengthPayload(t *testing.T) {
+	tx := &captureTx{}
+	m := NewMux(Config{}, tx)
+	defer m.Close()
+
+	local := mustAddrPort(t, "192.0.2.1:5353")
+	ep, err := m.Bind(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := mustAddrPort(t, "198.51.100.20:80")
+	for _, payload := range [][]byte{nil, []byte{}} {
+		n, err := ep.WriteTo(payload, dst)
+		if err != nil || n != 0 {
+			t.Fatalf("WriteTo(%v) = %d, %v; want 0, nil", payload, n, err)
+		}
+	}
+
+	sent := tx.packets()
+	if len(sent) != 2 {
+		t.Fatalf("sent %d packets, want 2", len(sent))
+	}
+	for i, p := range sent {
+		if len(p.payload) != 0 || p.src != local || p.dst != dst {
+			t.Fatalf("sent[%d] = %+v, want empty payload from %v to %v", i, p, local, dst)
+		}
+	}
+}
+
+// TestReadFromZeroLengthBuffer pins the read-side zero-length boundary: an
+// empty destination buffer is not an error, reports the datagram source, and
+// consumes the queued datagram.
+func TestReadFromZeroLengthBuffer(t *testing.T) {
+	local := mustAddrPort(t, "192.0.2.1:5353")
+	remote := mustAddrPort(t, "198.51.100.10:12345")
+	m := NewMux(Config{}, &captureTx{})
+	defer m.Close()
+	ep, err := m.Bind(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pktIn := testutil.BuildIPv4UDP(remote, local, []byte("consumed"))
+	if _, err := m.Deliver(pktIn, parseIPv4(t, pktIn)); err != nil {
+		t.Fatal(err)
+	}
+	n, src, err := ep.ReadFrom(nil)
+	if err != nil || n != 0 || src != remote {
+		t.Fatalf("ReadFrom(nil) = %d from %v, %v; want 0 from %v", n, src, err, remote)
 	}
 }
 

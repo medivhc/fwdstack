@@ -7,17 +7,14 @@ versioning; dates are UTC.
 
 ### Added
 
-- P38 数据面基准独立复跑（p38-bench-iter）：在 `origin/main@9aaec9b` 上复跑
-  §27 的 37 项吞吐、9 项 IPv6 边缘（含 3 项 `/64`+`/128` 混合前缀）与
-  E-core/P-core 两组 8 场景延迟，并回归 p36-bench / p35-ipv6-final 合入面。
-  `e3e4d79..9aaec9b` 未改生产代码，数字包含 P37 路由索引收益。37 项相对 P36
-  为 **-50.1%～+6.5%**，20 项相对 P37 上轮为 **-4.2%～+7.4%**，无 >10% 回归，
-  未修改生产代码；单核转发 79/93 ns（IPv4/IPv6），20 worker 4.84/5.76 ns，
-  纯 Lookup 26.00/35.45 ns，全部转发/Lookup/边缘项仍为 0 B/op、0 allocs/op。
-  延迟 p50 在 E-core/P-core 为转发 79/46 ns 与 101/61 ns、Lookup 43/29 ns。
-  合入面回归覆盖 IPv6 扩展头边界、主机路由/索引 17 用例、IPv6 契约矩阵
-  124 条 PASS 与 `smoke-xplat.sh` 40 叶子。`docs/benchmarks.md` 新增 §30，
-  原“相关报告与入口”顺延为 §31。
+- P39 UDP 基准回归复测与边界补强：在 `origin/main@9aaec9b` 上以同机交替
+  P38 对照复跑 `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`；
+  12 项吞吐最大变慢 +6.1%，p50 最大 +2.9%，p99 的 64 B egress 短样本抖动
+  经 30 样本复核为 +2.3%/+5.6%，无稳定 >10% 回归，未修改生产数据面。
+  新增 `TestDeliverZeroLengthPayload`（IPv4/IPv6）、
+  `TestDeliverMaxIPv4Payload`（65,507 B）、`TestWriteToZeroLengthPayload`
+  与 `TestReadFromZeroLengthBuffer` 四个边界测试。方法与完整对照表见
+  `docs/benchmarks.md` §30。
 - P39 文档迭代：把根 README 重排为部署旅程（概览/能力 → 前置条件 → 快速开始
   → 配置 → 启动/部署 → 验证 → 运维/故障排查 → 参考），并修正构建与平台身份
   命令统一使用 `CGO_ENABLED=0`。在 `origin/main@91fc152` 上复核
