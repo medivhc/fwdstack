@@ -6,7 +6,9 @@
 > 边界；P18 增补 ICMP/UDP/TCP 三层 xplat 冒烟断言，并要求每层至少 2 条；
 > P21 增补 ICMP/UDP/TCP 跨平台对照矩阵，每协议 ≥2 个 linux/darwin 归一化签名
 > 对照用例，并要求两侧签名逐字节一致；P22 增补 IPv6 三层 xplat 契约，覆盖
-> ICMPv6/UDPv6/TCPv6 的伪首部校验和与镜像五元组。
+> ICMPv6/UDPv6/TCPv6 的伪首部校验和与镜像五元组；P30 增补 IPv6 扩展头
+> 跨平台契约，固定 hop-by-hop/routing/destination-options/fragment 的偏移、
+> hop limit 更新与截断拒绝语义。
 > 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -24,6 +26,7 @@
 | 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个 target 至少覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言；`smoke-xplat.sh` 解析 `-v` 输出，任何一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | 跨平台协议对照 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个协议 ≥2 个对照用例；每个用例在 linux/darwin 下各跑一次并生成归一化签名，两侧签名必须完全一致 | `TestXplatProtocolMatrix` |
 | IPv6 跨平台转发 | `xplatTargets` | ICMPv6 / UDPv6 / TCPv6 数据面 | linux（10 B headroom）与 darwin（无 headroom）下，ICMPv6 echo reply、UDPv6 本地交付/egress 归属、TCPv6 握手/流回环各至少 2 条断言；IPv6 伪首部校验和必须有效 | `TestXplatIPv6LayeredForwardingContract`、`scripts/smoke-xplat.sh` |
+| IPv6 扩展头跨平台 | `xplatTargets` | `ip.Parse` → 转发决策 | 两个 target 下 hop-by-hop + destination-options、routing header 的 8/16 B 两种长度、fragment 首片/非首片偏移与 `L4Off/L4Len` 完全一致；hop limit 减一不改变扩展链或传输层字节；截断的扩展头返回 `ip.ErrMalformed` | `TestXplatIPv6ExtensionHeaderContract`、`scripts/smoke-xplat.sh` |
 | IPv4 重组 → UDP | `ip.Reassembler` | `udp.Mux.Deliver` | 乱序分片完成后得到非分片、校验和有效的完整包；调用 `Deliver` 不转移 buffer 所有权 | `TestContractIPv4ReassemblyFeedsUDPMux` |
 | IPv4 重组 → TCP | `ip.Reassembler` | `tcpterm/native.Inject` | 重组后的 SYN 必须能被 native 引擎接受；SYN-ACK 是校验和有效的 IPv4/TCP 包，五元组与监听地址一致 | `TestContractReassembledTCPHandshakeReachesNativeEngine` |
 | buffer 池 → 重组器 | `pkt.Pool` | `ip.Reassembler` | 输入分片由重组器消费并归还；完成包是新所有权的池对象，调用方使用后归还；`Outstanding()` 可检测泄漏 | `TestContractIPv4ReassemblyFeedsUDPMux`、`TestContractICMPFragmentWaitsForReassembly` |
@@ -67,6 +70,10 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 # P22 IPv6 三层 xplat 冒烟（ICMPv6/UDPv6/TCPv6 每层至少 2 条断言）
 go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
 ./scripts/smoke-xplat.sh   # 同时检查 IPv4 与 IPv6 每层通过数 >= 2
+
+# P30 IPv6 扩展头 xplat 契约（每个 target 6 条叶子）
+go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
+./scripts/smoke-xplat.sh   # 检查每个 target 的扩展头叶子通过数 >= 2
 
 # P13 跨平台适配层契约
 go test ./internal/wintun -run TestContract -count=1
@@ -156,6 +163,25 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 
 两个 target × 3 层 × 2 条 = 12 条叶子。`scripts/smoke-xplat.sh` 与 IPv4 层一样
 解析 `-v` 输出，任一 target 任一层的通过数少于 2 即失败。
+
+### 3.5 P30 IPv6 扩展头 xplat 契约
+
+`TestXplatIPv6ExtensionHeaderContract` 复用同一组 target，把 IPv6 扩展链的
+解析与 hop limit 更新固定下来。P22 只覆盖 40 B 基础头；扩展头会改变
+`IHL/L4Off/L4Len`，而传输层伪首部校验和与扩展链无关，因此需要独立断言。
+
+| 叶子 | 固定的外部行为 |
+|---|---|
+| `hop-by-hop-dest-options` | hop-by-hop(0) → destination-options(60) → UDP 后 `IHL/L4Off=56`、`L4Len` 等于 UDP 段长、UDPv6 校验和有效 |
+| `hop-limit-decrement` | 就地减一后 hop limit 64→63，`IHL/L4Off/L4Len/Proto` 不变，扩展链与传输层字节逐字节不变 |
+| `routing-header-lengths` | routing header 为 8 B / 16 B 时 `IHL/L4Off` 分别为 48 / 56，`L4Len` 不变 |
+| `fragment-first` | 首片 `IsFrag=true`、`MoreFrag=true`、`FragOff=0`、`FragID` 保留，`L4Off=48` |
+| `fragment-non-first` | 非首片 `MoreFrag=false`、`FragOff=16`、`L4Off=48`，不把载荷误判为传输层头 |
+| `truncated-extension-rejected` | 扩展头长度超过实际报文时返回 `ip.ErrMalformed`，不得 panic 或越界读取 |
+
+两个 target × 6 条 = 12 条叶子。`scripts/smoke-xplat.sh` 会解析 `-v` 输出，
+任一 target 的扩展头叶子通过数少于 2 即失败。该契约只固定解析/更新语义，
+不覆盖 IPv6 分片重组本身。
 
 ## 4. 未覆盖边界
 
