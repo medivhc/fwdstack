@@ -20,13 +20,6 @@ versioning; dates are UTC.
   `UDPv6/bad-length-rejected` 用例。`smoke-xplat.sh` 按四 target 统计 IPv6
   叶子并检查四个边界用例；`docs/xplat-smoke.md`、`CONTRACT-MATRIX.md`、
   `PLATFORMS.md` 与 README 索引同步。
-- P33 发布候选：`docs/RELEASE.md` 新增 §1，汇总当前功能边界与 Linux / Windows /
-  Android / darwin 平台支持矩阵；在 `origin/main@bd450c0` 上按“3 轮 × 每轮
-  `-count=5`”复跑数据面 37 项并与 P32 对比，全部在 -4.2%～+8.3% 内，无 >10%
-  回归（最大为并发 TCP +8.3%），未改数据面代码；转发/Lookup/扩展头仍为
-  0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §21（与 §20 的转发三场景交叉验证），
-  原“相关报告与入口”顺延为 §22；`go build`、`go vet`、`go test ./...`
-  全绿。
 - P32 数据面与 IPv6 场景基准刷新：在 `origin/main@4d80374` 上按“3 轮 × 每轮
   `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
   报文/TCP 与 IPv6 场景，共 15 样本/组并与 P31 对比。37 个对比项最大变慢
