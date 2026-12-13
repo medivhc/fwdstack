@@ -41,6 +41,18 @@ func (t *captureTx) packets() []sentPacket {
 	return append([]sentPacket(nil), t.sent...)
 }
 
+// retainTx keeps the slice handed to Send without copying it. It lets tests
+// verify that WriteTo owns a private copy instead of exposing the caller's
+// buffer to an asynchronous egress path.
+type retainTx struct {
+	payload []byte
+}
+
+func (t *retainTx) Send(payload []byte, _, _ netip.AddrPort) error {
+	t.payload = payload
+	return nil
+}
+
 func mustAddr(t *testing.T, s string) netip.Addr {
 	t.Helper()
 	a, err := netip.ParseAddr(s)
@@ -126,6 +138,39 @@ func TestBindAndDeliverIPv4(t *testing.T) {
 	}
 	if len(tx.packets()) != 0 {
 		t.Fatal("Deliver sent a packet")
+	}
+}
+
+// TestDeliverCopiesPayload pins endpoint ownership: once Deliver returns, the
+// caller may reuse or recycle the input buffer without changing the queued
+// datagram.
+func TestDeliverCopiesPayload(t *testing.T) {
+	m := NewMux(Config{}, &captureTx{})
+	defer m.Close()
+
+	local := mustAddrPort(t, "192.0.2.1:5353")
+	ep, err := m.Bind(local)
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	remote := mustAddrPort(t, "198.51.100.10:12345")
+	payload := []byte("owned-by-mux")
+	pktIn := testutil.BuildIPv4UDP(remote, local, payload)
+	handled, err := m.Deliver(pktIn, parseIPv4(t, pktIn))
+	if err != nil || !handled {
+		t.Fatalf("Deliver = %v, %v", handled, err)
+	}
+
+	// Reuse the receive buffer the way a pool-backed ingress path would.
+	for i := range pktIn.B {
+		pktIn.B[i] ^= 0xff
+	}
+
+	buf := make([]byte, len(payload))
+	n, src, err := ep.ReadFrom(buf)
+	if err != nil || n != len(payload) || string(buf[:n]) != "owned-by-mux" || src != remote {
+		t.Fatalf("ReadFrom = %q from %v, %v; want %q from %v",
+			buf[:n], src, err, payload, remote)
 	}
 }
 
@@ -332,6 +377,33 @@ func TestWriteToUsesBoundSource(t *testing.T) {
 	}
 }
 
+// TestWriteToCopiesPayload pins egress ownership: WriteTo must not expose the
+// caller's slice to Tx, because the caller may reuse it immediately after the
+// call returns.
+func TestWriteToCopiesPayload(t *testing.T) {
+	tx := &retainTx{}
+	m := NewMux(Config{}, tx)
+	defer m.Close()
+
+	ep, err := m.Bind(mustAddrPort(t, "192.0.2.1:5353"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := mustAddrPort(t, "198.51.100.20:80")
+	src := []byte("caller-buffer")
+	n, err := ep.WriteTo(src, dst)
+	if err != nil || n != len(src) {
+		t.Fatalf("WriteTo = %d, %v", n, err)
+	}
+
+	for i := range src {
+		src[i] = 0
+	}
+	if string(tx.payload) != "caller-buffer" {
+		t.Fatalf("Tx retained %q, want caller-buffer", tx.payload)
+	}
+}
+
 func TestWriteToErrors(t *testing.T) {
 	tx := &captureTx{err: errors.New("tx failed")}
 	m := NewMux(Config{}, tx)
@@ -367,6 +439,38 @@ func TestBindValidationAndLimits(t *testing.T) {
 	}
 	if _, err := m.Bind(mustAddrPort(t, "192.0.2.1:54")); !errors.Is(err, ErrMaxEndpoints) {
 		t.Fatalf("limit error = %v", err)
+	}
+}
+
+// TestBindUnmapsIPv4Mapped pins the address normalization used by Bind and
+// WriteTo: a v4-mapped IPv6 tuple and its plain IPv4 form are the same
+// endpoint, and egress records the unmapped destination.
+func TestBindUnmapsIPv4Mapped(t *testing.T) {
+	tx := &captureTx{}
+	m := NewMux(Config{}, tx)
+	defer m.Close()
+
+	mapped := mustAddrPort(t, "[::ffff:192.0.2.1]:5353")
+	plain := mustAddrPort(t, "192.0.2.1:5353")
+	ep, err := m.Bind(mapped)
+	if err != nil {
+		t.Fatalf("Bind(%v): %v", mapped, err)
+	}
+	if got := ep.LocalAddr(); got != plain {
+		t.Fatalf("LocalAddr = %v, want %v", got, plain)
+	}
+	if _, err := m.Bind(plain); !errors.Is(err, ErrAlreadyBound) {
+		t.Fatalf("Bind(%v) = %v, want ErrAlreadyBound", plain, err)
+	}
+
+	mappedDst := mustAddrPort(t, "[::ffff:198.51.100.20]:80")
+	wantDst := mustAddrPort(t, "198.51.100.20:80")
+	if n, err := ep.WriteTo([]byte("x"), mappedDst); err != nil || n != 1 {
+		t.Fatalf("WriteTo(mapped) = %d, %v", n, err)
+	}
+	sent := tx.packets()
+	if len(sent) != 1 || sent[0].dst != wantDst {
+		t.Fatalf("egress dst = %v, want %v", sent[0].dst, wantDst)
 	}
 }
 

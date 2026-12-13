@@ -15,8 +15,10 @@
 > 拒绝用例；P35 收口 IPv6 协议矩阵，逐用例标注 Linux/macOS/Windows 验证状态、
 > 未原生验证原因，并要求每个 target 的 10 个用例精确齐全；P36 在
 > `main@578ca14` 上原样复验三平台矩阵与 40/24/24 条叶子，记录命令、环境与
-> 日志路径（§3.10）。
-> 日期：2026-12-13
+> 日志路径（§3.10）；P38 在 `e3e4d79` 上补 UDP 长度/填充边界，新增
+> `ip-padding-ignored` 对照用例，并补 payload 所有权与 v4-mapped 地址归一化
+> 断言（§3.3、§1）。
+> 日期：2026-12-14
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
 > `stats` 和 gVisor adapter 仍是 stub，不在本轮契约断言范围内。
@@ -26,9 +28,10 @@
 | 边界 | 生产方 | 消费方 | 固定契约 | 测试 |
 |---|---|---|---|---|
 | IP → ICMP | `ip.Parse` | `icmp.Handler.Handle` | 协议号必须与 IP 版本匹配；分片必须先重组；错误包被消费并返回 sentinel，绝不 panic、不回包 | `TestContractICMPRejectsProtocolFamilyMismatch`、`TestContractICMPFragmentWaitsForReassembly` |
-| IP → UDP | `ip.Parse` | `udp.Mux.Deliver` | `Info.L4Off/L4Len` 是唯一的传输层视图；扩展头之后仍能按目的地址和端口精确匹配；校验和语义与 IP 版本一致 | `TestContractIPv6ExtensionHeadersReachUDPMux`，以及 `internal/udp` 既有用例 |
+| IP → UDP | `ip.Parse` | `udp.Mux.Deliver` | `Info.L4Off/L4Len` 是唯一的传输层视图；扩展头之后仍能按目的地址和端口精确匹配；校验和语义与 IP 版本一致；UDP 长度字段是数据报边界，IP 尾部填充既不交付也不参与校验和 | `TestContractIPv6ExtensionHeadersReachUDPMux`、`TestXplatProtocolMatrix/UDP/ip-padding-ignored`，以及 `internal/udp` 既有用例 |
 | ICMP 跨平台转发 | `ip.Parse` | `icmp.Handler.Handle` | linux（10 B virtio-net headroom）与 darwin（无 headroom）下，一个 echo request 必须生成恰好 1 个 echo reply；reply 的类型/代码、ICMP 校验和、IPv4 五元组、id/seq 与 payload 全部固定 | `TestXplatLayeredForwardingContract/ICMP` |
 | UDP 跨平台转发 | `udp.Mux` | 本机 endpoint / egress `Tx` | linux（10 B virtio-net headroom）与 darwin（无 headroom）必须给出同样的交付、源地址和边界行为；0 长度、最大 IPv4 数据报、超长长度字段、短读缓冲截断、并发同源端口均固定 | `TestXplatUDPForwardingContract`、`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、`TestXplatUDPConcurrentBindSameSourcePort`、`TestXplatLayeredForwardingContract/UDP` |
+| UDP payload 所有权与地址归一化 | `udp.Mux` / `udp.Endpoint` | 调用方 / `udp.Tx` | `Deliver` 与 `WriteTo` 必须复制调用方缓冲区，调用方可在返回后立即复用；v4-mapped IPv6 的 bind、源地址与 egress 目标归一化为 IPv4，且与纯 IPv4 绑定冲突 | `TestContractUDPMuxPayloadOwnership`、`TestDeliverCopiesPayload`、`TestWriteToCopiesPayload`、`TestBindUnmapsIPv4Mapped` |
 | TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort`、`TestXplatLayeredForwardingContract/TCP` |
 | 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个 target 至少覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言；`smoke-xplat.sh` 解析 `-v` 输出，任何一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | 跨平台协议对照 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个协议 ≥2 个对照用例；每个用例在 linux/darwin 下各跑一次并生成归一化签名，两侧签名必须完全一致 | `TestXplatProtocolMatrix` |
@@ -134,13 +137,14 @@ root；linux 在主 CI 原生执行，darwin 由 `macos-latest` runner 原生执
 
 ### 3.3 P21 ICMP/UDP/TCP 对照矩阵
 
-`TestXplatProtocolMatrix` 把每个协议拆成两个独立对照用例。用例本身不比较
-`reflect.DeepEqual` 的对象，而是返回一个归一化字符串签名（五元组、类型/代码、
-id/seq、payload、分段大小、错误 sentinel 等），再断言 `linux == darwin`。这样
-失败信息直接给出两侧差异，也不会因为未归一化的内部字段产生假阳性。
+`TestXplatProtocolMatrix` 把每个协议拆成至少两个独立对照用例（P38 起 UDP
+为三个）。用例本身不比较 `reflect.DeepEqual` 的对象，而是返回一个归一化字符串
+签名（五元组、类型/代码、id/seq、payload、分段大小、错误 sentinel 等），再断言
+`linux == darwin`。这样失败信息直接给出两侧差异，也不会因为未归一化的内部字段
+产生假阳性。
 
 ```sh
-# 只跑协议对照矩阵（22 个子测试：1 顶层 + 3 协议 + 6 用例 + 12 target 叶子）
+# 只跑协议对照矩阵（25 个子测试：1 顶层 + 3 协议 + 7 用例 + 14 target 叶子）
 go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 ```
 
@@ -150,6 +154,7 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 | ICMP | `fragment-reassembly` | 乱序两片重组后交给 handler，恰好回 1 个 reply；重组结果非分片、校验和有效、池对象无泄漏 | `fragments=2 replies=1 type=0 code=0 src=… dst=… id=0x4444 seq=4 payload="0123456789abcdef"` |
 | UDP | `datagram-roundtrip` | `ReadFrom` 返回完整 payload、远端源地址和绑定本地地址；`WriteTo` 后 egress 恰好 1 个数据报且五元组正确 | `payload="xplat-matrix-udp" src=198.51.100.10:12345 local=192.0.2.1:5353 egress=1` |
 | UDP | `malformed-length-rejected` | UDP 长度字段大于实际 IPv4 负载时，`Deliver` 返回 `handled=true, ErrMalformed`，且不产生任何 egress 包 | `handled=true err=udp: ip: malformed packet egress=0` |
+| UDP | `ip-padding-ignored` | IPv4 总长度包含 UDP 数据报之后的填充字节时，只交付 UDP 长度字段声明的 payload；填充不参与校验和，也不进入 egress | `payload="udp-length-is-authoritative" ip-l4=41 padding=6 delivered=27` |
 | TCP | `handshake-tuple` | Dial/Accept 完成且两端 tuple 互为镜像；`Dialed`/`Accepted` 各 1，握手错误为 0 | `client=10.0.2.1:40000->10.0.2.2:8080 server=… dialed=1 accepted=1 handshake_err=0` |
 | TCP | `mss-segmentation` | MSS=64 下 197 B 流被切成 `[5 64 64 64]`，每段落在 `(0, MSS]`，总字节数守恒 | `segments=[5 64 64 64] bytes=197` |
 

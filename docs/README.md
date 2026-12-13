@@ -56,14 +56,14 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵 |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化 |
 
 ## 4. 验证报告与基线
 
 | 报告 / 产物 | 内容 |
 |---|---|
 | [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
-| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37 数字、自动回归门禁与后续计划（P37 见 §28） |
+| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29） |
 | [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
 | [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
 | [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |

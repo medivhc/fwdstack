@@ -26,6 +26,10 @@
 > P37 在 `4286dbe` 上重写路由查找索引：整数键 + 按前缀长度分桶 + 快照内
 > `*Route` 返回，1024 条规则下纯 Lookup 从 52/53 ns 降到 25/36 ns，单核转发
 > 从 104/106 ns 降到 79/93 ns，20 worker 从约 6 ns 降到约 4.7/5.5 ns，见 §28。
+> P38 在 `e3e4d79` 上为 UDP 数据路径补吞吐/时延基准：新增
+> `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`，覆盖 IPv4/IPv6、
+> 64/512/1200 B 负载和 deliver-read/egress 两个方向，3 轮 × 5 样本；1200 B
+> 本地交付约 958/982 ns、egress 约 210/210 ns，见 §29。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -3327,7 +3331,162 @@ IPv4 转发约 79 ns，IPv6 约 93–94 ns。IPv6 的剩余成本主要在 40 �
 - 边界同 §27：这是单个算子的调用成本，不含真实 TUN 收发、队列或生产网卡；
   `rules=1` 的小表线性路径和共享机噪声仍会带来约 ±3% 波动。
 
-## 29. 相关报告与入口
+## 29. P38 UDP 数据路径吞吐与时延（2026-12-14）
+
+> P36/P37 的基准集中在转发、查找和单个 `BenchmarkUDPLocalDeliverIPv4/6`
+> 场景；UDP 只有 1200 B、deliver+read 合并的一组数字，没有独立的 egress
+> 度量，也没有小/中/满负载的缩放对比。P38 新增两组基准，把
+> `udp.Mux`/`udp.Endpoint` 边界上的两个方向拆开，并按 64/512/1200 B
+> 负载给出 3 轮 × 5 样本的吞吐与时延表。
+
+### 29.1 新增基准
+
+`bench/udp_bench_test.go`：
+
+- `BenchmarkUDPDataPath/deliver-read/{ipv4,ipv6}/payload={64,512,1200}`：
+  已解析的入站报文交给 `Mux.Deliver`，校验和通过后复制进 endpoint 队列，
+  再由 `Endpoint.ReadFrom` 读回应用缓冲区。`ip.Parse` 在计时循环之外，沿用
+  §27 的算子级隔离方式。
+- `BenchmarkUDPDataPath/egress/{ipv4,ipv6}/payload={64,512,1200}`：
+  `Endpoint.WriteTo` 复制应用缓冲区并交给 `Tx`；基准使用不保留、不写 I/O 的
+  丢弃 sink，因此计时包含 mux 的复制，不包含真实网卡/TUN 发送。
+- `BenchmarkUDPDataPathLatency`：同样两个方向、两个地址族、三种负载，复用
+  §27.8 的 `runLatency`；deliver-read 批大小为 4，egress 为 64，报告
+  p50/p90/p99/p99.9/max。
+
+未覆盖：`ip.Parse`、TUN/socket 系统调用、NAT/conntrack/queue、真实网卡；
+这些仍属于端到端路径，不能与本节数字直接相加或对比。
+
+### 29.2 方法与环境
+
+- 机器与 §27.1/§27.8 相同：12th Gen Intel i7-12700，19 号 E-core
+  （3.6 GHz，`powersave` governor），`GOMAXPROCS=1 taskset -c 19`。
+- 每组 3 个干净轮次，每轮 `-benchtime=1s -count=5`；共 15 个样本，表中取
+  15 个样本的中位数。3 轮之间没有并行基准或其它固定核任务。
+- 命令：
+
+```sh
+# 吞吐
+for r in 1 2 3; do
+  GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+    -bench '^BenchmarkUDPDataPath$' -benchmem -benchtime=1s -count=5
+done
+
+# 时延
+for r in 1 2 3; do
+  GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+    -bench '^BenchmarkUDPDataPathLatency$' -benchmem -benchtime=1s -count=5
+done
+```
+
+共享开发机未锁频；吞吐表在 3 轮内通常稳定在 ±3%，时延的 p99.9/max 会受
+GC 与宿主机调度影响，按 §27.8 的约定只用于观察长尾。
+
+### 29.3 吞吐
+
+单位 ns/op；吞吐由 `-benchmem` 的 MB/s 换算。`B/op`/`allocs/op` 为 15 个
+样本的稳定值。
+
+#### 29.3.1 deliver-read
+
+| 地址族 | payload | ns/op | 吞吐 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| IPv4 | 64 | 228.50 | 280.1 MB/s | 128 | 2 |
+| IPv4 | 512 | 519.00 | 986.5 MB/s | 576 | 2 |
+| IPv4 | 1200 | 958.40 | 1,252.0 MB/s | 1,344 | 2 |
+| IPv6 | 64 | 241.10 | 265.4 MB/s | 128 | 2 |
+| IPv6 | 512 | 541.20 | 946.1 MB/s | 576 | 2 |
+| IPv6 | 1200 | 982.00 | 1,222.0 MB/s | 1,344 | 2 |
+
+#### 29.3.2 egress
+
+| 地址族 | payload | ns/op | 吞吐 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| IPv4 | 64 | 42.97 | 1,489.4 MB/s | 64 | 1 |
+| IPv4 | 512 | 97.90 | 5,229.7 MB/s | 512 | 1 |
+| IPv4 | 1200 | 210.20 | 5,709.7 MB/s | 1,280 | 1 |
+| IPv6 | 64 | 43.00 | 1,488.3 MB/s | 64 | 1 |
+| IPv6 | 512 | 99.34 | 5,153.8 MB/s | 512 | 1 |
+| IPv6 | 1200 | 209.90 | 5,715.9 MB/s | 1,280 | 1 |
+
+deliver-read 从 64 B 到 1200 B 近似线性：IPv4 为 228→519→958 ns，IPv6 为
+241→541→982 ns；IPv6 相对 IPv4 分别慢约 5.6%/4.3%/2.5%，剩余差异主要是
+128 位键、IPv6 伪首部校验和和 40 字节首部的固定成本。egress 在三种负载下
+IPv4/IPv6 几乎相同（43/43、98/99、210/210 ns），说明 egress 主要由 payload
+复制和分配器主导，地址族只贡献固定开销。
+
+分配路径与实现一致：deliver-read 每次 2 allocs/op（队列 payload 复制 +
+队列槽位），egress 每次 1 allocs/op（`WriteTo` 的 payload 复制）；1200 B
+在 size class 中落到 1,280 B，因此 egress 为 1,280 B/op，deliver-read 另加
+64 B 队列槽位为 1,344 B/op。两组都没有池化；若要进一步降低 egress 分配，
+需要引入可复用的发送缓冲，属于后续数据面优化，不在 P38 范围内。
+
+### 29.4 时延
+
+单位 ns；每格为 15 个样本的中位数。deliver-read 批大小 4，egress 批大小 64。
+
+#### 29.4.1 deliver-read
+
+| 地址族 | payload | p50 | p90 | p99 | p99.9 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| IPv4 | 64 | 210 | 257 | 774 | 1,685 | 2,531,703 |
+| IPv4 | 512 | 492 | 602 | 1,280 | 13,503 | 2,554,301 |
+| IPv4 | 1200 | 854 | 1,297 | 2,541 | 15,673 | 2,581,319 |
+| IPv6 | 64 | 231 | 281 | 805 | 1,725 | 1,892,658 |
+| IPv6 | 512 | 510 | 621 | 1,319 | 12,957 | 2,565,418 |
+| IPv6 | 1200 | 888 | 1,305 | 2,467 | 15,042 | 2,563,447 |
+
+#### 29.4.2 egress
+
+| 地址族 | payload | p50 | p90 | p99 | p99.9 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| IPv4 | 64 | 42 | 56 | 109 | 862 | 184,165 |
+| IPv4 | 512 | 72 | 154 | 852 | 1,143 | 162,110 |
+| IPv4 | 1200 | 141 | 326 | 980 | 157,667 | 181,981 |
+| IPv6 | 64 | 42 | 53 | 101 | 855 | 125,982 |
+| IPv6 | 512 | 69 | 155 | 832 | 1,137 | 168,405 |
+| IPv6 | 1200 | 141 | 326 | 959 | 157,562 | 161,145 |
+
+p50 与吞吐表的 ns/op 同量级（deliver-read 1200 B：854/888 → 958/982 ns），
+说明批内采样没有系统性偏差；p99 在 64 B 上约 0.8 µs，在 1200 B 上约
+2.5 µs（deliver-read），egress 分别约 0.1 µs 与 1.0 µs。p99.9/max 的
+尖峰（deliver-read 可达毫秒级）来自单 P 调度、GC 和共享宿主机，不应解读为
+线上 SLO；这也是时延表只把 p50/p99 用于横向比较的原因。
+
+### 29.5 3 轮稳定性
+
+以 1200 B 为例，每轮 5 个样本的中位数：
+
+| 场景 | 第 1 轮 | 第 2 轮 | 第 3 轮 | 15 样本中位 |
+|---|---:|---:|---:|---:|
+| deliver-read IPv4 ns/op | 958.40 | 954.70 | 960.20 | 958.40 |
+| deliver-read IPv6 ns/op | 980.70 | 984.00 | 982.00 | 982.00 |
+| egress IPv4 ns/op | 207.70 | 214.10 | 210.40 | 210.20 |
+| egress IPv6 ns/op | 207.60 | 212.40 | 210.50 | 209.90 |
+| deliver-read IPv4 p50 | 966 | 854 | 840 | 854 |
+| deliver-read IPv6 p50 | 915 | 888 | 866 | 888 |
+| egress IPv4 p50 | 148 | 139 | 141 | 141 |
+| egress IPv6 p50 | 143 | 140 | 140 | 141 |
+
+吞吐在 3 轮内最大偏离中位约 2%；p50 除 deliver-read IPv4 首轮（966 ns，
+较中位高约 13%）外均在 ±3% 内。没有出现某一轮系统性变慢或变快，3×5 的
+取中位数方法可用。
+
+### 29.6 回归判定与边界
+
+- P38 是新增场景，没有 P37 同口径基线；不声称“变快/变慢”，只提供后续
+  迭代的 UDP 数据路径基线。
+- 既有自动门禁不变：`TestPerformanceGate` 仍使用
+  `BenchmarkUDPLocalDeliverIPv4` 的 ns/op、B/op、allocs/op；本节的
+  `BenchmarkUDPDataPath*` 不进入门禁，避免把共享宿主机上的长尾带入 CI。
+- 与 §27.8 的 `udp/ipv4/local`（p50 868 ns、ns/op 1,015）和
+  `udp/ipv6/local`（p50 891 ns、ns/op 1,040）相比，本次 deliver-read
+  1200 B 的 p50 为 854/888 ns，处于同一水平；差异来自 15 样本中位数、
+  首轮频率和共享机噪声，不应视为优化或回归。
+- 边界同 §27：不含真实 TUN/socket 收发、NAT/conntrack/queue 或生产网卡；
+  egress 的 `Tx` 是丢弃 sink，不代表真实发送成本。数字只用于同机回归。
+
+## 30. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
