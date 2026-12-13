@@ -13,7 +13,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [../README.md](../README.md) | 产品定位、部署旅程（快速开始→安装→最小配置→启动验证→生产部署→运维→排障→参考）、能力矩阵与已知限制 |
+| [../README.md](../README.md) | 产品定位、部署旅程（概览→前置条件→快速开始→配置→启动/部署→验证→运维/排障→参考）、能力矩阵与已知限制 |
 | [INSTALL.md](INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
 | [api-contract.md](api-contract.md) | 核心 API 端点表、退出码、输出流向、配置严格性与兼容规则 |
