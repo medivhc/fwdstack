@@ -7,6 +7,13 @@ versioning; dates are UTC.
 
 ### Added
 
+- P41 契约测试：IPv6 扩展头链上限跨平台契约。`TestXplatIPv6ExtensionHeaderContract`
+  新增 `extension-chain-limit`，在 linux/darwin/android/windows 四 target 上固定
+  16 层目的选项头仍解析出 UDP、17 层返回 `ip.ErrMalformed`，与
+  `TestParseIPv6ExtensionChainBoundary` 的单测上限一致；扩展头套件由 6 个
+  用例扩到 7 个（24 → 28 条 target 叶子）。协议矩阵与三层转发保持 40/40、
+  24/24，`smoke-xplat.sh` 退出码 0；`docs/CONTRACT-MATRIX.md` 新增 §3.12，
+  `docs/xplat-smoke.md` 补 §4.6。
 - P40 文档：IPv6 三平台状态矩阵复验与部署边界。在 `origin/main@9bdd43e` 上
   复跑 IPv6 协议矩阵（10 用例 × 4 target）、三层转发与扩展头套件，叶子计数
   40/24/24 全部 PASS，`smoke-xplat.sh` 退出码 0 并完成
