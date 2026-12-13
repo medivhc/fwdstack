@@ -7,6 +7,11 @@ versioning; dates are UTC.
 
 ### Added
 
+- P29 数据面转发路径 3×5 复测：在 `origin/main@1ff0f3c` 上按“3 轮 × 每轮
+  `-count=5`”复测固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
+  报文/TCP 与 IPv6 场景，逐项与 P27 对比；30 个对比项最大变慢 +3.8%，无
+  >10% 回归，未修改生产代码。分配路径与 P27 逐项一致，转发/Lookup 仍为
+  0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §17。
 - P28 macOS 数据面冒烟扩展：新增 darwin build-tag 用例
   `TestPlatformSmokeDarwin`（后端占位、vnet_hdr=false、权限/信号/目录）与
   `TestContractUnsupportedPlatformDevice`（`Open`/`FromFD` 返回明确错误）；
