@@ -16,6 +16,16 @@ versioning; dates are UTC.
   按平台写明 IPv6 透传的部署范围、Wintun/VpnService 真机验收要求与“只透传、
   不做 NAT66”边界；`docs/CONTRACT-MATRIX.md` 新增 §3.11 复验记录，
   `docs/xplat-smoke.md` 补 §4.5 实跑证据，`docs/PLATFORMS.md` 同步平台索引。
+- P40 数据面延迟/吞吐复跑：在 `origin/main@9bdd43e`（P37 索引、P38 UDP 与
+  热路径门禁、P39 路由迭代之后）上用 §27 的同一组命令复跑数据面全组与
+  8 个延迟场景，3 轮 × 5 样本取中位数。固定单核转发因 P37 索引下降
+  9%～22%（IPv4 16/128/1024 条规则 -20.4%/-19.3%/-22.0%，IPv6
+  -8.9%/-9.6%/-10.7%），纯 Lookup 下降 2.9%～50.6%；20 worker 四组
+  -20.0%～+1.3%，IPv6 并发梯度 -0.9%～-9.5%；报文/TCP 与 IPv6 边缘项在
+  -12.1%～+6.7% 内，最大变慢为 `BenchmarkICMPv6Error` +6.7%，无 >10%
+  回归，热路径项仍为 0 B/op、0 allocs/op。延迟侧 E-core 转发 p50 从 105
+  降到 81 ns、P-core 从 66 降到 47 ns，UDP/TCP 在 -1%～+5% 内。方法与
+  完整表见 `docs/benchmarks.md` §32。
 - P39 UDP 基准回归复测与边界补强：在 `origin/main@9aaec9b` 上以同机交替
   P38 对照复跑 `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`；
   12 项吞吐最大变慢 +6.1%，p50 最大 +2.9%，p99 的 64 B egress 短样本抖动
@@ -23,7 +33,7 @@ versioning; dates are UTC.
   新增 `TestDeliverZeroLengthPayload`（IPv4/IPv6）、
   `TestDeliverMaxIPv4Payload`（65,507 B）、`TestWriteToZeroLengthPayload`
   与 `TestReadFromZeroLengthBuffer` 四个边界测试。方法与完整对照表见
-  `docs/benchmarks.md` §30。
+  `docs/benchmarks.md` §31。
 - P39 文档迭代：把根 README 重排为部署旅程（概览/能力 → 前置条件 → 快速开始
   → 配置 → 启动/部署 → 验证 → 运维/故障排查 → 参考），并修正构建与平台身份
   命令统一使用 `CGO_ENABLED=0`。在 `origin/main@91fc152` 上复核
