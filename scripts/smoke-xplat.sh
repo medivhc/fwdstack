@@ -19,6 +19,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
 if ! command -v go >/dev/null 2>&1 && [[ -x /usr/local/go/bin/go ]]; then
     export PATH=/usr/local/go/bin:$PATH
 fi
@@ -97,6 +100,68 @@ grep -qx 'cgo=false' <<<"$INFO" || {
     exit 1
 }
 
+echo "smoke-xplat: checking -platform-info backend identity"
+info_value() { sed -n "s/^$1=//p" <<<"$INFO"; }
+HOST_GOOS=$(go env GOOS)
+HOST_GOARCH=$(go env GOARCH)
+[[ "$(info_value goos)" == "$HOST_GOOS" ]] || {
+    echo "smoke-xplat: goos=$(info_value goos), go env reports $HOST_GOOS" >&2
+    exit 1
+}
+[[ "$(info_value goarch)" == "$HOST_GOARCH" ]] || {
+    echo "smoke-xplat: goarch=$(info_value goarch), go env reports $HOST_GOARCH" >&2
+    exit 1
+}
+case "$HOST_GOOS" in
+    linux)
+        [[ "$(info_value tun_backend)" == "Linux TUN (/dev/net/tun)" ]] || {
+            echo "smoke-xplat: linux tun_backend=$(info_value tun_backend)" >&2
+            exit 1
+        }
+        [[ "$(info_value vnet_hdr)" == "true" ]] || {
+            echo "smoke-xplat: linux vnet_hdr=$(info_value vnet_hdr), want true" >&2
+            exit 1
+        }
+        ;;
+    windows)
+        [[ "$(info_value tun_backend)" == "Wintun (wintun.dll)" ]] || {
+            echo "smoke-xplat: windows tun_backend=$(info_value tun_backend)" >&2
+            exit 1
+        }
+        [[ "$(info_value vnet_hdr)" == "false" ]] || {
+            echo "smoke-xplat: windows vnet_hdr=$(info_value vnet_hdr), want false" >&2
+            exit 1
+        }
+        ;;
+    darwin)
+        [[ "$(info_value tun_backend)" == "unsupported (build-only)" ]] || {
+            echo "smoke-xplat: darwin tun_backend=$(info_value tun_backend)" >&2
+            exit 1
+        }
+        [[ "$(info_value vnet_hdr)" == "false" ]] || {
+            echo "smoke-xplat: darwin vnet_hdr=$(info_value vnet_hdr), want false" >&2
+            exit 1
+        }
+        ;;
+    *)
+        [[ "$(info_value tun_backend)" == "unsupported (build-only)" ]] || {
+            echo "smoke-xplat: ${HOST_GOOS} tun_backend=$(info_value tun_backend)" >&2
+            exit 1
+        }
+        [[ "$(info_value vnet_hdr)" == "false" ]] || {
+            echo "smoke-xplat: ${HOST_GOOS} vnet_hdr=$(info_value vnet_hdr), want false" >&2
+            exit 1
+        }
+        ;;
+esac
+for field in config_dir state_dir shutdown_signals; do
+    [[ -n "$(info_value "$field")" ]] || {
+        echo "smoke-xplat: -platform-info has an empty $field" >&2
+        exit 1
+    }
+done
+echo "smoke-xplat: backend identity OK (${HOST_GOOS}/${HOST_GOARCH}, cgo=false)"
+
 echo "smoke-xplat: version metadata"
 VERSION=$(tr -d '[:space:]' <VERSION)
 [[ -n "$VERSION" ]] || { echo "smoke-xplat: empty VERSION" >&2; exit 1; }
@@ -110,4 +175,42 @@ grep -Fq "$VERSION" docs/RELEASE-NOTES-xplat.md || {
 }
 echo "smoke-xplat: VERSION=$VERSION"
 echo "smoke-xplat: $INFO"
+
+echo "smoke-xplat: building and executing the host binary"
+BIN="$WORK/fwdstack"
+[[ "$HOST_GOOS" == "windows" ]] && BIN="$BIN.exe"
+CGO_ENABLED=0 go build -o "$BIN" ./cmd/fwdstack
+VER=$("$BIN" -version)
+grep -q '^fwdstack ' <<<"$VER" || {
+    echo "smoke-xplat: unexpected -version output: $VER" >&2
+    exit 1
+}
+grep -Fq "$VERSION" <<<"$VER" || {
+    echo "smoke-xplat: -version does not mention VERSION=$VERSION: $VER" >&2
+    exit 1
+}
+BIN_INFO=$("$BIN" -platform-info)
+for field in goos goarch cgo tun_backend vnet_hdr; do
+    [[ "$(sed -n "s/^${field}=//p" <<<"$BIN_INFO")" == "$(info_value "$field")" ]] || {
+        echo "smoke-xplat: binary ${field}=$(sed -n "s/^${field}=//p" <<<"$BIN_INFO"), go run reports $(info_value "$field")" >&2
+        exit 1
+    }
+done
+CFG=$("$BIN" -config examples/fwdstack.yaml -check-config)
+grep -Fq 'configuration OK' <<<"$CFG" || {
+    echo "smoke-xplat: valid config was not accepted: $CFG" >&2
+    exit 1
+}
+printf 'routes:\n  - dst: 10.0.0.0/8\n    gateway: fd00::1\n' >"$WORK/invalid.yaml"
+if "$BIN" -config "$WORK/invalid.yaml" -check-config >"$WORK/invalid.out" 2>&1; then
+    echo "smoke-xplat: invalid config was accepted" >&2
+    exit 1
+fi
+grep -Fq 'invalid configuration' "$WORK/invalid.out" || {
+    echo "smoke-xplat: invalid config failed without a validation error" >&2
+    cat "$WORK/invalid.out" >&2
+    exit 1
+}
+echo "smoke-xplat: host binary and config validation OK ($VER)"
+
 echo "smoke-xplat: OK (cross targets: $SMOKE_TARGETS)"
