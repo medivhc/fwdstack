@@ -7,7 +7,8 @@
 > P17 复跑全矩阵与 xplat smoke，并按本次实测校准三个性能门禁的参考值与
 > 分配预算；P20 把 `route.Lookup` 改为最长前缀索引并做前后对比；P24 复跑
 > IPv4 并补齐 IPv6 转发、并发梯度与纯 Lookup 基准；P25 复跑数据面全组并核对
-> P24 之后的环比，未发现 >10% 回归。
+> P24 之后的环比，未发现 >10% 回归；P27 再次复跑并与 P25 对比，新增 IPv6
+> 扩展头转发、ICMPv6 echo/error 与 UDPv6 本地交付基准。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -1593,7 +1594,179 @@ P24 同项 IPv4 为 26.24 / 51.39 / 51.33 / 51.99 ns，IPv6 为
   与纯路由查找，不含扩展头、分片、ICMPv6、真实 TUN 收发或生产网卡吞吐；
   `BenchmarkForward*Scaling` 仍不进入自动门禁。
 
-## 16. 相关报告与入口
+## 16. P27 数据面复跑与 IPv6 场景基准（2026-12-13）
+
+> 本节在 `origin/main@1911c0e` 上复跑数据面基准，与 §15 的 P25 同项做环比，
+> 并补齐 P24/P25 只覆盖“IPv6/UDP 单包转发决策”之外的四类 IPv6 场景：
+> 带扩展头的转发、ICMPv6 echo、ICMPv6 错误生成与 UDPv6 本地交付。生产代码
+> 未改，只新增 `bench` 用例并更新文档。所有数字沿用固定 CPU 亲和性与
+> `GOMAXPROCS`，取中位数。
+
+### 16.1 新增 IPv6 场景用例
+
+| 用例 | 路径 | 与 IPv4 对照 |
+|---|---|---|
+| `BenchmarkForwardIPv6ExtensionHeader` | 1024 条 `/64` 规则；IPv6 头 + hop-by-hop + destination-options + UDP；解析扩展链、hop limit 减一、128 位查找 | `BenchmarkForwardIPv6Scaling`（无扩展头） |
+| `BenchmarkICMPv6Echo` | 解析 IPv6、校验伪首部校验和、构造 echo reply | `BenchmarkICMPEchoIPv4` |
+| `BenchmarkICMPv6Error` | hop limit 超限，引用触发报文生成 ICMPv6 错误 | `BenchmarkICMPErrorIPv4` |
+| `BenchmarkUDPLocalDeliverIPv6` | 校验强制 UDPv6 校验和、查绑定端点、拷贝 payload 并读回 | `BenchmarkUDPLocalDeliverIPv4` |
+
+扩展头用例断言 `info.IHL == 56 && info.Proto == 17`，确保测的是扩展链后的
+传输层；四个用例读路径仍为 0 B/op、0 allocs/op（ICMP/UDP 侧分配与 IPv4
+同类用例一致，见 §16.7）。
+
+### 16.2 环境与复现
+
+环境同 §2/§12：i7-12700、20 vCPU、Linux amd64、go1.23.1。本轮与其他并行
+任务共享机器，`/proc/loadavg` 在 1.4–15.5 之间波动。固定单核、Lookup、
+报文/TCP 串行组在 loadavg 1.4–5.0 时采样；20 worker 组在 loadavg 1.5–15.5
+下各跑 2 轮、共 10 个样本取合并中位数，以降低单轮尖峰影响。
+
+```sh
+# 固定单核：IPv4 + IPv6，1/16/128/1024 条规则
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(1|16|128|1024)/workers=1$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 20 worker：16/1024 条规则，两种地址族（本轮跑 2 次合并）
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(16|1024)/workers=20$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# IPv6 并发梯度：1024 条规则，workers=1/2/4/8/16/20（本轮跑 2 次合并）
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench '^BenchmarkForwardIPv6Scaling/rules=1024/' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 纯 Lookup：IPv4 与 IPv6
+GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
+  -bench '^BenchmarkLookup' -benchmem -benchtime=1s -count=5
+
+# 报文/TCP 串行组 + 新增 IPv6 场景
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkIPv4Reassembly|BenchmarkICMPEchoIPv4|BenchmarkICMPErrorIPv4|BenchmarkUDPLocalDeliverIPv4|BenchmarkTCPThroughput|BenchmarkTCPManyConnections|BenchmarkForwardIPv6ExtensionHeader|BenchmarkICMPv6Echo|BenchmarkICMPv6Error|BenchmarkUDPLocalDeliverIPv6' \
+  -benchmem -benchtime=2s -count=5 -timeout 25m
+
+# 20 worker TCP 吞吐
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkTCPConcurrentThroughput' -benchmem -benchtime=2s -count=5
+```
+
+### 16.3 固定单核：与 P25 对比
+
+`workers=1`、5 轮中位数；环比对象为 §15.2 的 P25 同项：
+
+| 规则数 | IPv4 P27 ns/op | 环比 P25 | IPv4 吞吐 | IPv6 P27 ns/op | 环比 P25 | IPv6 吞吐 | IPv6 vs IPv4 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 80.37 | +0.0% | 15,279.6 MB/s | 78.31 | +0.4% | 15,936.1 MB/s | 0.97x |
+| 16 | 104.90 | +0.2% | 11,710.6 MB/s | 106.20 | +0.7% | 11,753.1 MB/s | 1.01x |
+| 128 | 104.60 | -0.2% | 11,734.9 MB/s | 106.40 | +0.0% | 11,728.6 MB/s | 1.02x |
+| 1024 | 104.30 | -0.5% | 11,769.5 MB/s | 107.70 | +0.2% | 11,591.5 MB/s | 1.03x |
+
+P25 同项为 IPv4 80.34 / 104.7 / 104.8 / 104.8 ns，IPv6
+78.02 / 105.5 / 106.4 / 107.5 ns。全部变化在 ±0.7% 内，属于同一基线；
+转发与 Lookup 仍为 0 B/op、0 allocs/op。
+
+### 16.4 20 worker：与 P25 对比
+
+2 轮共 10 个样本的合并中位数；环比对象为 §15.3：
+
+| 规则数 | IPv4 P27 ns/op | 环比 P25 | IPv4 聚合吞吐 | IPv6 P27 ns/op | 环比 P25 | IPv6 聚合吞吐 | IPv6 vs IPv4 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 5.915 | -1.4% | 207,598.8 MB/s | 6.646 | +6.9% | 187,788.9 MB/s | 1.12x |
+| 1024 | 6.367 | +3.1% | 192,883.4 MB/s | 6.593 | +5.8% | 189,292.3 MB/s | 1.04x |
+
+P25 同项 IPv4 为 5.998 / 6.175 ns，IPv6 为 6.217 / 6.234 ns。本轮采样期间
+其他并行任务把 loadavg 推到 15.5，20 worker 组的单轮区间较宽（IPv6 16 条
+规则 6.266–7.791 ns）；合并后最大变慢 +6.9%，仍低于 10% 预算，且分配数
+未变。IPv4 1024 条规则 +3.1% 同样在共享机噪声内，不应解读为索引退化。
+
+### 16.5 IPv6 并发梯度：与 P25 对比
+
+1024 条规则，2 轮共 10 个样本的合并中位数；环比对象为 §15.4：
+
+| workers | P27 ns/op | 环比 P25 | 聚合吞吐 | 相对 1 worker |
+|---:|---:|---:|---:|---:|
+| 1 | 68.06 | -1.7% | 18,338.3 MB/s | 1.00x |
+| 2 | 33.53 | -0.9% | 37,229.0 MB/s | 2.03x |
+| 4 | 17.06 | -3.1% | 73,163.1 MB/s | 3.99x |
+| 8 | 9.215 | +1.9% | 135,428.3 MB/s | 7.39x |
+| 16 | 6.552 | -3.8% | 190,481.7 MB/s | 10.39x |
+| 20 | 6.217 | -1.3% | 200,744.1 MB/s | 11.03x |
+
+P25 同项为 69.25 / 33.85 / 17.61 / 9.04 / 6.81 / 6.30 ns。全部变化在
+±3.8% 内，扩展曲线形状与 P24/P25 一致：8 worker 之后收益递减，20 worker
+聚合吞吐约 201 GB/s。
+
+### 16.6 纯 Lookup：与 P25 对比
+
+5 轮中位数，全部 0 B/op、0 allocs/op：
+
+| 规则数 | IPv4 ns/op | 环比 P25 | IPv6 ns/op | 环比 P25 |
+|---:|---:|---:|---:|---:|
+| 1 | 26.67 | +0.5% | 25.72 | -0.4% |
+| 16 | 50.83 | -0.6% | 54.19 | +1.0% |
+| 128 | 51.70 | +0.7% | 53.51 | +0.7% |
+| 1024 | 52.07 | +0.9% | 53.78 | +0.1% |
+
+P25 同项 IPv4 为 26.55 / 51.16 / 51.35 / 51.63 ns，IPv6 为
+25.83 / 53.66 / 53.15 / 53.70 ns。变化均在 ±1% 内，128 位查找仍只比
+IPv4 多约 3–4%。
+
+### 16.7 报文/TCP 与新增 IPv6 场景
+
+IPv4 报文/TCP 为 5 轮中位数，环比 §15.6：
+
+| 用例 | P25 ns/op | P27 ns/op | 环比 | 吞吐 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|
+| `BenchmarkIPv4Reassembly` | 6,379 | 6,342 | -0.6% | 309.1 MB/s | 12,056 | 10 |
+| `BenchmarkICMPEchoIPv4` | 244.7 | 243.1 | -0.7% | 230.4 MB/s | 240 | 3 |
+| `BenchmarkICMPErrorIPv4` | 337.3 | 343.7 | +1.9% | — | 224 | 5 |
+| `BenchmarkUDPLocalDeliverIPv4` | 955.0 | 963.2 | +0.9% | 1,245.8 MB/s | 1,344 | 2 |
+| `BenchmarkTCPThroughput` | 3,284 | 3,269 | -0.5% | 446.7 MB/s | 1,760 | 6 |
+| `BenchmarkTCPManyConnections` | 3,683 | 3,644 | -1.1% | 400.7 MB/s | 1,760 | 6 |
+
+新增 IPv6 场景与同组 IPv4 对照（均为 5 轮中位数、固定单核）：
+
+| 用例 | ns/op | 吞吐 | B/op | allocs/op | 同组 IPv4 | 倍率 |
+|---|---:|---:|---:|---:|---:|---:|
+| `BenchmarkForwardIPv6ExtensionHeader`（1024 规则） | 115.8 | 10,913.6 MB/s | 0 | 0 | 107.7（无扩展头） | 1.08x |
+| `BenchmarkICMPv6Echo` | 264.4 | 211.8 MB/s | 256 | 3 | 243.1 | 1.09x |
+| `BenchmarkICMPv6Error` | 473.6 | — | 280 | 5 | 343.7 | 1.38x |
+| `BenchmarkUDPLocalDeliverIPv6` | 981.7 | 1,222.4 MB/s | 1,344 | 2 | 963.2 | 1.02x |
+
+- 扩展头让单包转发决策从 107.7 ns 升到 115.8 ns（+7.5%），正好对应
+  `ip.Parse` 多走两个 8 字节扩展头；包长从 1268 B 增到 1284 B，所以 MB/s
+  的降幅更大。扩展链没有额外分配。
+- ICMPv6 echo 比 ICMPv4 慢 9%，reply 缓冲为 40 B IPv6 头（IPv4 为 20 B），
+  且校验和覆盖伪首部；分配数相同（3 次）。
+- ICMPv6 错误生成慢 38%，因为引用长度按 `IHL + 8` 计算（IPv6 为 48 B，
+  IPv4 为 28 B），输出包从 56 B 增到 96 B，校验和同样带伪首部；分配次数
+  仍为 5 次。
+- UDPv6 本地交付与 IPv4 基本持平（+1.9%），说明强制校验和与伪首部只增加
+  很小的固定成本。
+
+20 worker 的 `BenchmarkTCPConcurrentThroughput` 本轮中位为 **638.1 ns/op**、
+**2,288.2 MB/s**，分配仍为 1,760 B/op、6 allocs/op；P25 为 587.2 ns/op，
+P17 参考值为 687.8 ns/op。5 轮区间 603.5–702.9 ns/op，计时波动大，门禁只
+检查分配，不把该值用于回归判定。
+
+### 16.8 回归结论与边界
+
+- **数据面无 >10% 回归，本轮不修改生产代码。** 固定单核、Lookup、报文/TCP
+  串行组相对 P25 均在 ±2% 内；20 worker 最大 +6.9%（IPv6 16 条规则），发生
+  在 loadavg 1.5–15.5 的共享机窗口，合并 10 个样本后仍低于 10% 预算。
+- **分配路径未变。** 所有 IPv4 报文/TCP 用例的 `B/op`、`allocs/op` 与 §15.6
+  逐项相同；转发、扩展头与 Lookup 为 0 B/op、0 allocs/op；新增 IPv6 场景的
+  分配数与对应 IPv4 用例一致。
+- **IPv6 场景已补齐到与 IPv4 报文组同粒度**：扩展头转发、ICMPv6 echo/error、
+  UDPv6 本地交付都能单独复跑；扩展头与 ICMPv6 错误是本轮新增的最高成本项。
+- **门禁与参考基线不变。** §12.6 的 `TestPerformanceGate` 参考值、预算继续
+  生效；`BenchmarkForward*Scaling` 与新增 IPv6 场景仍不进入自动门禁。
+- 边界：仍不含 IPv6 分片重组、真实 TUN 收发或生产网卡吞吐；ICMPv6 场景只
+  覆盖本地 reply/error 生成，不覆盖转发路径上的分片与 PMTU 发现。
+
+## 17. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

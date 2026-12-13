@@ -7,6 +7,13 @@ versioning; dates are UTC.
 
 ### Added
 
+- P27 数据面复跑与 IPv6 场景基准：在 `origin/main@1911c0e` 上复跑转发规则
+  规模、IPv6 并发梯度、纯 Lookup、报文与 TCP 组，并与 P25 逐项对比（固定
+  单核/Lookup/串行组变化 ±2% 内，20 worker 最大 +6.9%）；新增
+  `BenchmarkForwardIPv6ExtensionHeader`、`BenchmarkICMPv6Echo`、
+  `BenchmarkICMPv6Error`、`BenchmarkUDPLocalDeliverIPv6`，扩展头转发 115.8
+  ns（无扩展头 107.7 ns），全部转发/Lookup 路径 0 B/op、0 allocs/op。
+  `docs/benchmarks.md` 新增 §16。
 - P26 跨平台冒烟状态复核：`docs/xplat-smoke.md` 增加三平台分层状态总览并
   更新 Linux 实跑数字；`scripts/smoke-xplat.sh` 新增两条可执行用例——XS-12
   校验 `-platform-info` 的 GOOS/后端/vnet_hdr/目录/信号与宿主一致，XS-13
