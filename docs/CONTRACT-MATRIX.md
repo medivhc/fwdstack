@@ -5,7 +5,8 @@
 > P16 增补 linux/darwin TCP/UDP 转发一致性用例与 0 长度/超大包/并发同源端口
 > 边界；P18 增补 ICMP/UDP/TCP 三层 xplat 冒烟断言，并要求每层至少 2 条；
 > P21 增补 ICMP/UDP/TCP 跨平台对照矩阵，每协议 ≥2 个 linux/darwin 归一化签名
-> 对照用例，并要求两侧签名逐字节一致。
+> 对照用例，并要求两侧签名逐字节一致；P22 增补 IPv6 三层 xplat 契约，覆盖
+> ICMPv6/UDPv6/TCPv6 的伪首部校验和与镜像五元组。
 > 日期：2026-12-13
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -22,6 +23,7 @@
 | TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort`、`TestXplatLayeredForwardingContract/TCP` |
 | 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个 target 至少覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言；`smoke-xplat.sh` 解析 `-v` 输出，任何一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | 跨平台协议对照 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个协议 ≥2 个对照用例；每个用例在 linux/darwin 下各跑一次并生成归一化签名，两侧签名必须完全一致 | `TestXplatProtocolMatrix` |
+| IPv6 跨平台转发 | `xplatTargets` | ICMPv6 / UDPv6 / TCPv6 数据面 | linux（10 B headroom）与 darwin（无 headroom）下，ICMPv6 echo reply、UDPv6 本地交付/egress 归属、TCPv6 握手/流回环各至少 2 条断言；IPv6 伪首部校验和必须有效 | `TestXplatIPv6LayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | IPv4 重组 → UDP | `ip.Reassembler` | `udp.Mux.Deliver` | 乱序分片完成后得到非分片、校验和有效的完整包；调用 `Deliver` 不转移 buffer 所有权 | `TestContractIPv4ReassemblyFeedsUDPMux` |
 | IPv4 重组 → TCP | `ip.Reassembler` | `tcpterm/native.Inject` | 重组后的 SYN 必须能被 native 引擎接受；SYN-ACK 是校验和有效的 IPv4/TCP 包，五元组与监听地址一致 | `TestContractReassembledTCPHandshakeReachesNativeEngine` |
 | buffer 池 → 重组器 | `pkt.Pool` | `ip.Reassembler` | 输入分片由重组器消费并归还；完成包是新所有权的池对象，调用方使用后归还；`Outstanding()` 可检测泄漏 | `TestContractIPv4ReassemblyFeedsUDPMux`、`TestContractICMPFragmentWaitsForReassembly` |
@@ -61,6 +63,10 @@ go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=
 
 # P21 ICMP/UDP/TCP 跨平台对照矩阵（每协议 >= 2 用例，linux/darwin 签名一致）
 go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
+
+# P22 IPv6 三层 xplat 冒烟（ICMPv6/UDPv6/TCPv6 每层至少 2 条断言）
+go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
+./scripts/smoke-xplat.sh   # 同时检查 IPv4 与 IPv6 每层通过数 >= 2
 
 # P13 跨平台适配层契约
 go test ./internal/wintun -run TestContract -count=1
@@ -131,6 +137,25 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 宿主机 GOOS、`unix` syscall 或 buffer 偏移，两侧签名会立刻分叉。与 §3.2 的
 冒烟断言互补：§3.2 保证每层存在 ≥2 条独立断言，本矩阵保证同一条断言在两个
 平台目标上得到逐字节相同的结果。
+
+### 3.4 P22 IPv6 三层 xplat 契约
+
+`TestXplatIPv6LayeredForwardingContract` 复用 §3.2 的两个 target 与 IPv4 TCP
+辅助栈，把相同的“有/无 headroom”差异套到 IPv6 上。IPv6 的传输层校验和带
+伪首部，UDP 校验和为 0 非法（编码为 `0xffff`），ICMPv6 echo 的类型是 128/129
+而不是 8/0；这些都不能靠 IPv4 用例覆盖。
+
+| 层 | 叶子断言 | 固定的外部行为 |
+|---|---|---|
+| ICMPv6 | `echo-reply-emitted` | 一个 type=128 的 echo request 恰好产生 1 个 reply |
+| ICMPv6 | `echo-reply-fields` | reply 为 type=129/code=0，五元组镜像、伪首部校验和有效、id/seq 与 payload 固定 |
+| UDPv6 | `local-delivery` | 完整 payload、远端源地址与绑定本地地址一致 |
+| UDPv6 | `egress-attribution` | `WriteTo` 后恰好 1 个数据报，payload 与五元组正确 |
+| TCPv6 | `handshake` | Dial/Accept 完成，两端 IPv6 tuple 互为镜像，握手错误为 0 |
+| TCPv6 | `stream-roundtrip` | MSS=64 下 197 B 流分段落在 `(0, MSS]`，总字节数守恒且内容一致 |
+
+两个 target × 3 层 × 2 条 = 12 条叶子。`scripts/smoke-xplat.sh` 与 IPv4 层一样
+解析 `-v` 输出，任一 target 任一层的通过数少于 2 即失败。
 
 ## 4. 未覆盖边界
 

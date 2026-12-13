@@ -66,6 +66,24 @@ for target in linux darwin; do
 done
 echo "smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)"
 
+echo "smoke-xplat: IPv6 ICMP/UDP/TCP layered forwarding assertions"
+if ! LAYERED6=$(CGO_ENABLED=0 go test -short -count=1 -v \
+    -run '^TestXplatIPv6LayeredForwardingContract$' ./internal/contracts 2>&1); then
+    printf '%s\n' "$LAYERED6" >&2
+    exit 1
+fi
+printf '%s\n' "$LAYERED6"
+for target in linux darwin; do
+    for layer in ICMPv6 UDPv6 TCPv6; do
+        count=$(grep -c -- "--- PASS: TestXplatIPv6LayeredForwardingContract/${target}/${layer}/" <<<"$LAYERED6" || true)
+        if ((count < 2)); then
+            echo "smoke-xplat: ${target}/${layer} assertions = ${count}, want at least 2" >&2
+            exit 1
+        fi
+    done
+done
+echo "smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin)"
+
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)
 for field in goos goarch cgo tun_backend vnet_hdr privileges config_dir state_dir shutdown_signals; do
