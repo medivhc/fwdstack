@@ -7,6 +7,12 @@ versioning; dates are UTC.
 
 ### Added
 
+- P31 数据面与 IPv6 场景基准刷新：在 `origin/main@b4a1170` 上按“3 轮 × 每轮
+  `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
+  报文/TCP 与 IPv6 场景，共 15 样本/组并与 P29 对比。37 个对比项最大变慢
+  +6.6%（IPv4 16 条规则 / 20 worker），无 >10% 回归，未修改生产代码；
+  转发/Lookup/扩展头仍为 0 B/op、0 allocs/op，报文/TCP 分配路径与 P29 一致。
+  `docs/benchmarks.md` 新增 §18，原“相关报告与入口”顺延为 §19。
 - P31 核心 API 契约：新增 `cmd/fwdstack/api_contract_test.go`，把 CLI 与配置库
   收敛为 25 个带稳定 ID 的端点——15 个进程级（帮助、版本、平台信息、
   check/print、默认模式拒绝、用法错误矩阵、文件/大小错误）与 10 个库级
