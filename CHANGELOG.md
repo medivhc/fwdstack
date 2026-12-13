@@ -7,13 +7,21 @@ versioning; dates are UTC.
 
 ### Added
 
+- P34 IPv6/边缘加固：修正 IPv6 扩展头链上限，16 个扩展头仍能识别传输层，
+  17 个及以上继续返回 `ErrMalformed`；新增 `TestParseIPv6ExtensionChainBoundary`
+  与 `/128` 主机路由的 `TestLookupIPv6HostRoutes`。`docs/benchmarks.md` 新增
+  §23，补扩展头链深度 1/4/8/12/16 与 `/128` 主机路由 1/16/128/1024 条基准：
+  16 头为 140.50 ns（约 2.2 ns/头），1024 条 `/128` 为 109.30 ns，均
+  0 B/op、0 allocs/op；2 头对照 115.30 ns 与 §22.6 的 115.10 ns 对齐。
+  `docs/RELEASE.md` §1.3 记录 v1.1 候选后的加固范围，README 与 docs 索引同步；
+  `go build`、`go vet`、`go test ./...` 全绿。
 - P34 数据面基准复测：在 `origin/main@b936420` 上按“3 轮 × 每轮 `-count=5`”
   复跑全部 37 项数据面基准，并与 §21 的 P33 发布候选基线逐项对比。
   `bd450c0..b936420` 之间只有 IPv6 契约测试、跨平台冒烟脚本与文档变更，数据面
   生产代码未改；37 项全部在 -14.8%～+7.6% 内，最大变慢为 IPv6 并发梯度 2
   worker 的 +7.6%（R1 负载尖峰，R2/R3 已回落到 P33 附近），无 >10% 回退，
   未触发修复。转发/Lookup/扩展头仍为 0 B/op、0 allocs/op，报文/TCP 分配路径
-  与 P33 一致。`docs/benchmarks.md` 新增 §22，原“相关报告与入口”顺延为 §23。
+  与 P33 一致。`docs/benchmarks.md` 新增 §22。
 - P33 转发路径三场景基准刷新：在 `origin/main@8d51ca2` 上按“3 轮 × 每轮
   `-count=5`”复跑固定单核规则规模、20 worker 并发与 IPv6 并发梯度，共 15
   样本/组并与 P32 对比。18 个对比项最大变慢 +5.7%（IPv4 1024 规则 / 20

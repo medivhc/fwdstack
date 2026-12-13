@@ -191,6 +191,47 @@ func TestParseIPv6AndExtensionHeaders(t *testing.T) {
 	}
 }
 
+func TestParseIPv6ExtensionChainBoundary(t *testing.T) {
+	src := mustAddr("2001:db8::1")
+	dst := mustAddr("2001:db8::2")
+	payload := []byte{0xde, 0xad, 0xbe, 0xef}
+
+	// maxExtHeaders is the documented cap. A chain of exactly that many
+	// 8-byte destination-options headers must still yield the transport
+	// protocol and L4 offset; the next header must not be counted as one more
+	// extension header.
+	chain := func(depth int) []byte {
+		b := make([]byte, 40+depth*8+len(payload))
+		copy(b[:40], makeIPv6(src, dst, protoDestOptions, nil)[:40])
+		binary.BigEndian.PutUint16(b[4:6], uint16(depth*8+len(payload)))
+		next := byte(protoDestOptions)
+		for i := 0; i < depth; i++ {
+			off := 40 + i*8
+			if i == depth-1 {
+				next = 17
+			}
+			b[off] = next
+			b[off+1] = 0 // 8-byte header
+		}
+		copy(b[40+depth*8:], payload)
+		return b
+	}
+
+	atLimit := chain(maxExtHeaders)
+	info, err := Parse(atLimit)
+	if err != nil {
+		t.Fatalf("Parse %d-header chain: %v", maxExtHeaders, err)
+	}
+	if info.Proto != 17 || info.IHL != 40+maxExtHeaders*8 || info.L4Len != len(payload) {
+		t.Fatalf("unexpected %d-header info: %+v", maxExtHeaders, info)
+	}
+
+	overLimit := chain(maxExtHeaders + 1)
+	if _, err := Parse(overLimit); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Parse %d-header chain error = %v, want ErrMalformed", maxExtHeaders+1, err)
+	}
+}
+
 func TestParseMalformed(t *testing.T) {
 	valid4 := testutil.BuildIPv4UDP(mustAddrPort("192.0.2.1:1"), mustAddrPort("192.0.2.2:2"), []byte("x")).Bytes()
 	valid6 := makeIPv6(mustAddr("2001:db8::1"), mustAddr("2001:db8::2"), 59, nil)

@@ -356,3 +356,124 @@ func BenchmarkForwardIPv6ExtensionHeader(b *testing.B) {
 		}
 	}
 }
+
+// buildIPv6ExtChain serializes an IPv6 packet preceded by depth 8-byte
+// destination-options headers. The last header points at the transport
+// protocol. depth is capped at 16 by the parser.
+func buildIPv6ExtChain(src, dst netip.Addr, proto uint8, l4 []byte, depth int) *pkt.Buffer {
+	raw := make([]byte, 40+depth*8+len(l4))
+	raw[0] = 0x60
+	binary.BigEndian.PutUint16(raw[4:6], uint16(depth*8+len(l4)))
+	raw[6] = 60 // destination options
+	raw[7] = 64
+	s, d := src.Unmap().As16(), dst.Unmap().As16()
+	copy(raw[8:24], s[:])
+	copy(raw[24:40], d[:])
+	for i := 0; i < depth; i++ {
+		off := 40 + i*8
+		raw[off] = 60
+		if i == depth-1 {
+			raw[off] = proto
+		}
+		raw[off+1] = 0 // (0+1)*8 bytes
+	}
+	copy(raw[40+depth*8:], l4)
+	return &pkt.Buffer{B: raw, Len: len(raw)}
+}
+
+// BenchmarkForwardIPv6ExtChain measures the extension-header walk on the
+// forwarding path at the parser's 16-header cap. The transport segment and the
+// 1024-rule /64 table stay fixed, so the delta is the chain walk only.
+func BenchmarkForwardIPv6ExtChain(b *testing.B) {
+	rules := 1024
+	tbl, dst := forwardBenchTableV6(b, rules)
+	want, ok := tbl.Lookup(dst)
+	if !ok {
+		b.Fatalf("Lookup(%v) failed", dst)
+	}
+	src := netip.MustParseAddr("2001:db8:ffff::10")
+	for _, depth := range []int{1, 4, 8, 12, 16} {
+		depth := depth
+		b.Run(fmt.Sprintf("depth=%d", depth), func(b *testing.B) {
+			payload := fill(forwardBenchPayload, byte(0x40+depth))
+			base := buildIPv6ExtChain(src, dst, 17, udpSegment(
+				netip.AddrPortFrom(src, 12345),
+				netip.AddrPortFrom(dst, 443),
+				payload,
+			), depth)
+			info, err := ip.Parse(base.Bytes())
+			if err != nil {
+				b.Fatalf("Parse: %v", err)
+			}
+			if info.Proto != 17 || info.IHL != 40+depth*8 {
+				b.Fatalf("Parse: IHL=%d proto=%d, want %d/17", info.IHL, info.Proto, 40+depth*8)
+			}
+
+			b.SetBytes(int64(base.Len))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if !forwardBenchStepV6(base, tbl, want) {
+					b.Fatal("forwarding decision failed")
+				}
+			}
+		})
+	}
+}
+
+// forwardBenchTableV6Host builds one /128 route per rule. It is the edge case
+// for the prefix index: every route sits at the maximum prefix length and the
+// packet must hit the final, most recently inserted entry.
+func forwardBenchTableV6Host(tb testing.TB, rules int) (route.Table, netip.Addr) {
+	tb.Helper()
+	tbl := route.New()
+	for i := 0; i < rules; i++ {
+		addr := netip.AddrFrom16([16]byte{
+			0x20, 0x01, 0x0d, 0xb8,
+			0, 0, 0, 0,
+			0, 0, 0x01, byte(i >> 8), byte(i), 0x01,
+		})
+		r := route.Route{
+			Dst:     netip.PrefixFrom(addr, 128),
+			IfIndex: 1,
+			Metric:  10,
+		}
+		if err := tbl.Add(r); err != nil {
+			tb.Fatalf("Add(%v): %v", r, err)
+		}
+	}
+	last := netip.AddrFrom16([16]byte{
+		0x20, 0x01, 0x0d, 0xb8,
+		0, 0, 0, 0,
+		0, 0, 0x01, byte((rules - 1) >> 8), byte((rules - 1) % 256), 0x01,
+	})
+	return tbl, last
+}
+
+// BenchmarkForwardIPv6HostRoute measures longest-prefix lookup when every rule
+// is a /128 host route. It complements BenchmarkForwardIPv6Scaling (/64) and
+// checks that the edge prefix length does not introduce a linear scan or
+// allocation.
+func BenchmarkForwardIPv6HostRoute(b *testing.B) {
+	for _, rules := range []int{1, 16, 128, 1024} {
+		rules := rules
+		b.Run(fmt.Sprintf("rules=%d", rules), func(b *testing.B) {
+			tbl, dst := forwardBenchTableV6Host(b, rules)
+			base := forwardBenchPacketV6(b, dst)
+			want, ok := tbl.Lookup(dst)
+			if !ok {
+				b.Fatalf("Lookup(%v) failed for %d host routes", dst, rules)
+			}
+			pkt := base.Clone(nil)
+
+			b.SetBytes(int64(base.Len))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if !forwardBenchStepV6(pkt, tbl, want) {
+					b.Fatal("forwarding decision failed")
+				}
+			}
+		})
+	}
+}

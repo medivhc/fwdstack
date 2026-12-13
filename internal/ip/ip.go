@@ -135,9 +135,12 @@ func parseIPv6(b []byte) (Info, error) {
 
 	next := b[6]
 	off := minIPv6Header
-	for depth := 0; depth < maxExtHeaders; depth++ {
+	for depth := 0; ; depth++ {
 		switch next {
 		case protoHopByHop, protoRouting, protoDestOptions:
+			if depth >= maxExtHeaders {
+				return Info{}, fmt.Errorf("%w: IPv6 extension header chain too long", ErrMalformed)
+			}
 			if off+2 > total {
 				return Info{}, fmt.Errorf("%w: truncated IPv6 extension header", ErrMalformed)
 			}
@@ -150,6 +153,9 @@ func parseIPv6(b []byte) (Info, error) {
 			info.IHL = off
 
 		case protoAH:
+			if depth >= maxExtHeaders {
+				return Info{}, fmt.Errorf("%w: IPv6 extension header chain too long", ErrMalformed)
+			}
 			if off+2 > total {
 				return Info{}, fmt.Errorf("%w: truncated IPv6 AH header", ErrMalformed)
 			}
@@ -162,6 +168,9 @@ func parseIPv6(b []byte) (Info, error) {
 			info.IHL = off
 
 		case protoFragment:
+			if depth >= maxExtHeaders {
+				return Info{}, fmt.Errorf("%w: IPv6 extension header chain too long", ErrMalformed)
+			}
 			if off+8 > total {
 				return Info{}, fmt.Errorf("%w: truncated IPv6 fragment header", ErrMalformed)
 			}
@@ -192,7 +201,6 @@ func parseIPv6(b []byte) (Info, error) {
 			return finishIPv6(info, next, off, total)
 		}
 	}
-	return Info{}, fmt.Errorf("%w: IPv6 extension header chain too long", ErrMalformed)
 }
 
 func finishIPv6(info Info, proto uint8, off, total int) (Info, error) {
