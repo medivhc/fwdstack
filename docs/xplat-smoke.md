@@ -448,6 +448,35 @@ smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/
   已分别通过，完整发布报告仍按需在 root 环境复跑。
 - 性能门禁和基准数字随机器负载变化；本次只确认功能与契约，不刷新基准表。
 
+### 4.5 P40 IPv6 矩阵与部署边界复验（Linux 本机 / 2026-12-14）
+
+分支：`p40-docs-ipv6`，基于 `origin/main@9bdd43e`；只改文档，无生产代码改动。
+环境：`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`。
+
+执行命令：
+
+```sh
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v
+./scripts/smoke-xplat.sh
+```
+
+| 检查 | 结果 | 关键证据 |
+|---|---|---|
+| IPv6 协议矩阵 | PASS | 10 用例 × 4 target = 40/40 叶子，0 FAIL |
+| IPv6 三层转发 | PASS | 24/24 叶子，0 FAIL |
+| IPv6 扩展头 | PASS | 24/24 叶子，0 FAIL |
+| `smoke-xplat.sh` | PASS | 退出码 0；40 leaves；四目标交叉编译与身份校验通过 |
+
+平台状态与 §4.4 相同：Linux 原生 PASS；macOS、Windows 与 Android 仍为 Linux
+上模拟 target 的 PASS(SIM)，原生执行保持 NATIVE-ONLY。部署边界写入
+[DEPLOYMENT.md](DEPLOYMENT.md) §2.1，矩阵复验记录见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.11。
+
 ## 5. 未在本机执行的项目
 
 P39 补跑了 Linux 的免 root 用例，并以 `sudo` 复跑真实 TUN 三路径；仍未执行

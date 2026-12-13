@@ -7,6 +7,15 @@ versioning; dates are UTC.
 
 ### Added
 
+- P40 文档：IPv6 三平台状态矩阵复验与部署边界。在 `origin/main@9bdd43e` 上
+  复跑 IPv6 协议矩阵（10 用例 × 4 target）、三层转发与扩展头套件，叶子计数
+  40/24/24 全部 PASS，`smoke-xplat.sh` 退出码 0 并完成
+  windows/amd64、android/arm64、darwin/arm64、darwin/amd64 交叉编译与身份
+  校验。Linux 为原生 PASS；macOS、Windows 与 Android 仍为 Linux 模拟 target
+  的 PASS(SIM)，原生执行保持 NATIVE-ONLY。`docs/DEPLOYMENT.md` 新增 §2.1，
+  按平台写明 IPv6 透传的部署范围、Wintun/VpnService 真机验收要求与“只透传、
+  不做 NAT66”边界；`docs/CONTRACT-MATRIX.md` 新增 §3.11 复验记录，
+  `docs/xplat-smoke.md` 补 §4.5 实跑证据，`docs/PLATFORMS.md` 同步平台索引。
 - P39 UDP 基准回归复测与边界补强：在 `origin/main@9aaec9b` 上以同机交替
   P38 对照复跑 `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`；
   12 项吞吐最大变慢 +6.1%，p50 最大 +2.9%，p99 的 64 B egress 短样本抖动

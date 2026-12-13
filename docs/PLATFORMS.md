@@ -4,7 +4,8 @@
 > 契约（2026-12-13）；P32 把 IPv6 协议对照矩阵扩到 linux/darwin/android，
 > 并在跨平台冒烟中增加 Android 产物身份与 VpnService 编译检查；P33 再把
 > IPv6 矩阵扩到 windows（Wintun 整包），补 Packet Too Big 与 UDPv6 坏长度
-> 拒绝用例。本文说明三个
+> 拒绝用例；P40 在 `origin/main@9bdd43e` 上复验 IPv6 四 target 矩阵（40/24/24
+> 条叶子），并把三平台状态与部署边界同步到 `DEPLOYMENT.md` §2.1。本文说明三个
 > 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
@@ -21,6 +22,8 @@
 
 “数据面可用”指 `tunio.Device` 已能收发完整 IP 包；`forward`、`conntrack`、`nat`、
 `portmap` 仍是仓库级别未完成的模块，不因平台支持而变成生产可用。
+IPv6 数据面的逐用例三平台状态见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
+§3.9–§3.11，部署侧边界见 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1。
 
 ## 2. 最小验证
 

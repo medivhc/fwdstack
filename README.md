@@ -420,6 +420,8 @@ for {
 目标部署形态、环境准备、权限、systemd 草案和当前可执行的验证步骤见
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。跨平台安装与升级见
 [docs/INSTALL.md](docs/INSTALL.md)，平台差异见 [docs/PLATFORMS.md](docs/PLATFORMS.md)。
+IPv6 三平台状态（Linux 原生 PASS，macOS/Windows/Android 为模拟 target）与
+部署边界见 [DEPLOYMENT.md §2.1](docs/DEPLOYMENT.md#21-ipv6-平台状态与部署边界)。
 
 ## 6. 验证
 

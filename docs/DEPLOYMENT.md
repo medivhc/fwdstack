@@ -1,6 +1,7 @@
 # 部署与运行指南
 
-> 状态：与当前 P8（0.7.0）对齐。fwdstack 目前是**库形态 + 配置检查工具 +
+> 状态：与当前 P8（0.7.0）对齐；P40 补 IPv6 三平台状态与部署边界（§2.1）。
+> fwdstack 目前是**库形态 + 配置检查工具 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，完整 daemon 和转发管线尚未落地。本文区分“现在
 > 可以做的验证/嵌入/发布”和“daemon 完成后的目标部署形态”，避免把规划当成
@@ -62,6 +63,34 @@ ls -l /dev/net/tun
 
 容器中运行时，需要把 `/dev/net/tun` 映射进去，并显式授予 `NET_ADMIN`；
 只加 `--cap-add NET_ADMIN` 但设备不存在仍然无法打开。
+
+### 2.1 IPv6 平台状态与部署边界
+
+IPv6 数据面的契约状态与“目标 OS 原生执行”是两件事，部署前按平台区分
+（逐用例矩阵与复验见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.11）：
+
+| 平台 | IPv6 矩阵（10 用例） | 原生执行 | 部署含义 |
+|---|---|---|---|
+| Linux | **PASS** 10/10 | **PASS** | 可在本机部署 IPv6 透传；TUN 后端与数据面算子在本机原生执行 |
+| Windows | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 需要同架构 `wintun.dll` 与管理员权限；上线前按 [xplat-smoke.md](xplat-smoke.md) §3.4 完成 WIN-06 真机验收 |
+| Android | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 只能以库形式嵌入：把 `VpnService.establish()` 的 fd 交给 `tunio.FromVpnService`，网络重建用 `ReplaceFD`；需真机验收 fd 生命周期 |
+| macOS | **PASS(SIM)** 10/10 | **NATIVE-ONLY** | 仓库未实现 darwin TUN/NetworkExtension；当前只验证构建与纯 Go 数据面契约，不能部署原生 TUN |
+
+复验命令（Linux 本机；10 用例 × 4 target = 40 条叶子）：
+
+```sh
+CGO_ENABLED=0 go test ./internal/contracts \
+  -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
+./scripts/smoke-xplat.sh
+```
+
+部署边界：
+
+- `PASS(SIM)` 表示在 Linux 上用模拟 target 验证纯 Go 数据面、校验和与
+  buffer/headroom 语义，不等同于目标 OS 原生收发。
+- IPv6 当前只做透传，不做 NAT66；IPv6 分片重组、真实网卡吞吐与
+  NAT/conntrack 不在矩阵范围内。
+- Linux 以外平台的上线判定必须包含目标机原生验收，不能只引用交叉编译结果。
 
 ## 3. 构建与自检
 

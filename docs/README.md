@@ -18,7 +18,7 @@
 | [CONFIG.md](CONFIG.md) | YAML/JSON 配置格式、默认值、校验规则、CLI 与 Go API |
 | [api-contract.md](api-contract.md) | 核心 API 端点表、退出码、输出流向、配置严格性与兼容规则 |
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备与目标部署形态 |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备、IPv6 平台状态与部署边界（§2.1）、目标部署形态 |
 | [PLATFORMS.md](PLATFORMS.md) | Linux/Windows/Android 平台矩阵、Wintun/VpnService fd 接入、路径/权限/信号差异 |
 | [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式；P32 覆盖 IPv6 三平台矩阵与 Android 产物身份，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子，P39 在 `main@91fc152` 上复核矩阵、交叉编译与真实 TUN |
 
@@ -42,7 +42,7 @@ sudo ./scripts/e2e-product.sh
 
 | 文档 | 内容 |
 |---|---|
-| [DEPLOYMENT.md](DEPLOYMENT.md) | 部署、TUN、权限、systemd 草案与可执行的验证步骤 |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | 部署、TUN、权限、IPv6 平台状态（§2.1）、systemd 草案与可执行的验证步骤 |
 | [RELEASE.md](RELEASE.md) | 版本元数据、tar.gz 归档、SHA-256 与解包验收；P33 增补功能边界与平台矩阵 |
 | [TRACE.md](TRACE.md) | tracekit 事件、NDJSON 查询与磁盘满降级 |
 | [TCP-FORWARDING.md](TCP-FORWARDING.md) | native TCP 终结、`-L/-R` 模型与配置示例 |
@@ -56,7 +56,7 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化 |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11） |
 
 ## 4. 验证报告与基线
 
