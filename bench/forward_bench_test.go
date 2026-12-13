@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net/netip"
 	"runtime"
@@ -61,6 +62,82 @@ func forwardBenchPacket(tb testing.TB, dst netip.Addr) *pkt.Buffer {
 		tb.Fatalf("Parse: %v", err)
 	}
 	return in
+}
+
+// forwardBenchTableV6 mirrors forwardBenchTable with one /64 route per rule in
+// 2001:db8::/32. The fixture exercises the same prefix-length index as IPv4 but
+// with 128-bit keys and an IPv6 pseudo-header checksum on the packet path.
+func forwardBenchTableV6(tb testing.TB, rules int) (route.Table, netip.Addr) {
+	tb.Helper()
+	tbl := route.New()
+	for i := 0; i < rules; i++ {
+		addr := netip.AddrFrom16([16]byte{
+			0x20, 0x01, 0x0d, 0xb8,
+			byte(i >> 8), byte(i), 0, 0,
+			0, 0, 0, 0, 0, 0, 0, 0,
+		})
+		r := route.Route{
+			Dst:     netip.PrefixFrom(addr, 64),
+			IfIndex: 1,
+			Metric:  10,
+		}
+		if err := tbl.Add(r); err != nil {
+			tb.Fatalf("Add(%v): %v", r, err)
+		}
+	}
+	last := netip.AddrFrom16([16]byte{
+		0x20, 0x01, 0x0d, 0xb8,
+		byte((rules - 1) >> 8), byte((rules - 1) % 256), 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 1,
+	})
+	return tbl, last
+}
+
+// buildIPv6 serializes an IPv6 packet with a 40-byte header. The caller has
+// already filled in the transport checksum including the IPv6 pseudo-header.
+func buildIPv6(src, dst netip.Addr, proto uint8, l4 []byte) *pkt.Buffer {
+	raw := make([]byte, 40+len(l4))
+	raw[0] = 0x60
+	binary.BigEndian.PutUint16(raw[4:6], uint16(len(l4)))
+	raw[6] = proto
+	raw[7] = 64
+	s, d := src.Unmap().As16(), dst.Unmap().As16()
+	copy(raw[8:24], s[:])
+	copy(raw[24:40], d[:])
+	copy(raw[40:], l4)
+	return &pkt.Buffer{B: raw, Len: len(raw)}
+}
+
+// forwardBenchPacketV6 builds one IPv6/UDP packet addressed at the route
+// created for the final rule.
+func forwardBenchPacketV6(tb testing.TB, dst netip.Addr) *pkt.Buffer {
+	tb.Helper()
+	src := netip.MustParseAddr("2001:db8:ffff::10")
+	payload := fill(forwardBenchPayload, 0x6b)
+	l4 := udpSegment(
+		netip.AddrPortFrom(src, 12345),
+		netip.AddrPortFrom(dst, 443),
+		payload,
+	)
+	in := buildIPv6(src, dst, 17, l4)
+	if info, err := ip.Parse(in.Bytes()); err != nil || info.Version != ip.V6 {
+		tb.Fatalf("Parse: %v, version=%v", err, info.Version)
+	}
+	return in
+}
+
+// forwardBenchStepV6 is the IPv6 counterpart of forwardBenchStep: decrement the
+// hop limit and make the longest-prefix routing decision. IPv6 has no header
+// checksum to refresh.
+func forwardBenchStepV6(pkt *pkt.Buffer, tbl route.Table, want route.Route) bool {
+	pkt.B[7] = forwardBenchTTL
+	info, err := ip.Parse(pkt.Bytes())
+	if err != nil || info.TTL <= 1 {
+		return false
+	}
+	pkt.B[7] = info.TTL - 1
+	got, ok := tbl.Lookup(info.Dst)
+	return ok && got.Dst == want.Dst && got.IfIndex == want.IfIndex
 }
 
 // forwardBenchStep runs one forwarding decision over pkt. It deliberately does
@@ -145,6 +222,77 @@ func BenchmarkForwardIPv4Scaling(b *testing.B) {
 					old := runtime.GOMAXPROCS(workers)
 					defer runtime.GOMAXPROCS(old)
 					benchmarkForwardIPv4(b, rules, workers)
+				})
+			}
+		})
+	}
+}
+
+// benchmarkForwardIPv6 mirrors benchmarkForwardIPv4 with IPv6/UDP packets and
+// /64 routes. Workers still share one read-only table and own their packet
+// buffer.
+func benchmarkForwardIPv6(b *testing.B, rules, workers int) {
+	b.Helper()
+	tbl, dst := forwardBenchTableV6(b, rules)
+	base := forwardBenchPacketV6(b, dst)
+	want, ok := tbl.Lookup(dst)
+	if !ok {
+		b.Fatalf("Lookup(%v) failed for %d rules", dst, rules)
+	}
+
+	pkts := make([]*pkt.Buffer, workers)
+	for i := range pkts {
+		pkts[i] = base.Clone(nil)
+	}
+
+	b.SetBytes(int64(base.Len))
+	b.ReportAllocs()
+	b.ResetTimer()
+	if workers == 1 {
+		pkt := pkts[0]
+		for i := 0; i < b.N; i++ {
+			if !forwardBenchStepV6(pkt, tbl, want) {
+				b.Fatal("forwarding decision failed")
+			}
+		}
+		return
+	}
+
+	var next int32 = -1
+	b.RunParallel(func(pb *testing.PB) {
+		idx := int(atomic.AddInt32(&next, 1))
+		if idx >= len(pkts) {
+			b.Errorf("RunParallel started more than %d workers", len(pkts))
+			return
+		}
+		pkt := pkts[idx]
+		for pb.Next() {
+			if !forwardBenchStepV6(pkt, tbl, want) {
+				b.Errorf("forwarding decision failed")
+				return
+			}
+		}
+	})
+	b.StopTimer()
+}
+
+// BenchmarkForwardIPv6Scaling is the IPv6 counterpart of
+// BenchmarkForwardIPv4Scaling. The reported bytes are whole IPv6 packets
+// (40B IP + 8B UDP + 1200B payload).
+func BenchmarkForwardIPv6Scaling(b *testing.B) {
+	maxProcs := runtime.GOMAXPROCS(0)
+	for _, rules := range []int{1, 16, 128, 1024} {
+		rules := rules
+		b.Run(fmt.Sprintf("rules=%d", rules), func(b *testing.B) {
+			for _, workers := range []int{1, 2, 4, 8, 16, 20} {
+				if workers > maxProcs {
+					continue
+				}
+				workers := workers
+				b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+					old := runtime.GOMAXPROCS(workers)
+					defer runtime.GOMAXPROCS(old)
+					benchmarkForwardIPv6(b, rules, workers)
 				})
 			}
 		})

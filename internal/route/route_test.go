@@ -420,3 +420,38 @@ func TestLookupMappedIPv6IsNotIPv4(t *testing.T) {
 		t.Fatalf("plain IPv4 lookup = %+v, %v; want 10.1.2.0/24", got, ok)
 	}
 }
+
+// BenchmarkLookupIPv6 isolates the 128-bit longest-prefix lookup so the index
+// cost can be compared with BenchmarkLookup and across rule counts. Every rule
+// is a /64; the target is the last rule, matching the forwarding benchmark.
+func BenchmarkLookupIPv6(b *testing.B) {
+	for _, rules := range []int{1, 16, 128, 1024} {
+		rules := rules
+		b.Run(fmt.Sprintf("rules=%d", rules), func(b *testing.B) {
+			tbl := New()
+			var dst netip.Addr
+			for i := 0; i < rules; i++ {
+				addr := netip.AddrFrom16([16]byte{
+					0x20, 0x01, 0x0d, 0xb8,
+					byte(i >> 8), byte(i), 0, 0,
+					0, 0, 0, 0, 0, 0, 0, 0,
+				})
+				if err := tbl.Add(Route{Dst: netip.PrefixFrom(addr, 64), IfIndex: 1, Metric: 10}); err != nil {
+					b.Fatal(err)
+				}
+				dst = netip.AddrFrom16([16]byte{
+					0x20, 0x01, 0x0d, 0xb8,
+					byte(i >> 8), byte(i), 0, 0,
+					0, 0, 0, 0, 0, 0, 0, 1,
+				})
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, ok := tbl.Lookup(dst); !ok {
+					b.Fatal("lookup failed")
+				}
+			}
+		})
+	}
+}

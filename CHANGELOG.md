@@ -12,6 +12,11 @@ versioning; dates are UTC.
   handshake/MSS），在 linux（10 B virtio-net headroom）与 darwin（无 headroom）
   下各跑一次并比较归一化签名，两侧必须完全一致；`docs/CONTRACT-MATRIX.md`
   增补对照矩阵表、签名示例与运行方式。
+- P24 并行基准：新增 `BenchmarkForwardIPv6Scaling` 与 `BenchmarkLookupIPv6`，
+  在固定单核/20-worker 下对比 IPv4/IPv6 的 1/16/128/1024 条规则、IPv6
+  1024 条规则的 1–20 worker 梯度及纯查找成本；IPv4 相对 P20 无 >1.4% 回退，
+  IPv6 与 IPv4 同量级（1024 规则单 worker 106.2 ns，20 worker 聚合约
+  193 GB/s），全部 0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §14。
 - P22 IPv6 跨平台契约：新增 `TestXplatIPv6LayeredForwardingContract`，在
   linux/darwin 两套 target 下固定 ICMPv6 echo reply、UDPv6 本地交付/egress
   归属、TCPv6 握手/流回环各 2 条断言，覆盖 IPv6 伪首部校验和与 UDP 校验和
