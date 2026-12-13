@@ -19,11 +19,13 @@ package contracts_test
 // Cases:
 //
 //	ICMPv6  echo-reply, checksum-rejected, packet-too-big,
-//	        echo-behind-ext-chain
+//	        echo-behind-ext-chain, echo-reply-consumed, short-echo-rejected
 //	UDPv6   datagram-roundtrip, bad-checksum-rejected, zero-checksum-rejected,
-//	        bad-length-rejected, datagram-behind-ext-chain
+//	        bad-length-rejected, datagram-behind-ext-chain,
+//	        zero-length-datagram, length-below-header-rejected
 //	TCPv6   handshake-tuple, mss-segmentation, bad-checksum-rejected,
-//	        handshake-behind-ext-chain
+//	        handshake-behind-ext-chain, data-offset-rejected,
+//	        fragment-direct-inject-rejected
 
 import (
 	"bytes"
@@ -70,6 +72,8 @@ var xplatIPv6Matrix = []struct {
 			{name: "checksum-rejected", run: xplatMatrixICMPv6Checksum},
 			{name: "packet-too-big", run: xplatMatrixICMPv6PacketTooBig},
 			{name: "echo-behind-ext-chain", run: xplatMatrixICMPv6EchoExtChain},
+			{name: "echo-reply-consumed", run: xplatMatrixICMPv6ReplyConsumed},
+			{name: "short-echo-rejected", run: xplatMatrixICMPv6ShortEcho},
 		},
 	},
 	{
@@ -80,6 +84,8 @@ var xplatIPv6Matrix = []struct {
 			{name: "zero-checksum-rejected", run: xplatMatrixUDPv6ZeroChecksum},
 			{name: "bad-length-rejected", run: xplatMatrixUDPv6BadLength},
 			{name: "datagram-behind-ext-chain", run: xplatMatrixUDPv6ExtChain},
+			{name: "zero-length-datagram", run: xplatMatrixUDPv6ZeroLength},
+			{name: "length-below-header-rejected", run: xplatMatrixUDPv6ShortLength},
 		},
 	},
 	{
@@ -89,6 +95,8 @@ var xplatIPv6Matrix = []struct {
 			{name: "mss-segmentation", run: xplatMatrixTCPv6MSS},
 			{name: "bad-checksum-rejected", run: xplatMatrixTCPv6Checksum},
 			{name: "handshake-behind-ext-chain", run: xplatMatrixTCPv6ExtChain},
+			{name: "data-offset-rejected", run: xplatMatrixTCPv6DataOffset},
+			{name: "fragment-direct-inject-rejected", run: xplatMatrixTCPv6Fragment},
 		},
 	},
 }
@@ -634,4 +642,170 @@ func xplatMatrixTCPv6ExtChain(t *testing.T, target xplatTarget) string {
 	}
 	return fmt.Sprintf("l4off=48 client=%s->%s server=%s->%s dialed=1 accepted=1",
 		cc.LocalAddr(), cc.RemoteAddr(), sc.LocalAddr(), sc.RemoteAddr())
+}
+
+func xplatMatrixICMPv6ReplyConsumed(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	src := mustAddr(t, "2001:db8::10")
+	dst := mustAddr(t, "2001:db8::1")
+	in := xplatBuffer(
+		buildIPv6Packet(src, dst, 58,
+			icmpv6Echo(src, dst, 129, 0, 0x7a7a, 3, []byte("not-a-request"))).Bytes(),
+		target.headroom,
+	)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	tx := &icmpTx{}
+	handled, err := icmp.NewHandler(icmp.Config{}, tx).Handle(in, info, 1)
+	if !handled || err != nil {
+		t.Fatalf("[%s] Handle = %v, %v; want true, nil", target.name, handled, err)
+	}
+	if len(tx.packets) != 0 {
+		t.Fatalf("[%s] inbound echo reply produced %d packets, want 0", target.name, len(tx.packets))
+	}
+	return "handled=true type=129 replies=0"
+}
+
+func xplatMatrixICMPv6ShortEcho(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	src := mustAddr(t, "2001:db8::10")
+	dst := mustAddr(t, "2001:db8::1")
+	// Four bytes is shorter than the fixed ICMPv6 header; the handler must
+	// consume the packet but report ErrMalformed instead of echoing.
+	in := xplatBuffer(
+		buildIPv6Packet(src, dst, 58, []byte{128, 0, 0, 0}).Bytes(),
+		target.headroom,
+	)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if info.L4Len != 4 {
+		t.Fatalf("[%s] L4Len = %d, want 4", target.name, info.L4Len)
+	}
+	tx := &icmpTx{}
+	handled, err := icmp.NewHandler(icmp.Config{}, tx).Handle(in, info, 1)
+	if !handled || !errors.Is(err, icmp.ErrMalformed) {
+		t.Fatalf("[%s] Handle = %v, %v; want true, ErrMalformed", target.name, handled, err)
+	}
+	if len(tx.packets) != 0 {
+		t.Fatalf("[%s] short echo produced %d packets, want 0", target.name, len(tx.packets))
+	}
+	return fmt.Sprintf("handled=%t err=%v replies=0", handled, err)
+}
+
+func xplatMatrixUDPv6ZeroLength(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	tx := &xplatUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+	local := mustAddrPort(t, "[2001:db8::1]:5353")
+	remote := mustAddrPort(t, "[2001:db8::10]:12345")
+	ep, err := mux.Bind(local)
+	if err != nil {
+		t.Fatalf("[%s] Bind: %v", target.name, err)
+	}
+
+	in := xplatBuffer(buildIPv6UDP(remote, local, nil).Bytes(), target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if info.L4Len != 8 {
+		t.Fatalf("[%s] L4Len = %d, want header-only 8", target.name, info.L4Len)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || err != nil {
+		t.Fatalf("[%s] Deliver = %v, %v; want true, nil", target.name, handled, err)
+	}
+	buf := make([]byte, 8)
+	n, src, err := ep.ReadFrom(buf)
+	if err != nil || n != 0 || src != remote {
+		t.Fatalf("[%s] ReadFrom = %d from %v, %v; want 0 from %v", target.name, n, src, err, remote)
+	}
+	if n, err := ep.WriteTo(nil, remote); err != nil || n != 0 {
+		t.Fatalf("[%s] WriteTo nil = %d, %v; want 0, nil", target.name, n, err)
+	}
+	sent := tx.packets()
+	if len(sent) != 1 || len(sent[0].payload) != 0 {
+		t.Fatalf("[%s] egress = %d datagrams, want 1 carrying 0 bytes", target.name, len(sent))
+	}
+	return fmt.Sprintf("l4len=8 payload=0 src=%s egress=1", src)
+}
+
+func xplatMatrixUDPv6ShortLength(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	tx := &xplatUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+	local := mustAddrPort(t, "[2001:db8::1]:5353")
+	remote := mustAddrPort(t, "[2001:db8::10]:12345")
+	if _, err := mux.Bind(local); err != nil {
+		t.Fatalf("[%s] Bind: %v", target.name, err)
+	}
+
+	raw := buildIPv6UDP(remote, local, []byte("short-udp6")).Bytes()
+	raw = append([]byte(nil), raw...)
+	binary.BigEndian.PutUint16(raw[44:46], 7) // smaller than the 8-byte header
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || !errors.Is(err, udp.ErrMalformed) {
+		t.Fatalf("[%s] Deliver = %v, %v; want true, ErrMalformed", target.name, handled, err)
+	}
+	if len(tx.packets()) != 0 {
+		t.Fatalf("[%s] short length produced %d egress packets", target.name, len(tx.packets()))
+	}
+	return fmt.Sprintf("handled=%t err=%v egress=0", handled, err)
+}
+
+func xplatMatrixTCPv6DataOffset(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	src := mustAddrPort(t, "[2001:db8::1]:40000")
+	dst := mustAddrPort(t, "[2001:db8::2]:8080")
+	raw := buildTCPv6(src, dst, 0x11223344, tcpFlagSYN, 64240)
+	raw[52] = 4 << 4 // data offset 4, below the 5-word minimum
+	sum := ip.L4Checksum(src.Addr(), dst.Addr(), protoTCP, raw[40:])
+	if sum == 0 {
+		sum = 0xffff
+	}
+	binary.BigEndian.PutUint16(raw[56:58], sum)
+
+	in := xplatBuffer(raw, target.headroom)
+	if _, err := ip.Parse(in.Bytes()); err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	stack := newXplatStack(t, nil)
+	if err := stack.e.Inject(in); !errors.Is(err, native.ErrMalformed) {
+		t.Fatalf("[%s] Inject offset-4 TCP = %v, want native.ErrMalformed", target.name, err)
+	}
+	return fmt.Sprintf("err=%v", native.ErrMalformed)
+}
+
+func xplatMatrixTCPv6Fragment(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	src := mustAddrPort(t, "[2001:db8::1]:40000")
+	dst := mustAddrPort(t, "[2001:db8::2]:8080")
+	full := buildTCPv6(src, dst, 0x11223344, tcpFlagSYN, 64240)
+	raw := buildIPv6Fragment(src.Addr(), dst.Addr(), 0, true, 0xfeedface, full[40:])
+	raw[40] = protoTCP // fragment header next-header points at TCP
+
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if !info.IsFrag || !info.MoreFrag || info.FragOff != 0 {
+		t.Fatalf("[%s] fragment info = %+v, want first fragment", target.name, info)
+	}
+	stack := newXplatStack(t, nil)
+	if err := stack.e.Inject(in); !errors.Is(err, native.ErrFragment) {
+		t.Fatalf("[%s] Inject fragment = %v, want native.ErrFragment", target.name, err)
+	}
+	return fmt.Sprintf("is_frag=%t err=%v", info.IsFrag, native.ErrFragment)
 }
