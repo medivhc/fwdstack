@@ -18,10 +18,12 @@ package contracts_test
 //
 // Cases:
 //
-//	ICMPv6  echo-reply, checksum-rejected, packet-too-big
+//	ICMPv6  echo-reply, checksum-rejected, packet-too-big,
+//	        echo-behind-ext-chain
 //	UDPv6   datagram-roundtrip, bad-checksum-rejected, zero-checksum-rejected,
-//	        bad-length-rejected
-//	TCPv6   handshake-tuple, mss-segmentation, bad-checksum-rejected
+//	        bad-length-rejected, datagram-behind-ext-chain
+//	TCPv6   handshake-tuple, mss-segmentation, bad-checksum-rejected,
+//	        handshake-behind-ext-chain
 
 import (
 	"bytes"
@@ -35,6 +37,7 @@ import (
 
 	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/ip"
+	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/tcpterm/native"
 	"github.com/medivhc/fwdstack/internal/udp"
 )
@@ -66,6 +69,7 @@ var xplatIPv6Matrix = []struct {
 			{name: "echo-reply", run: xplatMatrixICMPv6Echo},
 			{name: "checksum-rejected", run: xplatMatrixICMPv6Checksum},
 			{name: "packet-too-big", run: xplatMatrixICMPv6PacketTooBig},
+			{name: "echo-behind-ext-chain", run: xplatMatrixICMPv6EchoExtChain},
 		},
 	},
 	{
@@ -75,6 +79,7 @@ var xplatIPv6Matrix = []struct {
 			{name: "bad-checksum-rejected", run: xplatMatrixUDPv6Checksum},
 			{name: "zero-checksum-rejected", run: xplatMatrixUDPv6ZeroChecksum},
 			{name: "bad-length-rejected", run: xplatMatrixUDPv6BadLength},
+			{name: "datagram-behind-ext-chain", run: xplatMatrixUDPv6ExtChain},
 		},
 	},
 	{
@@ -83,6 +88,7 @@ var xplatIPv6Matrix = []struct {
 			{name: "handshake-tuple", run: xplatMatrixTCPv6Handshake},
 			{name: "mss-segmentation", run: xplatMatrixTCPv6MSS},
 			{name: "bad-checksum-rejected", run: xplatMatrixTCPv6Checksum},
+			{name: "handshake-behind-ext-chain", run: xplatMatrixTCPv6ExtChain},
 		},
 	},
 }
@@ -462,4 +468,170 @@ func xplatMatrixTCPv6MSS(t *testing.T, target xplatTarget) string {
 	sorted := append([]int(nil), sizes...)
 	sort.Ints(sorted)
 	return fmt.Sprintf("segments=%v bytes=%d", sorted, total)
+}
+
+// xplatWrapIPv6ExtChain inserts an extension-header chain directly after the
+// fixed 40-byte IPv6 header. The transport checksum excludes extension
+// headers, so wrapping a valid packet must not change its checksum.
+func xplatWrapIPv6ExtChain(raw []byte, extTypes []uint8, extSizes []int) []byte {
+	extra := 0
+	for _, size := range extSizes {
+		extra += size
+	}
+	out := make([]byte, len(raw)+extra)
+	copy(out[:40], raw[:40])
+	binary.BigEndian.PutUint16(out[4:6], binary.BigEndian.Uint16(raw[4:6])+uint16(extra))
+	next := raw[6]
+	out[6] = extTypes[0]
+	off := 40
+	for i := range extTypes {
+		n := next
+		if i+1 < len(extTypes) {
+			n = extTypes[i+1]
+		}
+		out[off] = n
+		if extTypes[i] == 51 {
+			out[off+1] = uint8(extSizes[i]/4 - 2)
+		} else {
+			out[off+1] = uint8(extSizes[i]/8 - 1)
+		}
+		off += extSizes[i]
+	}
+	copy(out[40+extra:], raw[40:])
+	return out
+}
+
+func xplatMatrixICMPv6EchoExtChain(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	src := mustAddr(t, "2001:db8::10")
+	dst := mustAddr(t, "2001:db8::1")
+	inner := buildIPv6Packet(src, dst, 58,
+		icmpv6Echo(src, dst, 128, 0, 0x6c6c, 9, []byte("ext-icmp6"))).Bytes()
+	raw := xplatWrapIPv6ExtChain(inner, []uint8{0, 60}, []int{8, 8})
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if info.Proto != 58 || info.L4Off != 56 {
+		t.Fatalf("[%s] request proto/L4Off = %d/%d, want 58/56", target.name, info.Proto, info.L4Off)
+	}
+	tx := &icmpTx{}
+	handled, err := icmp.NewHandler(icmp.Config{}, tx).Handle(in, info, 1)
+	if !handled || err != nil {
+		t.Fatalf("[%s] Handle = %v, %v; want true, nil", target.name, handled, err)
+	}
+	if len(tx.packets) != 1 {
+		t.Fatalf("[%s] echo behind chain produced %d replies, want 1", target.name, len(tx.packets))
+	}
+	reply := tx.packets[0]
+	ri, err := ip.Parse(reply.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse reply: %v", target.name, err)
+	}
+	msg := reply.Bytes()[ri.L4Off : ri.L4Off+ri.L4Len]
+	if ri.Proto != 58 || len(msg) < 8 || msg[0] != 129 {
+		t.Fatalf("[%s] reply proto/type = %d/%d, want 58/129", target.name, ri.Proto, msg[0])
+	}
+	id, seq := binary.BigEndian.Uint16(msg[4:6]), binary.BigEndian.Uint16(msg[6:8])
+	if id != 0x6c6c || seq != 9 {
+		t.Fatalf("[%s] reply id/seq = %#x/%d, want 0x6c6c/9", target.name, id, seq)
+	}
+	if !bytes.Equal(msg[8:], []byte("ext-icmp6")) {
+		t.Fatalf("[%s] reply payload = %q, want %q", target.name, msg[8:], "ext-icmp6")
+	}
+	if ip.L4Checksum(ri.Src, ri.Dst, 58, msg) != 0 {
+		t.Fatalf("[%s] reply ICMPv6 checksum does not validate", target.name)
+	}
+	return fmt.Sprintf("l4off=%d replies=1 type=%d id=%#x seq=%d payload=%q",
+		info.L4Off, msg[0], id, seq, msg[8:])
+}
+
+func xplatMatrixUDPv6ExtChain(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	payload := []byte("xplat-ext-udp6")
+	tx := &xplatUDPTx{}
+	mux := udp.NewMux(udp.Config{}, tx)
+	defer mux.Close()
+	local := mustAddrPort(t, "[2001:db8::1]:5353")
+	remote := mustAddrPort(t, "[2001:db8::10]:12345")
+	ep, err := mux.Bind(local)
+	if err != nil {
+		t.Fatalf("[%s] Bind: %v", target.name, err)
+	}
+
+	inner := buildIPv6UDP(remote, local, payload).Bytes()
+	raw := xplatWrapIPv6ExtChain(inner, []uint8{0, 60}, []int{8, 8})
+	in := xplatBuffer(raw, target.headroom)
+	info, err := ip.Parse(in.Bytes())
+	if err != nil {
+		t.Fatalf("[%s] ip.Parse: %v", target.name, err)
+	}
+	if info.Proto != protoUDP || info.L4Off != 56 {
+		t.Fatalf("[%s] datagram proto/L4Off = %d/%d, want 17/56", target.name, info.Proto, info.L4Off)
+	}
+	handled, err := mux.Deliver(in, info)
+	if !handled || err != nil {
+		t.Fatalf("[%s] Deliver = %v, %v; want true, nil", target.name, handled, err)
+	}
+	buf := make([]byte, len(payload)+16)
+	n, src, err := ep.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("[%s] ReadFrom: %v", target.name, err)
+	}
+	if n != len(payload) || !bytes.Equal(buf[:n], payload) || src != remote {
+		t.Fatalf("[%s] ReadFrom = %d %q from %v, want %d %q from %v",
+			target.name, n, buf[:n], src, len(payload), payload, remote)
+	}
+	if n, err := ep.WriteTo(payload, remote); err != nil || n != len(payload) {
+		t.Fatalf("[%s] WriteTo = %d, %v; want %d, nil", target.name, n, err, len(payload))
+	}
+	sent := tx.packets()
+	if len(sent) != 1 || !bytes.Equal(sent[0].payload, payload) {
+		t.Fatalf("[%s] egress = %d datagrams, want 1 carrying %q", target.name, len(sent), payload)
+	}
+	return fmt.Sprintf("payload=%q src=%s l4off=%d egress=1", payload, src, info.L4Off)
+}
+
+func xplatMatrixTCPv6ExtChain(t *testing.T, target xplatTarget) string {
+	t.Helper()
+	inject := func(tb testing.TB, b *pkt.Buffer, dst *native.Engine) {
+		tb.Helper()
+		raw := xplatWrapIPv6ExtChain(b.Bytes(), []uint8{60}, []int{8})
+		in := xplatBuffer(raw, target.headroom)
+		info, err := ip.Parse(in.Bytes())
+		if err != nil {
+			tb.Fatalf("[%s] ip.Parse wrapped TCP: %v", target.name, err)
+		}
+		if info.Proto != protoTCP || info.L4Off != 48 {
+			tb.Fatalf("[%s] wrapped TCP proto/L4Off = %d/%d, want 6/48",
+				target.name, info.Proto, info.L4Off)
+		}
+		if err := dst.Inject(in); err != nil &&
+			!errors.Is(err, native.ErrNoConn) && !errors.Is(err, native.ErrClosed) {
+			tb.Errorf("[%s] Inject wrapped TCP: %v", target.name, err)
+		}
+	}
+
+	local := mustAddrPort(t, "[2001:db8::1]:40000")
+	remote := mustAddrPort(t, "[2001:db8::2]:8080")
+	cli := newXplatStack(t, nil)
+	srv := newXplatStack(t, nil)
+	cc, sc := xplatEstablishWith(t, cli, srv, local, remote, inject)
+
+	if cc.LocalAddr() != local || cc.RemoteAddr() != remote {
+		t.Fatalf("[%s] client tuple = %v -> %v, want %v -> %v",
+			target.name, cc.LocalAddr(), cc.RemoteAddr(), local, remote)
+	}
+	if sc.LocalAddr() != remote || sc.RemoteAddr() != local {
+		t.Fatalf("[%s] server tuple = %v -> %v, want %v -> %v",
+			target.name, sc.LocalAddr(), sc.RemoteAddr(), remote, local)
+	}
+	cs, ss := cli.e.Stats(), srv.e.Stats()
+	if cs.Dialed != 1 || cs.HandshakeErr != 0 || ss.Accepted != 1 || ss.HandshakeErr != 0 {
+		t.Fatalf("[%s] stats client dialed/handshake=%d/%d server accepted/handshake=%d/%d",
+			target.name, cs.Dialed, cs.HandshakeErr, ss.Accepted, ss.HandshakeErr)
+	}
+	return fmt.Sprintf("l4off=48 client=%s->%s server=%s->%s dialed=1 accepted=1",
+		cc.LocalAddr(), cc.RemoteAddr(), sc.LocalAddr(), sc.RemoteAddr())
 }

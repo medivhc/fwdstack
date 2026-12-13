@@ -20,7 +20,7 @@
 | [FAQ.md](FAQ.md) | 常见问题、状态说明与故障排查 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 当前可运行形态、TUN/权限准备、IPv6 平台状态与部署边界（§2.1）、目标部署形态 |
 | [PLATFORMS.md](PLATFORMS.md) | Linux/Windows/Android 平台矩阵、Wintun/VpnService fd 接入、路径/权限/信号差异 |
-| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式；P32 覆盖 IPv6 三平台矩阵与 Android 产物身份，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子，P39 在 `main@91fc152` 上复核矩阵、交叉编译与真实 TUN，P40 在 `main@9bdd43e` 收尾复验 40/24/24、208 个 RUN 节点与真实 TUN 三路径 |
+| [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与目标平台补跑方式；P32 覆盖 IPv6 三平台矩阵与 Android 产物身份，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子，P39 在 `main@91fc152` 上复核矩阵、交叉编译与真实 TUN，P40 在 `main@9bdd43e` 收尾复验 40/24/24、208 个 RUN 节点与真实 TUN 三路径，FS-iter(A) 在 `ec3fb85` 上把协议矩阵扩到 52 叶子、扩展头扩到 48 叶子并精确校验（§4.7） |
 
 最短自检路径（不需要 root/TUN）：
 
@@ -56,7 +56,7 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12） |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子，并收紧 `smoke-xplat.sh` 的逐 target 精确计数（§3.13） |
 
 ## 4. 验证报告与基线
 
