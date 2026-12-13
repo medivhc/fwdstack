@@ -1,9 +1,10 @@
 # 跨平台数据面冒烟用例清单（Linux / macOS / Windows）
 
-> 状态：P21 落地（2026-12-13），分支 `p21-xplat-smoke`，基于
-> `origin/main@1179795`；P22 增补 IPv6 三层用例与实跑记录。本文把数据面在三个
-> 桌面平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机（Linux）实跑
-> 结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
+> 状态：P21 落地（2026-12-13）；P22 增补 IPv6 三层用例与实跑记录；P26 在
+> `main@cb01d46` 上复核三平台验证状态，并新增 XS-12 后端身份断言与 XS-13
+> 构建产物/配置校验两个可执行冒烟用例。本文把数据面在三个桌面平台上的最小
+> 冒烟用例收敛成一张可复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows
+> 的原生执行由对应 runner 或设备按同一清单补跑。
 >
 > 范围：IP 解析、ICMP、UDP、TCP native 终结、路由查找、TUN/adapter 适配层与
 > 跨平台契约。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`
@@ -28,9 +29,17 @@
 - **NATIVE-ONLY**：必须在目标平台原生执行，本机不执行；
 - **SKIP**：前置条件不满足（如无 TUN、无 DLL、无管理员权限），需记录原因。
 
+当前验证状态总览（P26 复核，2026-12-13）：
+
+| 平台 | L1 构建/单测 | L2 平台身份 | L3 契约矩阵 | L4 适配层 | L5 真实设备 | L6 交叉编译 |
+|---|---|---|---|---|---|---|
+| Linux（本机） | **PASS** | **PASS** | **PASS**（IPv4 12/12、IPv6 12/12） | **PASS** | **PASS**（TUN） | **PASS** |
+| macOS | **COMPILE-ONLY** | **NATIVE-ONLY** | **COMPILE-ONLY** | **COMPILE-ONLY** | **SKIP**（无树内后端） | **COMPILE-ONLY** |
+| Windows | **COMPILE-ONLY** | **NATIVE-ONLY** | **COMPILE-ONLY** | **PASS**（不加载 DLL）/ **NATIVE-ONLY**（DLL） | **NATIVE-ONLY**（Wintun） | **COMPILE-ONLY** |
+
 ## 2. 环境与通用命令
 
-本机记录（2026-12-13）：
+本机记录（2026-12-13，P26 复核）：
 
 | 项 | 值 |
 |---|---|
@@ -39,6 +48,7 @@
 | cgo | `CGO_ENABLED=0`（发布冒烟要求 cgo=false） |
 | 权限 | root，`/dev/net/tun` 存在 |
 | 基础工具 | `ip`、`ping`、`curl`、`python3`、`sha256sum` 均可用 |
+| 基线 | `origin/main@cb01d46`（工作区仅含本文档改动） |
 
 通用入口（在仓库根目录执行；Go 不在 PATH 时先 `export PATH=/usr/local/go/bin:$PATH`）：
 
@@ -79,10 +89,16 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-09 | L5 | 真实 TUN TCP | 同上脚本 TCP 段 | 40 B 小响应逐字节一致；256 KiB 大响应 SHA-256 一致 | **PASS**（262144 B，2,097 Mb/s） |
 | LX-10 | L5 | 进程统计与清理 | 同上脚本结束 | `icmp_replies>=1`、`udp_echoes>=5`、`accepted>=2`、`parse_errors=0`，TUN/路由被清理 | **PASS** |
 | LX-11 | L6 | 非宿主目标编译 | `./scripts/cross-check.sh` | windows/amd64、android/arm64、darwin/arm64 的 `go build` 与 `go test -exec=true` 全部通过 | **PASS** |
+| LX-12 | L2 | 后端身份断言（XS-12） | `./scripts/smoke-xplat.sh` 的 “backend identity” 段 | `goos`/`goarch` 与 `go env` 一致；Linux 下 `tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`；`config_dir`/`state_dir`/`shutdown_signals` 非空 | **PASS** |
+| LX-13 | L1+L2 | 构建产物与配置校验（XS-13） | `./scripts/smoke-xplat.sh` 的 “host binary” 段 | `-version` 含 `VERSION`；二进制 `-platform-info` 与 `go run` 逐字段一致；`examples/fwdstack.yaml` 通过 `-check-config`，非法 YAML 被拒并输出 `invalid configuration` | **PASS** |
 
 真实 TUN 用例需要 root 和 `/dev/net/tun`，并保证 `fwdst0`、`198.18.0.0/24`、
 端口 18080/18081/19000 未被占用。失败排查见 [E2E.md](E2E.md) §7。若机器没有
 root/TUN，把 LX-07–LX-10 标为 **SKIP**，不要用内存 sink 结果替代。
+
+XS-12/XS-13 直接内置在 `smoke-xplat.sh` 中，不做平台分叉判定，而是按当前宿主
+的 GOOS 选择期望值；因此 Linux/macOS/Windows 原生跑同一个脚本即可复用这两条
+用例，无需额外维护三份断言。
 
 ### 3.2 macOS（原生执行 / Linux 上仅编译）
 
@@ -99,6 +115,7 @@ macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误�
 | MAC-05 | L4 | tundev / 非 Linux 后端契约 | `go test ./internal/tunio/... ./internal/wintun -count=1` | 共享封装用例 PASS；`Open` 对不支持的后端返回明确错误 | **COMPILE-ONLY** |
 | MAC-06 | L5 | 真实 TUN | — | 不适用（无树内 TUN 后端） | **SKIP** |
 | MAC-07 | L6 | 三目标交叉编译 | `SMOKE_TARGETS="windows/amd64 android/arm64 darwin/arm64" ./scripts/smoke-xplat.sh` | 所有目标编译通过 | **COMPILE-ONLY**（Linux 侧已验证） |
+| MAC-08 | L2/L1 | 后端身份与产物校验（XS-12/XS-13） | `./scripts/smoke-xplat.sh` | `tun_backend=unsupported (build-only)`、`vnet_hdr=false`；二进制与 `go run` 输出一致；合法/非法配置校验符合预期 | **NATIVE-ONLY** |
 
 CI 对应：`macos-latest` 原生执行 `go test -short ./...` 与
 `TestXplatLayeredForwardingContract`；Linux 侧 `cross-check.sh` 只编译
@@ -120,6 +137,7 @@ Wintun 是 packet ring，且创建适配器通常需要 Administrator 与同架�
 | WIN-05 | L4 | Wintun 包与 ring 边界 | `go test ./internal/wintun -run TestContract -count=1 -v` | 每次读写恰好一个完整 IP 包、包长上限 65535 B、ring 容量校验 PASS | **PASS**（不加载 DLL，Linux 也执行） |
 | WIN-06 | L5 | 真实 Wintun 适配器收发 | 手工清单，见 §3.4 | 打开 `fwdst0`、MTU 1500、单包往返成功、`Close` 幂等 | **NATIVE-ONLY**（需 DLL + 管理员） |
 | WIN-07 | L6 | 非宿主目标编译 | Linux 侧 `./scripts/cross-check.sh`；Windows 原生以 WIN-01 为准 | windows/amd64 编译与测试二进制编译通过 | **COMPILE-ONLY**（Linux 侧已验证） |
+| WIN-08 | L2/L1 | 后端身份与产物校验（XS-12/XS-13） | `./scripts/smoke-xplat.sh`（管理员或普通用户均可） | `tun_backend=Wintun (wintun.dll)`、`vnet_hdr=false`；二进制与 `go run` 输出一致；合法/非法配置校验符合预期 | **NATIVE-ONLY** |
 
 `go test -short ./...` 已经包含纯 Go 的 `internal/contracts` xplat 用例，因此
 Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层冒烟的
@@ -144,7 +162,8 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 
 ## 4. 本机实跑结果（Linux / 2026-12-13）
 
-分支与基线：`p21-xplat-smoke`，基于 `origin/main@1179795`，工作区无脏文件。
+分支与基线：`p26-xplat-smoke`，基于 `origin/main@cb01d46`；除本文档与
+`scripts/smoke-xplat.sh` 外无生产代码改动。数据面用例在 P22 合入后的树上重跑。
 
 | 用例 | 结果 | 关键证据 |
 |---|---|---|
@@ -155,21 +174,23 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 | LX-04b | PASS | 12/12 叶子：linux/darwin × ICMPv6/UDPv6/TCPv6 × 2 |
 | LX-05 | PASS | 9 个顶层用例 PASS，`-v` 输出 102 个 RUN 节点 |
 | LX-06 | PASS | `TestContractWintunPacketAndRingBoundaries` + 3 个 tundev 用例 PASS |
-| LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.06 ms` |
-| LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.036 ms` |
-| LX-09 | PASS | TCP `small=40 B`、`large=262144 B`、`sha256=e4a59768…4e6618`、`2097.152 Mb/s` |
+| LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.074 ms` |
+| LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.055 ms` |
+| LX-09 | PASS | TCP `small=40 B`、`large=262144 B`、`sha256=729b6981…6a7e421`、`2097.152 Mb/s` |
 | LX-10 | PASS | demo stats：`accepted=2 icmp_replies=5 udp_echoes=5 parse_errors=0 dropped=0` |
 | LX-11 | PASS | windows/amd64、android/arm64、darwin/arm64 的 build 与测试二进制编译全部通过 |
+| LX-12 | PASS | `backend identity OK (linux/amd64, cgo=false)`；身份字段与 `go env` 及 LX-03 一致 |
+| LX-13 | PASS | `host binary and config validation OK (fwdstack 0.7.0-dev …)`；非法网关地址族被拒 |
 
 真实 TUN 基线（本次写入 `/tmp`，未覆盖仓库内
 [docs/e2e-baseline.json](e2e-baseline.json)）：
 
 ```json
 {
-  "captured_at": "2026-12-13T00:56:58Z",
-  "commit": "1179795",
-  "icmp": {"sent": 5, "received": 5, "loss_pct": 0.0, "rtt_avg_ms": 0.06},
-  "udp":  {"sent": 5, "received": 5, "avg_rtt_ms": 0.036},
+  "captured_at": "2026-12-13T05:01:45Z",
+  "commit": "cb01d46",
+  "icmp": {"sent": 5, "received": 5, "loss_pct": 0.0, "rtt_avg_ms": 0.074},
+  "udp":  {"sent": 5, "received": 5, "avg_rtt_ms": 0.055},
   "tcp":  {"small_bytes": 40, "large_bytes": 262144, "large_speed_mbps": 2097.152},
   "result": "pass"
 }
@@ -181,6 +202,8 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)
 smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin)
 smoke-xplat: VERSION=0.7.0
+smoke-xplat: backend identity OK (linux/amd64, cgo=false)
+smoke-xplat: host binary and config validation OK (fwdstack 0.7.0-dev (commit none, built unknown))
 smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64)
 ```
 
