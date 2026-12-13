@@ -29,6 +29,18 @@ versioning; dates are UTC.
   `-run Xplat` 为 11 个顶层用例、247 个 RUN 节点、0 FAIL。仅改契约测试与
   脚本，不改生产代码。详见 `docs/CONTRACT-MATRIX.md` §3.13 与
   `docs/xplat-smoke.md` §4.7。
+- FS-iter B 数据面复跑与中位数门禁：在最新 `origin/main@ec3fb85` 上用 §27
+  的同一组命令复跑数据面吞吐与 8 个延迟场景，3 轮 × 5 样本取中位数。采集
+  窗口 1 分钟 `loadavg` 0.9–8.0，三轮全部通过锚点校验。对比上一轮 §32
+  （P40）全部变快：固定单核转发与纯 Lookup 在 -0.4%～-11.9% 内，报文/ICMP/
+  UDP、TCP 与 IPv6 边缘项在 -6.0%～+2.2% 内，20 worker 组低 7.7%～14.6%，
+  无 >10% 变慢，热路径与报文项分配保持 0 B/op、0 allocs/op（TCP/UDP 为
+  既定预算）。新增 `bench/datapath_gate_test.go` 的
+  `TestDataPlaneMedianGate`：把 20 个数据面中位数（报文/ICMP/UDP 与扩展头
+  8 项、TCP 3 项、IPv6 扩展头链 5 项、`/128` 主机路由 4 项）写成参考值，
+  测试内各跑 3 次取中位数，超过 1.30× 警告、2.50× 失败，分配预算沿用 P17
+  （`B/op` 1.5×、`allocs/op` 1.25×），20 worker 与延迟分位不入门禁。
+  方法与完整表见 `docs/benchmarks.md` §34。
 - P41 契约测试：IPv6 扩展头链上限跨平台契约。`TestXplatIPv6ExtensionHeaderContract`
   新增 `extension-chain-limit`，在 linux/darwin/android/windows 四 target 上固定
   16 层目的选项头仍解析出 UDP、17 层返回 `ip.ErrMalformed`，与
