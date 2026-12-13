@@ -14,8 +14,8 @@
 > Linux/macOS/Windows 状态与未原生验证原因（见 CONTRACT-MATRIX.md §3.9）；
 > P36 在 `main@578ca14` 上复验该矩阵，40/24/24 条叶子全部 PASS，并记录环境、
 > 命令与日志路径（CONTRACT-MATRIX.md §3.10）；P39 在 `main@91fc152` 上复核
-> 四 target 矩阵、三层、扩展头（40/24/24）与四目标交叉编译，结论不变，并把
-> 脚本输出片段同步到当前措辞。本文
+> 四 target 矩阵、三层、扩展头（40/24/24）、四目标交叉编译和真实 TUN 三路径，
+> 结论不变，并把脚本输出片段同步到当前措辞。本文
 > 把数据面在四个平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机
 > （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
@@ -69,8 +69,8 @@ target（40/40），三层为 6/6 每 target（24/24），扩展头为 6/6 每 t
 P39 复核（`main@91fc152`，2026-12-14）在 P37/P38 合并后重跑同一清单：P37 只改
 路由索引，P38 只改 UDP 基准/UDP 契约（IPv4 协议矩阵因此增加 UDP 长度/填充
 用例），四 target IPv6 矩阵、三层和扩展头仍为 40/24/24，`smoke-xplat.sh`
-仍完成四目标交叉编译与产物身份校验。复核命令、环境和输出见 §4.4；真实 TUN
-用例本次未复跑（当前环境为普通用户），沿用 §4 的 P26 记录。
+仍完成四目标交叉编译与产物身份校验；真实 TUN 三路径也在本轮以 `sudo` 复跑
+通过。复核命令、环境和输出见 §4.4。
 
 ## 2. 环境与通用命令
 
@@ -81,7 +81,7 @@ P39 复核（`main@91fc152`，2026-12-14）在 P37/P38 合并后重跑同一清�
 | 主机 / 内核 | `xc-pc-linux` / `Linux 5.15.0-139-generic` |
 | 架构 / Go | `linux/amd64` / `go1.23.1` |
 | cgo | `CGO_ENABLED=0`（发布冒烟要求 cgo=false） |
-| 权限 | P26：root，`/dev/net/tun` 存在；P39：普通用户 `appen`，只跑免 root 用例 |
+| 权限 | `appen` 普通用户 + 可免密 `sudo`；`/dev/net/tun` 存在，L5 以 root 执行 |
 | 基础工具 | `ip`、`ping`、`curl`、`python3`、`sha256sum` 均可用 |
 | 基线 | P39：`origin/main@91fc152`；P26：`origin/main@cb01d46` |
 
@@ -99,7 +99,7 @@ go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=
 # IPv6 分层契约：ICMPv6/UDPv6/TCPv6 每层至少 2 条断言
 go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v
 
-# 完整 xplat 转发一致性矩阵（IPv6 协议矩阵含 android）
+# 完整 xplat 转发一致性矩阵（IPv6 协议矩阵含 linux/darwin/android/windows）
 go test ./internal/contracts -run Xplat -count=1
 
 # 平台身份
@@ -125,7 +125,7 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
 | LX-09 | L5 | 真实 TUN TCP | 同上脚本 TCP 段 | 40 B 小响应逐字节一致；256 KiB 大响应 SHA-256 一致 | **PASS**（262144 B，2,097 Mb/s） |
 | LX-10 | L5 | 进程统计与清理 | 同上脚本结束 | `icmp_replies>=1`、`udp_echoes>=5`、`accepted>=2`、`parse_errors=0`，TUN/路由被清理 | **PASS** |
-| LX-11 | L6 | 非宿主目标编译 | `./scripts/cross-check.sh` | windows/amd64、android/arm64、darwin/arm64 的 `go build` 与 `go test -exec=true` 全部通过 | **PASS** |
+| LX-11 | L6 | 非宿主目标编译 | `./scripts/cross-check.sh` | windows/amd64、android/arm64、darwin/arm64、darwin/amd64 的 `go build` 与 `go test -exec=true` 全部通过 | **PASS** |
 | LX-12 | L2 | 后端身份断言（XS-12） | `./scripts/smoke-xplat.sh` 的 “backend identity” 段 | `goos`/`goarch` 与 `go env` 一致；Linux 下 `tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`；`config_dir`/`state_dir`/`shutdown_signals` 非空 | **PASS** |
 | LX-13 | L1+L2 | 构建产物与配置校验（XS-13） | `./scripts/smoke-xplat.sh` 的 “host binary” 段 | `-version` 含 `VERSION`；二进制 `-platform-info` 与 `go run` 逐字段一致；`examples/fwdstack.yaml` 通过 `-check-config`，非法 YAML 被拒并输出 `invalid configuration` | **PASS** |
 
@@ -235,9 +235,9 @@ AND-03 的 android target 与 darwin 一样没有 virtio-net headroom，但保�
 ## 4. 本机实跑结果（Linux）
 
 P26 在 `origin/main@cb01d46` 上完成了下表全部用例；P39 在
-`origin/main@91fc152` 上复跑了免 root 的 LX-01–LX-06、LX-11–LX-13，结果一致
-（LX-05 的 RUN 节点数从 170 增至 208）。真实 TUN 的 LX-07–LX-10 仍为 P26 在
-root 环境下的记录，P39 未复跑。
+`origin/main@91fc152` 上复跑了免 root 的 LX-01–LX-06、LX-11–LX-13，并以
+`sudo` 复跑 LX-07–LX-10，结果一致（LX-05 的 RUN 节点数从 170 增至 208）。
+P39 的真实 TUN 数字与命令见 §4.4；下表保留 P26 的原始证据。
 
 | 用例 | 结果 | 关键证据 |
 |---|---|---|
@@ -382,23 +382,27 @@ smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/
 Windows 原生 Wintun 收发与 Android 设备端 VpnService 仍未在本机执行，按 §5
 在对应 runner/设备补跑。
 
-### 4.4 P39 免 root 复核（Linux 本机 / 2026-12-14）
+### 4.4 P39 文档巡检复验（Linux 本机 / 2026-12-14）
 
 分支：`p39-docs-iteration`，基于 `origin/main@91fc152`；只改文档，无生产代码
-改动。当前用户为普通用户 `appen`，未执行需要 root 的真实 TUN 用例；可离线
-执行的构建、测试、四目标交叉编译、混沌演练和发布归档全部通过。
+改动。环境：`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`；
+普通用户 `appen`，通过免密 `sudo` 执行真实 TUN 验收。
 
 执行命令：
 
 ```sh
 gofmt -l .
-CGO_ENABLED=0 go build ./...
-CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go test ./... -count=1
+go build ./...
+go vet ./...
+go test ./... -count=1
+go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp ./internal/route -count=1
+CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 go test ./internal/contracts -run Xplat -count=1 -v
 ./scripts/smoke-xplat.sh
 ./scripts/chaos-drill.sh
-./scripts/release.sh 0.7.0 /tmp/p39-dist
+./scripts/release.sh
+(cd dist && sha256sum -c ./*.sha256)
+sudo ./scripts/e2e-product.sh
 ```
 
 | 检查 | 结果 | 关键证据 |
@@ -406,10 +410,17 @@ go test ./internal/contracts -run Xplat -count=1 -v
 | gofmt | PASS | 无输出 |
 | build / vet | PASS | 无错误输出 |
 | 全量测试 | PASS | 所有包 `ok`，无 FAIL |
+| 竞态检查 | PASS | `contracts/icmp/ip/udp/route` 在 `-race` 下全部 `ok` |
+| 平台身份 | PASS | `goos=linux goarch=amd64 cgo=false`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true` |
 | xplat 矩阵 | PASS | 11 个顶层用例，208 个 RUN 节点 |
 | `smoke-xplat.sh` | PASS | 退出码 0；40/24/24 条叶子；四目标交叉编译与产物身份通过 |
 | `chaos-drill.sh` | PASS | 确定性断连/抖动/磁盘满与 trace 回退全部 PASS |
-| `release.sh` | PASS | 生成 `fwdstack-0.7.0-linux-amd64.tar.gz` 与 `.sha256`，解包后 `-version` 为 `fwdstack 0.7.0 (commit 91fc152, built …)` |
+| `release.sh` | PASS | 生成 `fwdstack-0.7.0-linux-amd64.tar.gz` 与 `.sha256`，校验和验证通过 |
+| `e2e-product.sh` | PASS | ICMP 5/5、loss 0.0%、RTT 0.082 ms；UDP 5/5、RTT 0.089 ms；TCP 262144 B 校验和一致；demo `parse_errors=0 dropped=0` |
+
+P39 的真实 TUN 基线写入 `out/e2e-baseline.json`，未覆盖仓库内提交的
+[docs/e2e-baseline.json](e2e-baseline.json)。本轮 TCP 吞吐为 131.072 Mb/s，
+只说明路径正确，不作为容量基线。
 
 `smoke-xplat.sh` 当前的关键输出：
 
@@ -433,12 +444,14 @@ smoke-xplat: OK (cross targets: windows/amd64 android/arm64 darwin/arm64 darwin/
 
 - macOS/Windows/Android 侧仍是 Linux 上的模拟 target，原生执行保持
   **NATIVE-ONLY**；没有新增 macOS/Windows runner 或 Android 设备证据。
-- 真实 TUN 三路径（LX-07–LX-10）和 `release-e2e.sh` 需要 root，本次未复跑。
+- `release-e2e.sh` 本轮未执行；它串联的构建、冒烟、混沌和 `e2e-product.sh`
+  已分别通过，完整发布报告仍按需在 root 环境复跑。
 - 性能门禁和基准数字随机器负载变化；本次只确认功能与契约，不刷新基准表。
 
 ## 5. 未在本机执行的项目
 
-P39 补跑了全部免 root 的 Linux 用例；仍未执行的项目与原因如下（结论未变）：
+P39 补跑了 Linux 的免 root 用例，并以 `sudo` 复跑真实 TUN 三路径；仍未执行
+的项目与原因如下（结论未变）：
 
 | 项目 | 原因 | 补跑位置 / 方式 |
 |---|---|---|
