@@ -155,7 +155,7 @@ macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误�
 | MAC-08 | L2/L1 | 后端身份与产物校验（XS-12/XS-13） | `./scripts/smoke-xplat.sh` | `tun_backend=unsupported (build-only)`、`vnet_hdr=false`；二进制与 `go run` 输出一致；合法/非法配置校验符合预期 | **NATIVE-ONLY** |
 | MAC-09 | L2 | darwin 平台身份冒烟（P28） | `go test ./internal/platform -run TestPlatformSmokeDarwin -count=1 -v` | `goos=darwin`、`tun_backend=unsupported (build-only)`、`vnet_hdr=false`、权限提示含 `no TUN backend`、信号含 interrupt/terminated、目录覆盖生效 | **NATIVE-ONLY**（Linux 上已编译） |
 | MAC-10 | L4 | 不支持平台 TUN 错误契约（P28） | `go test ./internal/tunio -run TestContractUnsupportedPlatformDevice -count=1 -v` | `Open`/`FromFD` 都返回 nil 设备与包含 “implemented on Linux, Windows” 的错误，不 panic | **NATIVE-ONLY**（Linux 上已编译） |
-| MAC-11 | L6 | darwin 双架构产物身份与后端隔离（P28） | `./scripts/smoke-xplat.sh` 的 “darwin binaries” 段；或 `TARGETS="darwin/arm64 darwin/amd64" ./scripts/cross-check.sh` | `go version -m` 报告正确的 GOOS/GOARCH；产物含 `unsupported (build-only)`，且不含 Linux TUN / Wintun 后端标记 | **PASS**（本机执行） |
+| MAC-11 | L6 | darwin 双架构产物身份与后端隔离（P28） | `./scripts/smoke-xplat.sh` 的 “darwin binaries” 段（`cross-check.sh` 只验证编译，不校验产物身份） | `go version -m` 报告正确的 GOOS/GOARCH；产物含 `unsupported (build-only)`，且不含 Linux TUN / Wintun 后端标记 | **PASS**（本机执行） |
 | MAC-12 | L3 | darwin 协议对照矩阵（P28） | `go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v`；`smoke-xplat.sh` 的 “darwin data-plane profile” 段 | ICMP/UDP/TCP 每个协议至少 2 个 darwin 叶子 PASS，且 linux/darwin 归一化签名一致 | **PASS**（本机执行） |
 | MAC-13 | L3 | darwin IPv6 校验和边界（P32） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | UDPv6 零校验和与 TCPv6 坏校验和分别在 darwin target 下被拒绝，签名与 linux/android 一致 | **PASS**（本机模拟 target） |
 

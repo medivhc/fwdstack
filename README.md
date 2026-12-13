@@ -43,6 +43,10 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 ```
 
+> 共享主机或虚拟机上，`go test ./...` 的 ns/op 性能门禁可能受宿主负载影响；
+> CI 使用 `FWDSTACK_PERF_SCALE=2 go test ./...` 放宽时间预算，只想跑功能测试
+> 时可用 `go test -short ./...`。B/op 和 allocs/op 始终精确检查。
+
 配置校验成功时会看到：
 
 ```text
@@ -317,6 +321,10 @@ for {
 **当前版本不能作为生产转发守护进程部署。** `forward.Engine` 尚未总装，
 conntrack/NAT/portmap/queue/stats 也未落地；`-config` 不会启动数据面。把
 fwdstack 当转发器上线会得到“配置校验通过，但没有流量被处理”。
+
+多节点/集群能力同样未实现：没有 daemon、节点间控制面、集群编排或高可用选主。
+当前验证范围是单进程内的数据面算子、跨平台契约和部署前配置，不能按多节点
+转发集群规划上线。
 
 当前可用于生产相邻工作的部分：
 
