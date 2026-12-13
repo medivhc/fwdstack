@@ -5,7 +5,7 @@
 > 构建产物/配置校验两个可执行冒烟用例；P28 扩展 macOS 数据面冒烟：新增
 > darwin 双架构产物身份/后端隔离断言、darwin 模拟 target 协议矩阵统计、
 > 原生 `TestPlatformSmokeDarwin`，以及不支持平台 TUN 错误契约，并记录 Linux
-> 本机可执行结果。本文把数据面在三个桌面平台上的最小冒烟用例收敛成一张可
+> 本机可执行结果；P30 增补 IPv6 扩展头跨平台契约与冒烟叶子统计。本文把数据面在三个桌面平台上的最小冒烟用例收敛成一张可
 > 复跑的清单，并记录本机（Linux）实跑结果；macOS/Windows 的原生执行由对应
 > runner 或设备按同一清单补跑。
 >
@@ -20,7 +20,7 @@
 |---|---|---|---|
 | L1 构建与单测 | `gofmt`/`go build`/`go vet`/`go test` | 是（Linux） | 退出码 0，无 FAIL |
 | L2 平台身份 | `fwdstack -platform-info` 的 GOOS/后端/权限/信号字段 | 是（当前宿主） | 字段与平台契约一致 |
-| L3 契约矩阵 | `internal/contracts` 的 ICMP/UDP/TCP（含 IPv6）xplat 用例 | 是（linux/darwin 两套 target 都跑） | 每个顶层用例 PASS |
+| L3 契约矩阵 | `internal/contracts` 的 ICMP/UDP/TCP（含 IPv6 与扩展头）xplat 用例 | 是（linux/darwin 两套 target 都跑） | 每个顶层用例 PASS |
 | L4 适配层契约 | Wintun 包边界、tundev 共享封装、Windows 选项拒绝 | 部分是（不加载 DLL 的用例） | 每个用例 PASS |
 | L5 真实设备 | Linux TUN、Windows Wintun 适配器 | 仅 Linux（root + `/dev/net/tun`） | 路径逐字节一致、统计齐全 |
 | L6 目标编译 | 非宿主目标的 `go build` + 测试二进制编译 | 是（Linux 交叉编译） | 所有目标编译通过 |
@@ -85,7 +85,8 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-03 | L2 | 平台身份字段 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=linux`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`cgo=false`、信号含 interrupt/terminated | **PASS** |
 | LX-04 | L3 | ICMP/UDP/TCP 三层 xplat（IPv4） | `go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v` | linux/darwin × 3 层 × 2 条 = 12 条叶子全部 PASS | **PASS**（12/12） |
 | LX-04b | L3 | ICMPv6/UDPv6/TCPv6 三层 xplat | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` | linux/darwin × 3 层 × 2 条 = 12 条 IPv6 叶子全部 PASS | **PASS**（12/12） |
-| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 9 个顶层用例全部 PASS | **PASS**（102 个 RUN 节点） |
+| LX-04c | L3 | IPv6 扩展头 xplat（P30） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin × 6 条 = 12 条叶子全部 PASS | **PASS**（12/12） |
+| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 10 个顶层用例全部 PASS | **PASS**（117 个 RUN 节点） |
 | LX-06 | L4 | Wintun/Tundev 共享封装 | `go test ./internal/wintun ./internal/tunio/tundev -run TestContract -count=1 -v` | 包边界、ring 容量、Android fd 重建/超长包用例 PASS | **PASS**（4 个用例） |
 | LX-07 | L5 | 真实 TUN ICMP | `sudo ./scripts/e2e-product.sh`（先单独看 ICMP 段） | `ping -c 5` 退出 0、丢包 0%、收到 5 个 reply | **PASS**（5/5，RTT 0.06 ms） |
 | LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
@@ -113,8 +114,8 @@ macOS 在树内没有 TUN 后端（`tunio.Open` 返回明确的不支持错误�
 |---|---|---|---|---|---|
 | MAC-01 | L1 | 短测试全套 | `CGO_ENABLED=0 go test -short ./... -count=1` | 全部包 `ok` | **COMPILE-ONLY** |
 | MAC-02 | L2 | 平台身份 | `CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info` | `goos=darwin`、`tun_backend=unsupported (build-only)`、`vnet_hdr=false`、`cgo=false`、信号含 interrupt/terminated | **NATIVE-ONLY** |
-| MAC-03 | L3 | 三层 xplat（IPv4 + IPv6） | `go test ./internal/contracts -run 'Xplat.*LayeredForwardingContract' -count=1 -v` | ICMP/UDP/TCP 与 ICMPv6/UDPv6/TCPv6 各 2 条 PASS；darwin target 在宿主上真实执行 | **COMPILE-ONLY** |
-| MAC-04 | L3 | 完整 xplat 矩阵 | `go test ./internal/contracts -run Xplat -count=1` | 9 个顶层用例 PASS | **COMPILE-ONLY** |
+| MAC-03 | L3 | 三层 xplat（IPv4 + IPv6 + 扩展头） | `go test ./internal/contracts -run 'Xplat.*(LayeredForwardingContract|ExtensionHeaderContract)' -count=1 -v` | ICMP/UDP/TCP、ICMPv6/UDPv6/TCPv6 与 IPv6 扩展头各至少 2 条 PASS；darwin target 在宿主上真实执行 | **COMPILE-ONLY** |
+| MAC-04 | L3 | 完整 xplat 矩阵 | `go test ./internal/contracts -run Xplat -count=1` | 10 个顶层用例 PASS | **COMPILE-ONLY** |
 | MAC-05 | L4 | tundev / 非 Linux 后端契约 | `go test ./internal/tunio/... ./internal/wintun -count=1` | 共享封装用例 PASS；`Open` 对不支持的后端返回明确错误 | **COMPILE-ONLY** |
 | MAC-06 | L5 | 真实 TUN | — | 不适用（无树内 TUN 后端） | **SKIP** |
 | MAC-07 | L6 | 四目标交叉编译 | `SMOKE_TARGETS="windows/amd64 android/arm64 darwin/arm64 darwin/amd64" ./scripts/smoke-xplat.sh` | 所有目标编译通过，darwin 两个架构都包含 | **COMPILE-ONLY**（Linux 侧已验证） |
@@ -186,7 +187,8 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 | LX-03 | PASS | `goos=linux goarch=amd64 cgo=false`、`tun_backend=Linux TUN (/dev/net/tun)`、`vnet_hdr=true`、`shutdown_signals=interrupt,terminated` |
 | LX-04 | PASS | 12/12 叶子：linux/darwin × ICMP/UDP/TCP × 2 |
 | LX-04b | PASS | 12/12 叶子：linux/darwin × ICMPv6/UDPv6/TCPv6 × 2 |
-| LX-05 | PASS | 9 个顶层用例 PASS，`-v` 输出 102 个 RUN 节点 |
+| LX-04c | PASS | 12/12 叶子：linux/darwin × 扩展头 6 条 |
+| LX-05 | PASS | 10 个顶层用例 PASS，`-v` 输出 117 个 RUN 节点 |
 | LX-06 | PASS | `TestContractWintunPacketAndRingBoundaries` + 3 个 tundev 用例 PASS |
 | LX-07 | PASS | ICMP `sent=5 received=5 loss=0.0% rtt_avg=0.074 ms` |
 | LX-08 | PASS | UDP `sent=5 received=5 avg_rtt=0.055 ms` |
@@ -215,6 +217,7 @@ Windows 原生跑短测试即可覆盖 ICMP/UDP/TCP 的语义一致性；三层�
 ```text
 smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)
 smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin)
+smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin)
 smoke-xplat: VERSION=0.7.0
 smoke-xplat: backend identity OK (linux/amd64, cgo=false)
 smoke-xplat: host binary and config validation OK (fwdstack 0.7.0-dev (commit none, built unknown))

@@ -129,6 +129,22 @@ for target in linux darwin; do
 done
 echo "smoke-xplat: IPv6 layered assertions OK (ICMPv6/UDPv6/TCPv6 >= 2 each on linux+darwin)"
 
+echo "smoke-xplat: IPv6 extension header assertions"
+if ! EXT6=$(CGO_ENABLED=0 go test -short -count=1 -v \
+    -run '^TestXplatIPv6ExtensionHeaderContract$' ./internal/contracts 2>&1); then
+    printf '%s\n' "$EXT6" >&2
+    exit 1
+fi
+printf '%s\n' "$EXT6"
+for target in linux darwin; do
+    count=$(grep -c -- "--- PASS: TestXplatIPv6ExtensionHeaderContract/${target}/" <<<"$EXT6" || true)
+    if ((count < 2)); then
+        echo "smoke-xplat: ${target}/ipv6-ext assertions = ${count}, want at least 2" >&2
+        exit 1
+    fi
+done
+echo "smoke-xplat: IPv6 extension header assertions OK (>= 2 each on linux+darwin)"
+
 echo "smoke-xplat: checking -platform-info fields"
 INFO=$(CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info)
 for field in goos goarch cgo tun_backend vnet_hdr privileges config_dir state_dir shutdown_signals; do
