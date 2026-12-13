@@ -21,6 +21,8 @@
 > 再次复跑全部 37 项，最大变慢 +6.0%，仍无 >10% 回归，
 > 恢复 P34 的 IPv6 边缘章节为 §24 并复跑，新增 `/64`+`/128` 混合前缀基准
 > （§25、§26）；边缘项全部 0 B/op、0 allocs/op。
+> P36 另在 `48d1e5a` 上刷新 37 项吞吐（-9.3%～+5.9%），新增 8 个数据面
+> 延迟场景（E-core/P-core 各一组）并复测 9 项 IPv6 边缘基准，见 §27。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -2995,7 +2997,228 @@ go test ./internal/route -run 'TestLookupIPv6HostRoute' -count=1 -v
 命中 `/128` 的成本与 §24.5 的全 `/128` 表处于同一量级，规则数增加没有线性
 增长；全部 0 B/op、0 allocs/op。
 
-## 27. 相关报告与入口
+## 27. P36 数据面与 IPv6 吞吐/延迟基准刷新（2026-12-14）
+
+> 本节在 `origin/main@48d1e5a` 上复跑 §23 的 37 项数据面吞吐基准，并新增
+> `BenchmarkDataPlaneLatency`：IPv4/IPv6 转发、IPv6 纯查找、本地 UDPv4/UDPv6、
+> TCP 已建立连接往返与 TCP 建连，共 8 个场景，报告 p50/p90/p99/p999/max；
+> 延迟分别在 19 号 E-core 与 3 号 P-core 上各测一组。
+> 另外在 `48d1e5a` 上重跑 §24.5 的 9 项 IPv6 边缘基准（扩展头链 1–16 层与
+> /128 主机路由），与 P34 表交叉验证。
+> `6d856f8..48d1e5a` 含一处数据面生产代码变更（IPv6 扩展头链边界：允许恰好
+> `maxExtHeaders` 个扩展头，此前会少算一个），因此本轮不是纯文档复测；
+> 扩展头相关项的变化需要结合该修复判读。
+
+> 37 个吞吐对比项全部在 -9.3%～+5.9% 内，没有 >10% 回归。
+
+### 27.1 方法与环境
+
+环境同 §2/§12：i7-12700、20 vCPU、Linux amd64、go1.23.1。本机 CPU 0–15 为
+P-core（4.8–4.9 GHz），16–19 为 E-core（3.6 GHz）；既有单核吞吐组固定 19 号
+E-core，延迟组另在 3 号 P-core 上复测一组。C-gradient 的 `workers=1` 使用
+`taskset 0-19`，通常落在 P-core，因此其约 66 ns 不能与 19 号核的约 106 ns
+直接比较。吞吐组沿用 §18.1 / §19.1 / §21.1 / §22.1 / §23.1 的 6 条命令，
+每组 3 轮、每轮 `-count=5`，最终 ns/op 取 15 样本合并中位数；对比基线为
+§23 的 P35 合并中位数（`6d856f8`）。
+
+延迟组固定 `GOMAXPROCS=1`，分别在 19 号 E-core 与 3 号 P-core 上各跑 3 轮、
+每轮 `-count=5`，共 15 次运行；每次运行内部按批次采样：转发/查找每 64 次、
+本地 UDP 每 4 次、TCP 往返与建连每次 1 次取一个时间戳，因此时间戳开销被
+摊薄到 <1 ns/op（TCP 为单次操作，开销约 1%）。保留样本上限 20 万，按 `b.N`
+等距抽样。表内是 15 次运行 p50/p90/p99/p999/max 的中位数；`max` 会包含 GC、
+抢占和共享机调度尖峰，不作为 SLO。
+
+本轮各轮启动/结束记录点的 1 分钟 loadavg 在 1.6–9.2 之间
+（共享开发机）。R1 开始时 loadavg 为 9.2，单核组随即受尖峰影响：IPv4
+1/16 条规则的轮中位为 105.8/155.3 ns，而干净轮约 80/104 ns，因此单核表
+整组弃用 R1，改用 R2/R3 与补充轮 R4（补跑窗口 loadavg 3.6→2.5）；其余组
+仍使用 R1–R3。延迟组与 IPv6 边缘组分别在 2.5–4.6 与 1.6–7.0 的窗口运行。
+命令：
+
+```sh
+# 固定单核：IPv4 + IPv6，1/16/128/1024 条规则
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(1|16|128|1024)/workers=1$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 20 worker：16/1024 条规则，两种地址族
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForward(IPv4|IPv6)Scaling/rules=(16|1024)/workers=20$' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# IPv6 并发梯度：1024 条规则，workers=1/2/4/8/16/20
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench '^BenchmarkForwardIPv6Scaling/rules=1024/' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 纯 Lookup：IPv4 与 IPv6
+GOMAXPROCS=1 taskset -c 19 go test ./internal/route -run '^$' \
+  -bench '^BenchmarkLookup' -benchmem -benchtime=1s -count=5
+
+# 报文/TCP 串行组 + IPv6 场景
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkIPv4Reassembly|BenchmarkICMPEchoIPv4|BenchmarkICMPErrorIPv4|BenchmarkUDPLocalDeliverIPv4|BenchmarkTCPThroughput|BenchmarkTCPManyConnections|BenchmarkForwardIPv6ExtensionHeader|BenchmarkICMPv6Echo|BenchmarkICMPv6Error|BenchmarkUDPLocalDeliverIPv6' \
+  -benchmem -benchtime=2s -count=5 -timeout 25m
+
+# 20 worker TCP 吞吐
+GOMAXPROCS=20 taskset -c 0-19 go test ./bench -run '^$' \
+  -bench 'BenchmarkTCPConcurrentThroughput' -benchmem -benchtime=2s -count=5
+
+# IPv6 边缘：16 层扩展头链 + /128 主机路由
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench 'BenchmarkForwardIPv6ExtChain|BenchmarkForwardIPv6HostRoute' \
+  -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 数据面延迟（E-core cpu19，与既有单核组一致）
+GOMAXPROCS=1 taskset -c 19 go test ./bench -run '^$' \
+  -bench '^BenchmarkDataPlaneLatency$' -benchmem -benchtime=1s -count=5 -timeout 20m
+
+# 数据面延迟（P-core cpu3，参考绝对延迟）
+GOMAXPROCS=1 taskset -c 3 go test ./bench -run '^$' \
+  -bench '^BenchmarkDataPlaneLatency$' -benchmem -benchtime=1s -count=5 -timeout 20m
+```
+
+### 27.2 固定单核：规则规模
+
+IPv4，15 样本中位数，环比 §23.2 的 P35：
+
+| 规则数 | P36 ns/op | 3 轮中位数 | 环比 P35 | 吞吐 |
+|---:|---:|---|---:|---:|
+| 1 | 80.31 | 80.4 / 80.3 / 80.3 | +0.1% | 15,291.3 MB/s |
+| 16 | 104.80 | 105.0 / 104.2 / 105.7 | +0.5% | 11,719.2 MB/s |
+| 128 | 104.60 | 104.7 / 104.7 / 104.2 | +0.0% | 11,744.9 MB/s |
+| 1024 | 105.00 | 105.7 / 105.0 / 104.7 | +0.3% | 11,696.2 MB/s |
+
+IPv6：
+
+| 规则数 | P36 ns/op | 3 轮中位数 | 环比 P35 | 吞吐 |
+|---:|---:|---|---:|---:|
+| 1 | 77.93 | 78.2 / 78.1 / 77.8 | -0.0% | 16,015.0 MB/s |
+| 16 | 105.70 | 106.8 / 105.7 / 104.1 | +0.3% | 11,812.5 MB/s |
+| 128 | 106.30 | 106.3 / 106.3 / 106.3 | -0.4% | 11,739.3 MB/s |
+| 1024 | 105.80 | 105.0 / 106.2 / 106.0 | -0.2% | 11,799.4 MB/s |
+
+IPv4/IPv6 共 8 项变化在 -0.4%～+0.5% 内；规则数从 1 增到 1024 没有吞吐衰减，全部转发项维持 0 B/op、0 allocs/op。
+
+### 27.3 20 worker 并发
+
+| 规则数 | 地址族 | P36 ns/op | 3 轮中位数 | 环比 P35 | 聚合吞吐 |
+|---:|---|---:|---|---:|---:|
+| 16 | IPv4 | 5.933 | 5.87 / 6.19 / 6.08 | -2.2% | 206,987.4 MB/s |
+| 1024 | IPv4 | 6.122 | 6.07 / 6.57 / 6.09 | -0.6% | 200,597.8 MB/s |
+| 16 | IPv6 | 6.463 | 6.33 / 6.90 / 6.45 | +2.8% | 193,088.5 MB/s |
+| 1024 | IPv6 | 6.337 | 6.34 / 6.51 / 6.29 | +0.5% | 196,939.4 MB/s |
+
+20-worker 四组变化在 -2.2%～+2.8%，均落在 P35 的轮间区间内；聚合吞吐随 worker 数线性增长，分配仍为 0 B/op、0 allocs/op。
+
+### 27.4 IPv6 并发梯度（1024 条规则）
+
+| workers | P36 ns/op | 3 轮中位数 | 环比 P35 | 聚合吞吐 | 相对 1 worker |
+|---:|---:|---|---:|---:|---:|
+| 1 | 66.410 | 66.9 / 66.4 / 66.4 | +2.0% | 18,793.3 MB/s | 1.00x |
+| 2 | 33.210 | 33.6 / 32.9 / 33.1 | +0.3% | 37,584.7 MB/s | 2.00x |
+| 4 | 17.130 | 17.13 / 19.58 / 16.96 | +0.6% | 72,841.3 MB/s | 3.88x |
+| 8 | 8.845 | 8.85 / 9.08 / 8.73 | -2.1% | 141,095.2 MB/s | 7.51x |
+| 16 | 7.003 | 6.96 / 6.79 / 7.84 | +5.9% | 178,208.6 MB/s | 9.48x |
+| 20 | 6.361 | 6.28 / 6.42 / 6.56 | -0.0% | 196,186.9 MB/s | 10.44x |
+
+16 worker 之后聚合吞吐趋于饱和，20 worker 相对 1 worker 为 10.44x；梯度形状与 P34/P35 一致。
+
+### 27.5 纯 Lookup
+
+| 规则数 | IPv4 ns/op | 3 轮中位数 | 环比 P35 | IPv6 ns/op | 3 轮中位数 | 环比 P35 |
+|---:|---:|---|---:|---:|---|---:|
+| 1 | 26.24 | 27.7 / 26.2 / 26.2 | +0.0% | 25.80 | 25.8 / 25.7 / 25.8 | +0.4% |
+| 16 | 51.45 | 52.6 / 52.1 / 51.1 | -0.9% | 53.56 | 53.6 / 54.7 / 52.9 | +0.6% |
+| 128 | 51.18 | 51.3 / 51.2 / 51.1 | -2.0% | 53.56 | 54.4 / 52.9 / 53.3 | +0.1% |
+| 1024 | 52.12 | 52.5 / 51.5 / 53.2 | +1.7% | 53.84 | 54.1 / 53.7 / 53.5 | -0.4% |
+
+查找仍为 0 B/op、0 allocs/op，规则数增长不改变单次查找成本。
+
+### 27.6 报文/TCP 与 IPv6 场景
+
+| 用例 | P36 ns/op | 3 轮中位数 | 环比 P35 | 吞吐 | B/op | allocs/op |
+|---|---:|---|---:|---:|---:|---:|
+| `BenchmarkIPv4Reassembly` | 6,319 | 6316.0 / 6312.0 / 6327.0 | -0.2% | 310.2 MB/s | 12,056 | 10 |
+| `BenchmarkICMPEchoIPv4` | 252.60 | 227.8 / 253.2 / 254.8 | +2.9% | 221.7 MB/s | 240 | 3 |
+| `BenchmarkICMPErrorIPv4` | 349.20 | 318.3 / 349.4 / 352.3 | +1.8% | — | 224 | 5 |
+| `BenchmarkUDPLocalDeliverIPv4` | 962.50 | 955.5 / 962.5 / 963.3 | +0.0% | 1,246.7 MB/s | 1,344 | 2 |
+| `BenchmarkICMPv6Echo` | 267.90 | 255.9 / 269.0 / 267.9 | -1.0% | 209.0 MB/s | 256 | 3 |
+| `BenchmarkICMPv6Error` | 461.20 | 470.5 / 461.3 / 460.6 | -2.1% | — | 280 | 5 |
+| `BenchmarkUDPLocalDeliverIPv6` | 983.10 | 1001.0 / 980.6 / 983.4 | +0.1% | 1,220.6 MB/s | 1,344 | 2 |
+| `BenchmarkForwardIPv6ExtensionHeader` | 114.10 | 114.2 / 114.1 / 114.1 | -0.1% | 11,079.4 MB/s | 0 | 0 |
+| `BenchmarkTCPThroughput` | 3,281 | 3465.0 / 3277.0 / 3271.0 | +0.3% | 445.1 MB/s | 1,760 | 6 |
+| `BenchmarkTCPManyConnections` | 3,684 | 3680.0 / 3684.0 / 3709.0 | +0.8% | 396.3 MB/s | 1,760 | 6 |
+
+20 worker 的 `BenchmarkTCPConcurrentThroughput` 15 样本中位为 **573.0 ns/op**、
+**2,547.8 MB/s**，3 轮中位数为 511.8 / 572.6 / 597.5；P35 为 631.7 ns/op（-9.3%）。分配仍为 1,760 B/op、6 allocs/op。
+
+### 27.7 IPv6 扩展头链与 /128 主机路由复测
+
+§24.5 已在 `578ca14` 上复跑同样 9 项；本节在 `48d1e5a` 上再跑一组，作为交叉验证与 P36 基线（3 轮 × `-count=5` 的 15 样本中位数）。两者都是 1024 条规则、固定单核。
+
+| 用例 | ns/op | 3 轮中位数 | 区间 | 吞吐 | B/op | allocs/op |
+|---|---:|---|---:|---:|---:|---:|
+| `BenchmarkForwardIPv6ExtChain/depth=1` | 107.30 | 105.8 / 106.5 / 109.0 | 105.80–109.20 | 11,705.2 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6ExtChain/depth=4` | 112.30 | 111.4 / 112.3 / 116.0 | 111.20–120.20 | 11,396.7 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6ExtChain/depth=8` | 120.80 | 120.8 / 120.7 / 125.1 | 120.70–125.20 | 10,859.0 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6ExtChain/depth=12` | 130.40 | 129.7 / 130.0 / 134.2 | 129.30–134.30 | 10,309.5 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6ExtChain/depth=16` | 139.20 | 138.6 / 139.2 / 143.1 | 138.20–143.20 | 9,884.0 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6HostRoute/rules=1` | 82.26 | 85.2 / 82.2 / 82.3 | 82.10–87.89 | 15,170.6 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6HostRoute/rules=16` | 108.00 | 108.8 / 107.4 / 108.0 | 105.80–110.70 | 11,553.8 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6HostRoute/rules=128` | 107.80 | 107.8 / 107.8 / 113.0 | 106.00–115.60 | 11,574.9 MB/s | 0 | 0 |
+| `BenchmarkForwardIPv6HostRoute/rules=1024` | 109.20 | 107.8 / 109.1 / 112.2 | 105.60–117.70 | 11,432.5 MB/s | 0 | 0 |
+
+扩展头链从 1 层到 16 层保持线性且无分配；/128 主机路由在 1→1024 条规则间没有出现线性扫描。16 层正好是解析器的 `maxExtHeaders` 上限，本轮也验证了边界修复后不会把最后一层误判为超长。
+
+### 27.8 数据面延迟
+
+两组固定核各跑 3 轮 × `-count=5`，单位为 ns。E-core 与既有单核吞吐组使用同一个 19 号 CPU；P-core 使用 3 号 CPU，用于观察最快核上的绝对延迟。
+
+#### 27.8.1 E-core（cpu19，3.6 GHz）
+
+| 场景 | p50 | p90 | p99 | p99.9 | max | ns/op | 吞吐 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `forward/ipv4/rules=1024` | 105 | 109 | 119 | 153 | 2,050 | 107.50 | 11,426.6 MB/s |
+| `forward/ipv6/rules=1024` | 107 | 108 | 116 | 154 | 4,467 | 108.60 | 11,486.9 MB/s |
+| `forward/ipv6/extheaders=2` | 109 | 110 | 118 | 154 | 3,448 | 111.00 | 11,392.2 MB/s |
+| `lookup/ipv6/rules=1024` | 59 | 60 | 63 | 92 | 374 | 60.50 | — |
+| `udp/ipv4/local` | 868 | 1,295 | 2,410 | 13,736 | 49,836 | 1,015 | 1,182.6 MB/s |
+| `udp/ipv6/local` | 891 | 1,318 | 2,417 | 13,801 | 39,350 | 1,040 | 1,153.5 MB/s |
+| `tcp/roundtrip` | 3,021 | 3,480 | 6,335 | 52,949 | 200,434 | 3,409 | 428.3 MB/s |
+| `tcp/connect` | 16,125 | 22,024 | 35,521 | 496,383 | 10,474,852 | 20,577 | — |
+
+#### 27.8.2 P-core（cpu3，4.8 GHz）
+
+| 场景 | p50 | p90 | p99 | p99.9 | max | ns/op | 吞吐 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `forward/ipv4/rules=1024` | 66 | 68 | 72 | 102 | 486 | 67.62 | 18,159.4 MB/s |
+| `forward/ipv6/rules=1024` | 66 | 67 | 70 | 99 | 383 | 67.43 | 18,509.4 MB/s |
+| `forward/ipv6/extheaders=2` | 68 | 70 | 74 | 100 | 517 | 69.06 | 18,303.3 MB/s |
+| `lookup/ipv6/rules=1024` | 36 | 37 | 38 | 55 | 400 | 37.32 | — |
+| `udp/ipv4/local` | 448 | 704 | 1,280 | 7,220 | 27,159 | 532.50 | 2,253.4 MB/s |
+| `udp/ipv6/local` | 458 | 717 | 1,338 | 7,130 | 25,912 | 544.00 | 2,206.1 MB/s |
+| `tcp/roundtrip` | 1,761 | 2,036 | 3,748 | 25,721 | 95,135 | 1,975 | 739.4 MB/s |
+| `tcp/connect` | 9,732 | 13,620 | 63,614 | 244,660 | 11,289,365 | 13,215 | — |
+
+单位均为 ns。同一场景在 P-core 上的 p50 约为 E-core 的 1.59× 更快（IPv4 1024 规则：105 → 66 ns），幅度接近 3.6/4.8 GHz 的频率差；这也解释了 §27.4 中 C-gradient 的 1 worker 约 66 ns 与 §27.2 的 19 号核约 106 ns 之间的差异，二者不可直接比较。
+
+转发/查找的 p50 与同核吞吐基准的 ns/op 对齐（E-core IPv4 1024 规则约 105 ns，IPv6 约 107 ns），说明批内采样没有引入系统性偏差。IPv6 扩展头把 E-core p50 从 107 ns 抬到 109 ns，与吞吐基准的 114.10 ns 同一量级。UDP 本地交付 p99 在 E-core/P-core 上分别约 2.4/1.3 µs，TCP 往返 p99 约 6.3/3.7 µs；TCP 建连的 p99.9/max 受单 P 下 goroutine 调度影响明显，只用于观察长尾，不应解读为线上建连 SLO。
+
+长尾与分配路径直接相关：转发与扩展头为 0 B/op、0 allocs/op，p99.9 在 E-core 上为 153–154 ns；IPv6 纯查找同为 0 allocs/op，p99.9 为 92 ns。本地 UDP 每次迭代 2 allocs/op（1,344 B/op），TCP 往返 6 allocs/op（1,760 B/op），p99.9/max 主要来自 GC 与单 P 调度。
+
+这些数字是单个数据面算子的调用延迟，不是 DESIGN.md 中定义的全管线 ingress→egress sojourn；后者依赖尚未实现的 `forward`/`conntrack`/`nat`/`queue`，因此不能直接与 p99 ≤ 2 ms 的设计目标比较。
+
+### 27.9 回归判定
+
+- 37 个吞吐对比项全部在 **-9.3%～+5.9%** 内。没有任何一项超过 10%，本轮不触发修复。
+- 最大变慢是 `BenchmarkForwardIPv6Scaling/rules=1024/workers=16` 的 **+5.9%**，最大变快是 `BenchmarkTCPConcurrentThroughput` 的 **-9.3%**。
+- IPv6 扩展头转发 `BenchmarkForwardIPv6ExtensionHeader` 为 114.10 ns（-0.1%）。该范围包含扩展头链边界修复，2 层扩展头的路径只多一次 `depth >= maxExtHeaders` 判断，变化在噪声范围内；16 层链见 §27.7（P34 首次记录见 §24.2）。
+- 分配路径与 §23 一致：转发、Lookup、扩展头、主机路由为 0 B/op、0 allocs/op；报文/TCP 各项的 `B/op`、`allocs/op` 与 §23.6 相同。
+- 门禁与参考基线不变：§12.6 的 `TestPerformanceGate` 参考值、预算继续生效；`BenchmarkForward*Scaling`、IPv6 场景、延迟组与并发 TCP 仍不进入自动门禁。
+- 边界与 P27–P35 相同：不含 IPv6 分片重组、真实 TUN 收发或生产网卡吞吐；延迟是算子级调用延迟，不是端到端 sojourn。数字只用于同机回归，不代表生产容量。
+
+## 28. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
