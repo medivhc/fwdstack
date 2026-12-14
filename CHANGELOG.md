@@ -7,6 +7,11 @@ versioning; dates are UTC.
 
 ### Added
 
+- 数据面中位数门禁：把 `fs-next-bench` 提供的 `TestDataPlaneMedianGate`
+  （`bench/datapath_gate_test.go`）合入当前 main，覆盖报文/ICMP/UDP、TCP 与
+  IPv6 边缘用例的 20 个数据面中位数，3 轮取中位数、1.30× 警告 / 2.50×
+  失败，分配预算沿用 P17；20 worker 与延迟分位不进门禁。门禁基线取自
+  `docs/benchmarks.md` §34 的 FS-iter B 复跑数字。
 - P42 IPv6 协议与扩展头交叉补测：在 `origin/main@9af2af0` 上新增 6 条协议矩阵
   用例（`ICMPv6/echo-reply-consumed`、`ICMPv6/short-echo-rejected`、
   `UDPv6/zero-length-datagram`、`UDPv6/length-below-header-rejected`、
