@@ -303,6 +303,19 @@ versioning; dates are UTC.
 
 ### Changed
 
+- P43 路由索引掩码预计算与 IPv6 矩阵收尾复验：在 `origin/main@90c8f61`
+  上把 `internal/route` 每个前缀长度的掩码移到快照构建时计算
+  （`lengthIndex.mask4/maskHi/maskLo`），删除包路径逐次调用
+  `mask4()`/`mask6()`；公开 API、最长前缀语义、≤4 条线性路径与
+  `blockedRoute` 哨兵不变。纯 Lookup 在 16/128/1024 条规则下 IPv4
+  -3.8%/-8.1%/-6.2%、IPv6 -0.5%～-3.3%，带网关单 worker 转发 ±1%，
+  20 worker -4.3%～+0.4%，全部仍为 0 B/op、0 allocs/op。新增
+  `BenchmarkForwardGatewayParallel`，热路径门禁增加两个网关基线；同一轮
+  复验 P40 网关折叠在最新 main 上仍为单 worker -17.3%/-22.0%、20 worker
+  -14.9%/-19.3%（对照 `682fde6`）。另复跑 IPv6 四 target 矩阵，
+  协议/扩展头/三层为 19/14/6 个用例（76/56/24 叶子），`-run Xplat` 为
+  11 个顶层用例、285 个 RUN 节点、0 FAIL。详见 `docs/benchmarks.md` §35
+  与 `docs/xplat-smoke.md` §4.9。
 - P17 性能门禁复校准：在 `main@02dff71` 上复跑 61 项全矩阵、固定单核和
   20-worker 并行基准，复核 `scripts/smoke-xplat.sh`，并按实测刷新三个
   `TestPerformanceGate` 的 ns/op 参考值；把 TCP 热路径分配预算从 W-15

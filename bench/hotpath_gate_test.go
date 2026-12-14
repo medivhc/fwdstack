@@ -10,11 +10,13 @@ import (
 
 // The hot-path gate pins the P38 medians documented in docs/benchmarks.md
 // §29: pure lookup and single-core forwarding at the rule counts where the
-// P37 integer-key index has to stay flat. Each case is measured three times
-// in-process and the gate compares the median of those runs against the
-// recorded 3x5 median. Timing is a coarse guardrail because these numbers
-// come from a shared development machine; the deterministic signal is the
-// allocation budget, which must stay at 0 B/op and 0 allocs/op.
+// P37 integer-key index has to stay flat. The two gateway cases pin the P43
+// medians from §34, which cover the P40 gateway-folded index with the P43
+// precomputed masks. Each case is measured three times in-process and the
+// gate compares the median of those runs against the recorded 3x5 median.
+// Timing is a coarse guardrail because these numbers come from a shared
+// development machine; the deterministic signal is the allocation budget,
+// which must stay at 0 B/op and 0 allocs/op.
 const (
 	hotPathWarnFactor = 1.20 // docs §7 re-measure boundary, logged only
 	hotPathFailFactor = 2.50 // same coarse ns budget policy as §7.1
@@ -54,6 +56,8 @@ func TestHotPathPerformanceGate(t *testing.T) {
 		{"forward/ipv6/rules=16", hotPathForwardV6(16), 95.84},
 		{"forward/ipv6/rules=128", hotPathForwardV6(128), 96.53},
 		{"forward/ipv6/rules=1024", hotPathForwardV6(1024), 97.05},
+		{"forward/ipv4/gateway=1024", hotPathForwardGatewayV4(1024), 82.07},
+		{"forward/ipv6/gateway=1024", hotPathForwardGatewayV6(1024), 100.15},
 	}
 
 	for _, tc := range cases {
@@ -148,5 +152,53 @@ func hotPathForwardV6(rules int) func(*testing.B) {
 		old := runtime.GOMAXPROCS(1)
 		defer runtime.GOMAXPROCS(old)
 		benchmarkForwardIPv6(b, rules, 1)
+	}
+}
+
+// hotPathForwardGateway* pin the gateway-shaped table from P40: one directly
+// connected link route plus 1024 prefixes resolved through its gateway. The
+// P40 index folds gateway reachability into the snapshot, so these cases keep
+// the single-probe fast path honest.
+func hotPathForwardGatewayV4(rules int) func(*testing.B) {
+	return func(b *testing.B) {
+		old := runtime.GOMAXPROCS(1)
+		defer runtime.GOMAXPROCS(old)
+		tbl, dst := forwardBenchGatewayTable(b, rules)
+		base := forwardBenchPacket(b, dst)
+		want, ok := tbl.Lookup(dst)
+		if !ok {
+			b.Fatalf("Lookup(%v) failed", dst)
+		}
+		pkt := base.Clone(nil)
+		b.SetBytes(int64(base.Len))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if !forwardBenchStep(pkt, tbl, want) {
+				b.Fatal("forwarding decision failed")
+			}
+		}
+	}
+}
+
+func hotPathForwardGatewayV6(rules int) func(*testing.B) {
+	return func(b *testing.B) {
+		old := runtime.GOMAXPROCS(1)
+		defer runtime.GOMAXPROCS(old)
+		tbl, dst := forwardBenchGatewayTableV6(b, rules)
+		base := forwardBenchPacketV6(b, dst)
+		want, ok := tbl.Lookup(dst)
+		if !ok {
+			b.Fatalf("Lookup(%v) failed", dst)
+		}
+		pkt := base.Clone(nil)
+		b.SetBytes(int64(base.Len))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if !forwardBenchStepV6(pkt, tbl, want) {
+				b.Fatal("forwarding decision failed")
+			}
+		}
 	}
 }
