@@ -7,6 +7,15 @@ versioning; dates are UTC.
 
 ### Added
 
+- P43 并行会话吞吐与内存基准：在 `origin/main@90c8f61` 上新增
+  `BenchmarkTCPSessionThroughput` 与 `BenchmarkTCPSessionMemory`，前者在同一
+  对共享引擎上并行驱动 1/2/4/8/16/20 条会话，与独立引擎
+  `BenchmarkTCPConcurrentScaling` 对照；后者按 1/16/64/256 会话测量 GC 后
+  每会话保留堆。5 轮 × 2 s 中位数显示共享引擎 8 会话达 1.38 GB/s、20 会话
+  回落至 0.64 GB/s，而独立引擎 20 worker 为 2.79 GB/s（共享仅 23%）；每会话
+  基础保留堆约 5.8 KiB（16–256 会话稳定），每轮仍为 1,760 B/op、5–6 次分配。
+  `docs/benchmarks.md` 新增 §34，给出方法、表格与 6 条按收益排序的优化建议；
+  `docs/README.md`、根 `README.md` 同步索引。仅新增基准与文档，不改生产代码。
 - P42 IPv6 协议与扩展头交叉补测：在 `origin/main@9af2af0` 上新增 6 条协议矩阵
   用例（`ICMPv6/echo-reply-consumed`、`ICMPv6/short-echo-rejected`、
   `UDPv6/zero-length-datagram`、`UDPv6/length-below-header-rejected`、
