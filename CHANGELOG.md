@@ -7,14 +7,6 @@ versioning; dates are UTC.
 
 ### Added
 
-- P44 数据面复跑：在 `origin/main@90c8f61` 上用 §27/§32 的同一组命令
-  复跑数据面吞吐与 8 个延迟场景（最新 main `8180fe7` 只在其后新增并行
-  会话基准与文档），3 轮 × 5 样本取中位数。三轮都通过锚点
-  校验（`loadavg` 2.8–18.8，第 3 轮较吵），对比 §32（P40）共 44 行对比中
-  32 行变快、12 行变慢：固定单核、Lookup、报文/TCP 与 IPv6 边缘项最大
-  变慢 +4.8%，无 >10% 回归；20 worker 组最大 +10.4%，该组依赖 `GOMAXPROCS`
-  与整机负载，只作记录。路由索引之后的转发与查找仍保持在 76–95 ns、
-  24–37 ns 区间。仅改文档，不改生产代码。详见 `docs/benchmarks.md` §35。
 - P43 并行会话吞吐与内存基准：在 `origin/main@90c8f61` 上新增
   `BenchmarkTCPSessionThroughput` 与 `BenchmarkTCPSessionMemory`，前者在同一
   对共享引擎上并行驱动 1/2/4/8/16/20 条会话，与独立引擎
