@@ -507,27 +507,6 @@ CGO_ENABLED=0 go test ./internal/contracts \
 target 的 PASS(SIM)，原生执行保持 NATIVE-ONLY。契约记录见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.12。
 
-### 4.7 FS-iter(A) IPv6 扩展头与协议矩阵扩充（Linux 本机 / 2026-12-14）
-
-分支：`fs-next-contract`，基于 `origin/main@ec3fb85`；只改
-`internal/contracts` 与 `scripts/smoke-xplat.sh`，不改生产代码。环境同
-§4.4（`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`）。
-
-| 检查 | 结果 | 关键证据 |
-|---|---|---|
-| IPv6 协议矩阵 | PASS | 13 用例 × 4 target = 52/52 叶子，四侧签名一致 |
-| IPv6 扩展头 | PASS | 12 用例 × 4 target = 48/48 叶子，新增 5 条四侧一致 |
-| IPv6 三层转发 | PASS | 24/24 叶子，未改动 |
-| `Xplat` 全组 | PASS | 11 个顶层用例、247 个 RUN 节点、0 FAIL |
-| `smoke-xplat.sh` | PASS | 退出码 0；精确校验协议矩阵 4/5/4 与扩展头 12 条，四目标交叉编译与产物身份通过 |
-
-新增扩展头叶子：`ah-header-lengths`、`mixed-chain-order`、
-`fragment-after-dest-options`、`no-next-header`、`truncated-ah-rejected`；
-新增协议矩阵叶子：`ICMPv6/echo-behind-ext-chain`、
-`UDPv6/datagram-behind-ext-chain`、`TCPv6/handshake-behind-ext-chain`。
-平台状态不变：Linux 原生 PASS；macOS、Windows 与 Android 为 Linux 上模拟
-target 的 PASS(SIM)。契约记录见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.13。
-
 ## 5. 未在本机执行的项目
 
 P39 补跑了 Linux 的免 root 用例，并以 `sudo` 复跑真实 TUN 三路径；仍未执行

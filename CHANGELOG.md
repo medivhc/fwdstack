@@ -7,37 +7,6 @@ versioning; dates are UTC.
 
 ### Added
 
-- P43 并行会话吞吐与内存基准：在 `origin/main@90c8f61` 上新增
-  `BenchmarkTCPSessionThroughput` 与 `BenchmarkTCPSessionMemory`，前者在同一
-  对共享引擎上并行驱动 1/2/4/8/16/20 条会话，与独立引擎
-  `BenchmarkTCPConcurrentScaling` 对照；后者按 1/16/64/256 会话测量 GC 后
-  每会话保留堆。5 轮 × 2 s 中位数显示共享引擎 8 会话达 1.38 GB/s、20 会话
-  回落至 0.64 GB/s，而独立引擎 20 worker 为 2.79 GB/s（共享仅 23%）；每会话
-  基础保留堆约 5.8 KiB（16–256 会话稳定），每轮仍为 1,760 B/op、5–6 次分配。
-  `docs/benchmarks.md` 新增 §34，给出方法、表格与 6 条按收益排序的优化建议；
-  `docs/README.md`、根 `README.md` 同步索引。仅新增基准与文档，不改生产代码。
-- P42 IPv6 协议与扩展头交叉补测：在 `origin/main@9af2af0` 上新增 6 条协议矩阵
-  用例（`ICMPv6/echo-reply-consumed`、`ICMPv6/short-echo-rejected`、
-  `UDPv6/zero-length-datagram`、`UDPv6/length-below-header-rejected`、
-  `TCPv6/data-offset-rejected`、`TCPv6/fragment-direct-inject-rejected`）与
-  2 条扩展头分片时序用例（`fragment-before-dest-options`、
-  `non-first-fragment-opaque-payload`），全部在 linux/darwin/android/windows
-  四 target 上交叉执行。协议矩阵 13→19 用例（52→76 叶子），扩展头 12→14
-  （48→56 叶子），三层转发保持 24；`smoke-xplat.sh` 同步精确计数为
-  6/7/6 与每条 target 14 条，`-run Xplat` 为 11 个顶层用例、285 个 RUN
-  节点、0 FAIL。仅新增契约测试与文档，不改生产代码。详见
-  `docs/CONTRACT-MATRIX.md` §3.14、`docs/xplat-smoke.md` §4.8 与
-  `docs/api-contract.md` §11。
-- FS-iter(A) IPv6 扩展头与跨平台契约矩阵扩充：在 `origin/main@ec3fb85` 上把
-  `TestXplatIPv6ExtensionHeaderContract` 从 7 个用例/target 扩到 12
-  （`ah-header-lengths`、`mixed-chain-order`、`fragment-after-dest-options`、
-  `no-next-header`、`truncated-ah-rejected`），叶子 28→48；协议矩阵每协议
-  增加一条扩展头端到端用例（ICMPv6 echo / UDPv6 datagram / TCPv6 handshake），
-  用例 10→13、叶子 40→52，四侧签名仍逐字节一致。三层转发保持 24。
-  `smoke-xplat.sh` 改为精确校验协议矩阵 4/5/4 与扩展头 12 条/target；
-  `-run Xplat` 为 11 个顶层用例、247 个 RUN 节点、0 FAIL。仅改契约测试与
-  脚本，不改生产代码。详见 `docs/CONTRACT-MATRIX.md` §3.13 与
-  `docs/xplat-smoke.md` §4.7。
 - P41 契约测试：IPv6 扩展头链上限跨平台契约。`TestXplatIPv6ExtensionHeaderContract`
   新增 `extension-chain-limit`，在 linux/darwin/android/windows 四 target 上固定
   16 层目的选项头仍解析出 UDP、17 层返回 `ip.ErrMalformed`，与
