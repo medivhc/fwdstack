@@ -12,8 +12,13 @@
 
 - 不带参数：打印 usage 并以退出码 2 结束，因为 daemon 需要 `-config`；
 - 带 `-config <file>` 但不给 `-check-config`/`-print-config`：先严格校验配置，
-  然后明确报告 `data plane is not implemented in this build`。配置本身是有效的，
-  只是转发数据面尚未总装。
+  然后启动数据面生命周期：按 `trace`/`trace_path` 初始化 tracer、安装 `routes`、
+  打开 `ifaces`，等待 `SIGINT`/`SIGTERM`；收到信号后逆序关闭接口并刷新 trace。
+  包转发尚未总装，启动行固定包含 `forwarding=not_assembled`。
+- 加 `-run-for <duration>`：执行同样的生命周期，到期后自动停止，适合冒烟与
+  trace 验证，且不声明接口时不需要 root/TUN。
+
+配置本身是有效的；当前缺少的是 `forward.Engine` 的包转发管线，而不是启动流程。
 
 部署前建议运行：
 
@@ -38,6 +43,7 @@ go run ./cmd/fwdstack -version
 - IP 解析/校验、IPv4 分片重组、路由、ICMP、UDP 本地复用器
 - native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
 - YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
+- 数据面生命周期：tracekit 初始化、路由安装、TUN 打开/关闭、信号驱动的优雅退出
 - 版本/commit/构建时间元数据、tar.gz 发布归档和 SHA-256 校验
 - 真实 TUN 三路径验收：ICMP echo、UDP echo、TCP 代理
 - 转发决策基准（规则规模 × 并发梯度）与 `go test` 内置的性能回归门禁
@@ -48,15 +54,18 @@ go run ./cmd/fwdstack -version
 
 ### Q4：能否用配置文件启动？
 
-配置文件现在可以加载、校验和回显，但还不能据此启动转发 daemon：
+配置可以加载、校验、回显，也可以启动数据面生命周期：
 
 ```sh
 fwdstack -config /etc/fwdstack/config.yaml -check-config
 fwdstack -config /etc/fwdstack/config.yaml -print-config
+fwdstack -config /etc/fwdstack/config.yaml -run-for 5s
 ```
 
-`forward.Engine` 尚未总装，所以带配置直接运行仍会报“数据面未实现”。
-配置格式、字段和验证规则见 [CONFIG.md](CONFIG.md)。
+直接运行（不带 `-check-config`/`-print-config`）会初始化 trace、安装路由、
+打开 TUN 并等待信号；`forward.Engine` 尚未总装，所以不会转发数据包，启动行
+标记 `forwarding=not_assembled`。配置格式、字段和验证规则见
+[CONFIG.md](CONFIG.md)。
 
 ### Q5：`forward.Engine.Ingest` 为什么直接 panic？
 

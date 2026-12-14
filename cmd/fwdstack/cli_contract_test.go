@@ -37,6 +37,7 @@ func contractRun(args ...string) (code int, stdout, stderr string) {
 func TestContractExitCodeMatrix(t *testing.T) {
 	valid := contractFile(t, "ifaces:\n  - name: tun0\n")
 	invalid := contractFile(t, "log_level: verbose\ntcp:\n  max_conns: 0\n")
+	daemon := contractFile(t, "trace: false\n")
 
 	tests := []struct {
 		name       string
@@ -60,7 +61,7 @@ func TestContractExitCodeMatrix(t *testing.T) {
 		{"invalid check", []string{"-config", invalid, "-check-config"}, 1, "", "invalid configuration"},
 		{"invalid print", []string{"-config", invalid, "-print-config"}, 1, "", "invalid configuration"},
 		{"invalid default mode", []string{"-config", invalid}, 1, "", "invalid configuration"},
-		{"valid default mode", []string{"-config", valid}, 1, "", "not implemented"},
+		{"valid default mode", []string{"-config", daemon, "-run-for=1ms"}, 0, "data plane started", ""},
 		{"missing file", []string{"-config", filepath.Join(t.TempDir(), "missing.yaml"), "-check-config"}, 1, "", "no such file"},
 		{"directory", []string{"-config", t.TempDir(), "-check-config"}, 1, "", "is a directory"},
 	}

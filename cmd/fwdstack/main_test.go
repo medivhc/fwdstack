@@ -130,6 +130,8 @@ func TestRunUsageErrors(t *testing.T) {
 	}{
 		{"mutually exclusive", []string{"-config", path, "-check-config", "-print-config"}, "mutually exclusive"},
 		{"config required", []string{"-check-config"}, "-config is required"},
+		{"negative run-for", []string{"-config", path, "-run-for=-1s"}, "-run-for must be >= 0"},
+		{"run-for with check", []string{"-config", path, "-check-config", "-run-for=1ms"}, "only valid when starting"},
 		{"unexpected argument", []string{"-config", path, "extra"}, "unexpected argument"},
 		{"unknown flag", []string{"-nope"}, "flag provided but not defined"},
 	}
@@ -146,14 +148,20 @@ func TestRunUsageErrors(t *testing.T) {
 	}
 }
 
-func TestRunWithoutModeValidatesThenRefuses(t *testing.T) {
-	path := writeConfig(t, "ifaces:\n  - name: tun0\n")
+func TestRunWithoutModeStartsAndStopsDataplane(t *testing.T) {
+	path := writeConfig(t, "trace: false\n")
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-config", path}, &stdout, &stderr); code != 1 {
-		t.Fatalf("exit code = %d, want 1", code)
+	if code := run([]string{"-config", path, "-run-for=1ms"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "not implemented") {
-		t.Fatalf("stderr = %q", stderr.String())
+	if !strings.Contains(stdout.String(), "data plane started") {
+		t.Fatalf("stdout = %q, want start line", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "data plane stopped (run_for_elapsed)") {
+		t.Fatalf("stdout = %q, want stop line", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 }
 

@@ -5,8 +5,8 @@
 # Print the effective configuration (defaults applied) with:
 #   go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config
 #
-# The data plane is not assembled yet; this file documents the configuration
-# contract that the daemon will consume.
+# The data plane lifecycle is implemented (trace, routes, TUN open/close and
+# signal shutdown); packet forwarding is not assembled yet.
 
 log_level: info
 trace: true
