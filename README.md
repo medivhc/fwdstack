@@ -76,13 +76,14 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 | 故障降级决策与告警接入点 | 可用 | `internal/resilience`、`internal/alert` |
 | 确定性混沌演练（断连/抖动/磁盘满） | 可用 | `internal/chaos`、`scripts/chaos-drill.sh` |
 | trace 磁盘满降级为内存 ring | 可用 | `internal/trace` |
+| 数据面生命周期（trace/路由/TUN/信号关闭） | 可用 | `cmd/fwdstack`、`scripts/trace-query-smoke.sh` |
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack`（接口/类型已定义，方法返回 `errs.ErrNotImplemented`） |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
 | 完整转发管线、接口 worker、出口队列 | 未实现 | `internal/forward` |
 | FIFO/tun-cake 队列 | 未实现 | `internal/queue`、`internal/queue/fifo`、`internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
-| 转发 daemon / 完整启动流程 | 未实现 | `cmd/fwdstack` |
+| 完整转发 daemon（包转发管线） | 未实现 | `cmd/fwdstack` 只完成生命周期，`internal/forward` 仍是 stub |
 
 “可用”表示有实现和测试，不表示已经达到生产强度；完整状态与已知限制见
 [docs/FAQ.md](docs/FAQ.md) 和 [docs/TCP-TERM.md](docs/TCP-TERM.md)。
@@ -237,8 +238,8 @@ RELEASE_E2E_SKIP_TUN=1 ./scripts/release-e2e.sh
 
 阶段、环境变量和最近一次实跑记录见 [docs/release-e2e.md](docs/release-e2e.md)。
 
-> 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验后报告转发
-> 数据面尚未实现；当前请把 fwdstack 当作库来使用，或运行测试/基准/验收脚本。
+> 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验配置并启动
+> 数据面生命周期（trace、路由、TUN、信号关闭），但不会转发数据包。
 
 ## 4. 配置
 
@@ -332,20 +333,29 @@ fwdstack: config bad.yaml: invalid configuration:
 | 平台信息 | `fwdstack -platform-info` | 0 | `key=value` 到 stdout |
 | 校验配置 | `fwdstack -config <file> -check-config` | 0/1 | 成功一行到 stdout，错误到 stderr |
 | 打印有效配置 | `fwdstack -config <file> -print-config` | 0/1 | YAML 到 stdout |
-| 默认启动 | `fwdstack -config <file>` | 1 | 校验后报告数据面未实现 |
+| 启动数据面生命周期 | `fwdstack -config <file>` | 0/1 | 启动/停止行到 stdout；等待信号 |
+| 有界诊断运行 | `fwdstack -config <file> -run-for 5s` | 0/1 | 启动后到期自动停止 |
 | 用法错误 | 缺 `-config`、未知参数、`-check-config` 与 `-print-config` 同用 | 2 | usage/错误到 stderr |
 
-### 5.2 默认启动行为（当前预期失败）
+### 5.2 数据面生命周期（当前不转发）
 
 ```sh
-$ fwdstack -config examples/fwdstack.yaml
-fwdstack: data plane is not implemented in this build; use -check-config or -print-config
+$ fwdstack -config examples/fwdstack.yaml -run-for 1s
+fwdstack: data plane started (pid=1234, ifaces=2, routes=2, trace=./out/trace.ndjson, forwarding=not_assembled)
+fwdstack: data plane stopped (run_for_elapsed)
 $ echo $?
-1
+0
 ```
 
-这不是配置错误：配置已经通过校验，只是转发数据面尚未总装。部署前请用
-`-check-config` 验证配置，用测试/基准/验收脚本验证数据面算子。
+不带 `-run-for` 时等待 `SIGINT`/`SIGTERM`，收到后先关闭接口，再写
+`dataplane.stop`，最后 `trace.stop` 刷盘。启动阶段会按 `trace`/`trace_path`
+初始化 tracer、安装 `routes`、打开 `ifaces`；任何一步失败都会写
+`dataplane.start.error` 并以退出码 1 结束。打开真实 TUN 需要
+`/dev/net/tun` 与 root/`CAP_NET_ADMIN`；只想验证生命周期与 trace 时，用不含
+`ifaces` 的配置。数据包转发仍未总装，启动行固定标记
+`forwarding=not_assembled`。trace 查询见
+[docs/TRACE.md](docs/TRACE.md)，可用 `./scripts/trace-query-smoke.sh`
+复验（无需 root/TUN）。
 
 ### 5.3 三平台安装
 
@@ -416,7 +426,7 @@ for {
 完整说明、`-L/-R` 配置模型和包所有权约定见
 [docs/TCP-FORWARDING.md](docs/TCP-FORWARDING.md)。
 
-### 5.5 目标 daemon 形态（尚未实现）
+### 5.5 目标 daemon 形态（转发管线尚未实现）
 
 目标部署形态、环境准备、权限、systemd 草案和当前可执行的验证步骤见
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。跨平台安装与升级见
@@ -540,7 +550,7 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 | Windows `open wintun adapter: ...` | `wintun.dll` 是否同架构、是否管理员 | [PLATFORMS §4](docs/PLATFORMS.md) |
 | Android `FromVpnService` 失败 | fd 是否来自 `establish()`、是否已 `detachFd()` | [PLATFORMS §5](docs/PLATFORMS.md) |
 | 配置校验失败 | 字段名、枚举值、数值范围 | [CONFIG.md](docs/CONFIG.md)、[FAQ](docs/FAQ.md) |
-| `data plane is not implemented` | 这是当前版本的预期输出，不是故障 | [FAQ Q1](docs/FAQ.md) |
+| `data plane started` 后立即 `data plane stopped (startup_error)` | stderr 中的 `stage`、`dataplane.start.error` 与 TUN 权限 | [TRACE.md](docs/TRACE.md)、[FAQ Q1](docs/FAQ.md) |
 | TCP 握手超时、`ErrNoSink`、`ErrNoConn` | 入站注入、sink 和连接元组 | [FAQ §4](docs/FAQ.md)、[TCP-TERM.md](docs/TCP-TERM.md) |
 | `-L/-R` 配了却没监听 | 端口映射仍是 stub | [FAQ Q25](docs/FAQ.md) |
 | 没有 trace 输出 | trace 路径、写权限、磁盘满降级 | [TRACE.md](docs/TRACE.md)、[RELIABILITY.md](docs/RELIABILITY.md) |
@@ -564,8 +574,8 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 
 ### 7.4 已知限制与当前边界
 
-- 还没有可运行的 daemon；`cmd/fwdstack` 只能加载、校验和打印配置，随后会
-  明确报告数据面尚未实现。
+- 还没有完整转发的 daemon：`cmd/fwdstack` 能加载/校验配置、初始化 trace、
+  安装路由、打开 TUN、处理信号并优雅关闭，但不会转发数据包。
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 完整转发快路径（conntrack → NAT → route → queue）尚未接通：
   `internal/conntrack`、`internal/nat`、`internal/portmap`、`internal/forward`、
@@ -599,11 +609,14 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 ```sh
 $ fwdstack -h
 usage: fwdstack -config <file> [-check-config|-print-config]
+       fwdstack -config <file> [-run-for <duration>]
        fwdstack -version
        fwdstack -platform-info
 
-fwdstack loads and validates YAML configuration. The forwarding data
-plane is not implemented in this build, so no traffic is processed.
+fwdstack loads and validates YAML configuration. Without a mode flag it
+starts the data-plane lifecycle: it initialises tracekit, installs routes,
+opens configured interfaces and waits for a shutdown signal. Packet
+forwarding is not assembled in this build.
 
 flags:
   -check-config
@@ -614,12 +627,15 @@ flags:
     	print platform, TUN backend and directory information and exit
   -print-config
     	print the effective configuration and exit
+  -run-for duration
+    	run the data-plane lifecycle for this duration, then stop (0 waits for a shutdown signal)
   -version
     	print version and exit
 
 examples:
   fwdstack -config examples/fwdstack.yaml -check-config
   fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml
+  fwdstack -config examples/fwdstack.yaml -run-for 5s
   fwdstack -version
   fwdstack -platform-info
 ```
@@ -683,7 +699,7 @@ flag provided but not defined: -nope
 ### 8.3 仓库结构
 
 ```
-cmd/fwdstack/              配置检查 CLI（daemon 尚未总装）
+cmd/fwdstack/              配置检查 + 数据面生命周期 CLI（转发管线尚未总装）
 cmd/fwdstack-demo/         真实 TUN 三路径验收用的 demo 程序
 examples/                  可直接校验的示例配置
 internal/tunio/            平台 TUN 适配（Linux TUN / Windows Wintun / Android VpnService fd）

@@ -33,8 +33,9 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 ## 2. 进程级端点（CLI）
 
 调用形式为 `fwdstack <args>`；测试通过 `run(args, stdout, stderr)` 直接执行，
-不启动数据面、不需要 root 或 TUN。`<valid>` 指包含
-`ifaces: [{name: tun0}]` 的合法配置；`<invalid>` 指至少含一个校验错误的配置。
+不启动长期数据面、不需要 root 或 TUN。`<valid>` 指包含
+`ifaces: [{name: tun0}]` 的合法配置；`<invalid>` 指至少含一个校验错误的配置；
+`<daemon>` 指不含接口的合法配置，配合 `-run-for` 可做有界生命周期测试。
 
 | ID | 调用 | 退出码 | stdout | stderr | 固定契约 | 测试 |
 |---|---|---:|---|---|---|---|
@@ -45,7 +46,7 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 | E05 | `-config <valid> -check-config` | 0 | `fwdstack: configuration OK (<path>)` | 空 | 恰好一行；路径原样回显 | `E05-check-config-valid` |
 | E06 | `-config <invalid> -check-config` | 1 | 空 | `fwdstack: config <path>: invalid configuration:` + 每条问题 | 聚合报告全部问题，每条 `  - field: detail`；`log_level`/`nat.mode`/`tcp.max_conns` 各出现一次 | `E06-check-config-invalid` |
 | E07 | `-config <valid> -print-config` | 0 | 生效配置 YAML | 空 | 输出可被 `config.Parse` 重新读取；重复执行逐字节一致；默认值与 iface 默认 MTU 已填充 | `E07-print-config` |
-| E08 | `-config <valid>` | 1 | 空 | `fwdstack: data plane is not implemented in this build; use -check-config or -print-config` | 先完成解析/校验，再明确拒绝启动数据面；绝不静默成功 | `E08-default-mode-refused` |
+| E08 | `-config <daemon> -run-for=1ms` | 0 | `fwdstack: data plane started (...)` + `fwdstack: data plane stopped (run_for_elapsed)` | 空 | 有界启动生命周期：校验配置、初始化 trace、安装路由、打开接口，到期后逆序关闭并刷新 trace；启动行固定包含 `forwarding=not_assembled` | `E08-default-mode-starts-daemon` |
 | E09 | `-check-config`（无 `-config`） | 2 | 空 | `fwdstack: -config is required with -check-config or -print-config` | 用法错误；不读取 stdin、不猜默认路径 | `E09-missing-config-flag` |
 | E10 | `-nope` | 2 | 空 | `flag provided but not defined: -nope` + usage | 未知 flag 一律失败，不做前缀/缩写匹配 | `E10-unknown-flag` |
 | E11 | `-version extra` | 2 | 空 | `fwdstack: unexpected argument "extra"` + usage | 不接受位置参数；即使前面的 flag 可独立成功也先拒绝 | `E11-positional-argument` |
@@ -81,8 +82,8 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 
 | 退出码 | 语义 | 典型端点 |
 |---:|---|---|
-| 0 | 请求成功完成（含 `-h`/`--help`） | E01–E05、E07 |
-| 1 | 输入已给出但处理失败：文件不可读、解析/校验失败、数据面未实现 | E06、E08、E13、E14 |
+| 0 | 请求成功完成（含 `-h`/`--help` 与正常停止的数据面） | E01–E05、E07、E08 |
+| 1 | 输入已给出但处理失败：文件不可读、解析/校验失败、trace/路由/接口启动失败或关闭失败 | E06、E13、E14 |
 | 2 | 用法错误：缺参数、未知 flag、位置参数、互斥模式 | E09–E12、E15 |
 
 错误对象不使用 panic 传递；`config.ValidationError` 聚合全部问题，CLI 只做

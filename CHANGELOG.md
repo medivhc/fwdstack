@@ -7,6 +7,18 @@ versioning; dates are UTC.
 
 ### Added
 
+- P44 CLI 数据面生命周期与 tracekit 查询验证：在 `origin/main@8180fe7` 上让
+  `cmd/fwdstack` 在 `trace: true` 时真正初始化 tracekit，并按配置安装路由、
+  打开 TUN、等待 `SIGINT`/`SIGTERM` 后逆序关闭并刷新 trace；新增
+  `dataplane.start`、`dataplane.stop`、`dataplane.signal`、
+  `dataplane.start.error`、`iface.open`、`iface.close`、`iface.close.error`
+  事件，复用 `route.add` 与 `trace.start`/`trace.stop`。新增
+  `-run-for <duration>` 有界诊断运行，以及 `scripts/trace-query-smoke.sh`
+  用 `tracekit query --event 'dataplane.*'` 断言启动/停止事件、停止原因和同一
+  trace id（无需 root/TUN）。包转发仍未总装，启动行固定标记
+  `forwarding=not_assembled`；`docs/TRACE.md`、`docs/CONFIG.md`、
+  `docs/api-contract.md`、`docs/DEPLOYMENT.md`、`docs/FAQ.md`、
+  `docs/README.md` 与根 `README.md` 同步更新。
 - P43 并行会话吞吐与内存基准：在 `origin/main@90c8f61` 上新增
   `BenchmarkTCPSessionThroughput` 与 `BenchmarkTCPSessionMemory`，前者在同一
   对共享引擎上并行驱动 1/2/4/8/16/20 条会话，与独立引擎

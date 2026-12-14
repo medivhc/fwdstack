@@ -1,7 +1,8 @@
 # 配置参考与 CLI
 
-> 状态：配置加载、默认值、校验和 `cmd/fwdstack` 配置检查已实现。
-> 转发数据面（`forward.Engine`）仍未总装；本文明确区分“配置有效”和“可以转发”。
+> 状态：配置加载、默认值、校验和 `cmd/fwdstack` 数据面生命周期已实现。
+> CLI 会初始化 trace、安装路由、打开配置的 TUN、等待关闭信号；包转发引擎
+> （`forward.Engine`）仍未总装，因此“能启动/能优雅停止”不等于“能转发”。
 > P31 起，CLI 与配置库的端点级契约（退出码、输出流向、25 个端点 ID）见
 > [api-contract.md](api-contract.md)。
 
@@ -14,7 +15,8 @@
 | 一次性报告全部校验错误 | `Config.Validate()`、`-check-config` | 可用 |
 | 回显最终生效配置 | `-print-config`、`config.Write` | 可用 |
 | 查看版本/commit/构建时间 | `-version` | 可用 |
-| 启动转发 daemon | `fwdstack -config <file>` | 不可用，会明确报错 |
+| 启动数据面生命周期（trace/路由/TUN/信号关闭） | `fwdstack -config <file>` | 可用（不转发数据包） |
+| 有界诊断运行 | `fwdstack -config <file> -run-for 5s` | 可用（到期自动关闭） |
 
 配置文件最多 4 MiB；超过上限直接拒绝。
 
@@ -40,9 +42,20 @@ go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
 # 打印应用默认值后的有效配置，可直接保存为新模板，退出码 0
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml
 
-# 默认启动：先校验配置，再报告数据面尚未实现，退出码 1
+# 默认启动：初始化 trace、安装路由、打开接口，等待 SIGINT/SIGTERM
 go run ./cmd/fwdstack -config examples/fwdstack.yaml
+
+# 有界诊断运行：5 秒后自动优雅关闭，适合冒烟与 trace 验证
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -run-for 5s
 ```
+
+`-config` 在启动、`-check-config` 和 `-print-config` 模式下必填。
+`-run-for` 只与启动模式组合，不能和 `-check-config`/`-print-config` 同用。
+未声明 `ifaces` 时不需要 root 或 `/dev/net/tun`，可用来验证 trace 与生命周期。
+
+数据面当前只完成生命周期：tracekit 初始化、路由表安装、TUN 打开/关闭与信号
+处理。包转发（conntrack → NAT → route → queue）尚未接通，启动行会明确标记
+`forwarding=not_assembled`。
 
 编译后同样适用：
 
@@ -52,7 +65,7 @@ go build -o fwdstack ./cmd/fwdstack
 ./fwdstack -version
 ```
 
-`-h` 的 usage 末尾带有上述四个常用示例；`-version` 输出
+`-h` 的 usage 末尾带有上述常用示例；`-version` 输出
 `fwdstack <version> (commit <sha>, built <time>)`。源码构建的默认值是
 `0.7.0-dev (commit none, built unknown)`；发布归档由 `scripts/release.sh` 注入
 真实值，见 [RELEASE.md](RELEASE.md)。从 tar.gz 安装后可直接使用 `bin/fwdstack`，
@@ -62,13 +75,16 @@ go build -o fwdstack ./cmd/fwdstack
 
 | 退出码 | 含义 |
 |---:|---|
-| 0 | 校验成功、打印成功或 `-version`/`-h` |
-| 1 | 文件不可读、解析失败、校验失败、或尝试启动尚未实现的数据面 |
-| 2 | 用法错误：缺少 `-config`、未知参数、互斥参数 |
+| 0 | 校验成功、打印成功、`-version`/`-h`，或数据面启动后又正常停止 |
+| 1 | 文件不可读、解析失败、校验失败、trace 初始化失败、路由/接口打开失败或关闭失败 |
+| 2 | 用法错误：缺少 `-config`、未知参数、互斥参数、负数 `-run-for` |
 
 `-check-config` 与 `-print-config` 互斥。二者都要求提供 `-config`。
-不给参数运行会打印 usage 并返回 2；提供配置但不给检查/打印参数时，会先校验配置，
-然后返回“data plane is not implemented”。每个调用形态的端点 ID、退出码和
+不给参数运行会打印 usage 并返回 2。提供配置但不给检查/打印参数时，CLI 会：
+校验配置 → 按 `trace`/`trace_path` 初始化 tracer → 安装 `routes` → 打开
+`ifaces` → 等待关闭信号（或 `-run-for` 到期）→ 逆序关闭接口并刷新 trace。
+启动失败时退出码为 1，且 trace 中保留 `dataplane.start.error` 与
+`dataplane.stop reason=startup_error`。每个调用形态的端点 ID、退出码和
 stdout/stderr 归属见 [api-contract.md](api-contract.md) §2。
 
 ## 3. 格式与合并规则
@@ -245,7 +261,8 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 
 ## 7. 当前限制
 
-- 数据面未总装：`fwdstack -config ...` 不会开始转发。
+- 数据面未总装：`fwdstack -config ...` 会启动生命周期（trace、路由、TUN、
+  信号关闭），但不会转发数据包。
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
 - `queues` 和 `port_map` 目前只完成配置契约，运行时实现仍在后续工作包。

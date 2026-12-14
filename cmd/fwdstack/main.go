@@ -1,17 +1,21 @@
-// Command fwdstack loads and validates the fwdstack configuration.
+// Command fwdstack loads, validates and runs the fwdstack data-plane lifecycle.
 //
-// The forwarding data plane is not assembled yet, so the command currently
-// provides the configuration experience that operators need before a daemon
-// can start: parse, default, validate and print the effective configuration.
+// Packet forwarding is not assembled yet, but the command owns the parts a
+// daemon needs before that lands: configuration loading and validation,
+// tracekit initialisation, route installation, TUN interface open/close and
+// signal-driven shutdown. Every phase emits trace events so a start/stop can
+// be audited with tracekit query.
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/medivhc/fwdstack/internal/config"
 	"github.com/medivhc/fwdstack/internal/platform"
@@ -32,20 +36,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printConfig  bool
 		showVersion  bool
 		platformInfo bool
+		runFor       time.Duration
 	)
 	fs.StringVar(&configPath, "config", "", "YAML configuration file")
 	fs.BoolVar(&checkConfig, "check-config", false, "validate the configuration and exit")
 	fs.BoolVar(&printConfig, "print-config", false, "print the effective configuration and exit")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 	fs.BoolVar(&platformInfo, "platform-info", false, "print platform, TUN backend and directory information and exit")
+	fs.DurationVar(&runFor, "run-for", 0, "run the data-plane lifecycle for this duration, then stop (0 waits for a shutdown signal)")
 	fs.Usage = func() {
 		out := fs.Output()
 		fmt.Fprintln(out, "usage: fwdstack -config <file> [-check-config|-print-config]")
+		fmt.Fprintln(out, "       fwdstack -config <file> [-run-for <duration>]")
 		fmt.Fprintln(out, "       fwdstack -version")
 		fmt.Fprintln(out, "       fwdstack -platform-info")
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, "fwdstack loads and validates YAML configuration. The forwarding data")
-		fmt.Fprintln(out, "plane is not implemented in this build, so no traffic is processed.")
+		fmt.Fprintln(out, "fwdstack loads and validates YAML configuration. Without a mode flag it")
+		fmt.Fprintln(out, "starts the data-plane lifecycle: it initialises tracekit, installs routes,")
+		fmt.Fprintln(out, "opens configured interfaces and waits for a shutdown signal. Packet")
+		fmt.Fprintln(out, "forwarding is not assembled in this build.")
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "flags:")
 		fs.PrintDefaults()
@@ -53,6 +62,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(out, "examples:")
 		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -check-config")
 		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml")
+		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -run-for 5s")
 		fmt.Fprintln(out, "  fwdstack -version")
 		fmt.Fprintln(out, "  fwdstack -platform-info")
 	}
@@ -80,6 +90,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "fwdstack: -check-config and -print-config are mutually exclusive")
 		return 2
 	}
+	if runFor < 0 {
+		fmt.Fprintln(stderr, "fwdstack: -run-for must be >= 0")
+		return 2
+	}
+	if runFor != 0 && (checkConfig || printConfig) {
+		fmt.Fprintln(stderr, "fwdstack: -run-for is only valid when starting the data plane")
+		return 2
+	}
 	if configPath == "" {
 		if checkConfig || printConfig {
 			fmt.Fprintln(stderr, "fwdstack: -config is required with -check-config or -print-config")
@@ -105,8 +123,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	default:
-		printError(stderr, errors.New("data plane is not implemented in this build; use -check-config or -print-config"))
-		return 1
+		return runDataplane(context.Background(), cfg, runFor, stdout, stderr, daemonOptions{})
 	}
 }
 

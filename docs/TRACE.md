@@ -41,8 +41,8 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 
 | 类别 | 事件 |
 | --- | --- |
-| 会话/生命周期 | `trace.start`、`trace.stop`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close`、`tcp.listen`、`tcp.listener.close`、`tcp.conn.open`、`tcp.conn.close`、`tcp.shutdown.begin`、`tcp.shutdown.done` |
-| 错误 | `udp.deliver.error`、`udp.write.error`、`icmp.handle.error`、`icmp.tx_error`、`route.invalid` |
+| 会话/生命周期 | `trace.start`、`trace.stop`、`dataplane.start`、`dataplane.stop`、`dataplane.signal`、`iface.open`、`iface.close`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close`、`tcp.listen`、`tcp.listener.close`、`tcp.conn.open`、`tcp.conn.close`、`tcp.shutdown.begin`、`tcp.shutdown.done` |
+| 错误 | `dataplane.start.error`、`iface.close.error`、`udp.deliver.error`、`udp.write.error`、`icmp.handle.error`、`icmp.tx_error`、`route.invalid` |
 | 降级 | `trace.degraded`（持久化不可用，切换到内存 ring） |
 | 状态转换 | `route.add`、`route.remove`、`route.replace`、`icmp.error`、`icmp.error_suppressed`、`icmp.rate_limited`、`tcp.conn.idle_timeout`、`tcp.conn.recover`、`tcp.conn.retransmit`、`tcp.conn.reset_sent`、`tcp.shutdown.force` |
 | 准入/背压 | `tcp.conn.rate_limited`、`tcp.conn.listener_full`、`tcp.conn.limit_reached` |
@@ -54,8 +54,61 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 - `span`：当前事件所属 span id
 - `parent`：父 span id
 
+## CLI 数据面生命周期
+
+`trace: true` 时，`fwdstack -config <file>`（不带 `-check-config`/`-print-config`）
+按 `trace_path` 初始化 tracer，并发出以下事件：
+
+| 阶段 | 事件 | 关键字段 |
+| --- | --- | --- |
+| tracer 建立 | `trace.start` | `path`、`dir`、`persist` |
+| 生命周期开始 | `dataplane.start` | `pid`、`ifaces`、`routes`、`trace_path`、`forwarding=not_assembled` |
+| 路由安装 | `route.add` | `dst`、`ifindex`、`metric` |
+| 接口打开 | `iface.open` | `iface`、`ifindex`、`mtu`、`addrs`、`forward` |
+| 收到关闭信号 | `dataplane.signal` | `signal` |
+| 启动失败 | `dataplane.start.error` | `stage`、`error` |
+| 接口关闭 | `iface.close` / `iface.close.error` | `iface`、`ifindex`、`error` |
+| 生命周期结束 | `dataplane.stop` | `reason`、`uptime_ms`、`ifaces`、`routes` |
+| tracer 关闭 | `trace.stop` | 无 |
+
+`-run-for <duration>` 只用于诊断/冒烟：到期后以
+`dataplane.stop reason=run_for_elapsed` 退出，不需要外部信号。正常 daemon
+模式等待 `platform.ShutdownSignals()`（Unix/Android 为 `interrupt`、
+`terminated`），收到信号后先关闭接口，再记录 `dataplane.stop`，最后
+`trace.stop` 刷盘。
+
 ## 查询
+
+优先用 tracekit 自带的查询子命令；它理解 NDJSON 分段、trace/span 关系和
+glob 事件名：
+
+```sh
+# 本次 CLI 生命周期的全部事件（按事件名过滤）
+go run medivhc/tracekit/cmd/tracekit query --dir out --event 'dataplane.*'
+
+# 某个 trace id 的完整链路（id 来自上一条输出）
+go run medivhc/tracekit/cmd/tracekit query --dir out --trace 0x0123456789abcdef
+
+# 按事件统计，用于确认启动/停止是否成对
+go run medivhc/tracekit/cmd/tracekit stats --dir out --by event --top 20
+
+# 实时跟随
+go run medivhc/tracekit/cmd/tracekit tail --dir out --event 'span.*'
+```
+
+没有 tracekit CLI 时也可以直接用 `jq`：
 
 ```sh
 jq 'select(.event == "udp.deliver")' out/*.ndjson
+jq 'select(.event | startswith("dataplane."))' out/*.ndjson
 ```
+
+端到端验证脚本（无需 root/TUN，配置中不声明接口）：
+
+```sh
+./scripts/trace-query-smoke.sh
+```
+
+脚本会启动一个有界 CLI 生命周期，再用 `tracekit query --event 'dataplane.*'`
+断言 `dataplane.start`、`dataplane.stop` 存在、停止原因为 `run_for_elapsed`，
+且所有生命周期事件共享同一个 trace id。

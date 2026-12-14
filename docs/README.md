@@ -5,7 +5,8 @@
 > 对照矩阵扩到 linux/darwin/android 并补 Android 冒烟；P33 再把矩阵扩到
 > linux/darwin/android/windows 四 target、刷新基准，并在 docs/RELEASE.md
 > 汇总功能边界与平台矩阵；P34 在 v1.1 候选冻结后加固 IPv6 扩展头链上限与
-> `/128` 主机路由，并补对应基准。
+> `/128` 主机路由，并补对应基准；P44 让 CLI 初始化 tracekit 并接管数据面
+> 生命周期（路由/TUN/信号关闭），补 tracekit query 端到端验证。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -27,6 +28,7 @@
 ```sh
 go build ./... && go vet ./... && go test ./...
 go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+./scripts/trace-query-smoke.sh
 ./scripts/smoke-xplat.sh
 ./scripts/release.sh && (cd dist && sha256sum -c ./*.sha256)
 ./scripts/chaos-drill.sh
@@ -44,7 +46,7 @@ sudo ./scripts/e2e-product.sh
 |---|---|
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 部署、TUN、权限、IPv6 平台状态（§2.1）、systemd 草案与可执行的验证步骤 |
 | [RELEASE.md](RELEASE.md) | 版本元数据、tar.gz 归档、SHA-256 与解包验收；P33 增补功能边界与平台矩阵 |
-| [TRACE.md](TRACE.md) | tracekit 事件、NDJSON 查询与磁盘满降级 |
+| [TRACE.md](TRACE.md) | tracekit 事件、CLI 数据面生命周期事件、tracekit query 与磁盘满降级 |
 | [TCP-FORWARDING.md](TCP-FORWARDING.md) | native TCP 终结、`-L/-R` 模型与配置示例 |
 | [CHAOS.md](CHAOS.md) | 混沌演练、降级策略、告警接入点与 staging 故障注入 |
 

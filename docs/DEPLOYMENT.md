@@ -1,10 +1,11 @@
 # 部署与运行指南
 
-> 状态：与当前 P8（0.7.0）对齐；P40 补 IPv6 三平台状态与部署边界（§2.1）。
-> fwdstack 目前是**库形态 + 配置检查工具 +
+> 状态：与当前 P8（0.7.0）对齐；P40 补 IPv6 三平台状态与部署边界（§2.1），
+> P44 补 CLI 数据面生命周期（trace/路由/TUN/信号关闭）。
+> fwdstack 目前是**库形态 + 配置检查工具 + 数据面生命周期 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
-> 性能门禁和混沌演练已落地，完整 daemon 和转发管线尚未落地。本文区分“现在
-> 可以做的验证/嵌入/发布”和“daemon 完成后的目标部署形态”，避免把规划当成
+> 性能门禁和混沌演练已落地，完整转发管线尚未落地。本文区分“现在
+> 可以做的验证/嵌入/发布”和“转发管线完成后的目标部署形态”，避免把规划当成
 > 已实现能力。文档总索引见 [README.md](README.md)。
 
 ## 1. 当前可运行形态
@@ -15,11 +16,12 @@
 | `fwdstack -config <file> -check-config` | 可用 | 严格解析 YAML、合并默认值、一次性报告全部校验错误 |
 | `fwdstack -config <file> -print-config` | 可用 | 打印应用默认值后的有效配置 |
 | `fwdstack -version` | 可用 | 输出版本、commit 和构建时间 |
+| `fwdstack -config <file> [-run-for 5s]` | 可用（生命周期） | 初始化 trace、安装路由、打开 TUN，等待信号或到期后优雅关闭；不转发数据包 |
 | `scripts/release.sh` | 可用 | 构建 Linux tar.gz、SHA-256、解包 smoke test |
 | `fwdstack-demo` + 真实 TUN | 可用 | ICMP echo、UDP echo、TCP 代理三路径验收 |
 | 嵌入式 TCP 终结（`internal/tcpterm/native`） | 可用 | 需要调用方完成 TUN 收发和 `Inject` |
 | 完整 IP 转发 / NAT / 端口映射 | 否 | `forward`、`conntrack`、`nat`、`portmap` 仍是 stub |
-| 配置文件启动 daemon | 否 | 配置可校验，但 `forward.Engine` 尚未总装 |
+| 配置文件启动完整转发 daemon | 否 | 生命周期可启动，但 `forward.Engine` 尚未总装，不处理包 |
 
 因此，当前“部署”主要是：
 
@@ -205,10 +207,11 @@ ip addr show tun0
 - `SetSink` 必须在任何 `Inject`/`Dial` 之前设置，否则出站包会得到
   `ErrNoSink`。
 
-## 6. 目标 daemon 部署形态（设计，尚未实现）
+## 6. 目标 daemon 部署形态（转发管线尚未实现）
 
-> 本节描述 `cmd/fwdstack` 和 `forward.Engine` 落地后的目标形态。当前二进制只会
-> 加载并校验配置，随后明确报告数据面尚未实现；不要用本节 unit 启动生产流量。
+> 本节描述 `forward.Engine` 落地后的目标形态。当前二进制已经能加载并校验
+> 配置、初始化 trace、安装路由、打开 TUN、处理信号并优雅关闭，但不会转发
+> 数据包；不要用本节 unit 启动生产流量。
 
 ### 6.1 拓扑
 
@@ -267,8 +270,8 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-`--config` 与 YAML 文件现在可以被 CLI 校验，但该 unit 仍不能启动数据面：
-`forward.Engine` 尚未总装。部署前可先执行：
+`--config` 与 YAML 文件现在可以被 CLI 校验，也可以启动生命周期，但该 unit
+仍不能转发流量：`forward.Engine` 尚未总装。部署前可先执行：
 
 ```sh
 fwdstack -config /etc/fwdstack/config.yaml -check-config
@@ -329,7 +332,7 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] 有真实 TUN 端到端测试，覆盖 ICMP echo、UDP echo 和 TCP 代理。
 - [x] 节点断连、网络抖动、磁盘满的确定性混沌演练可在 CI 运行。
 - [x] trace 路径可写；启动探针或运行期写失败时降级为内存 ring 并告警。
-- [ ] `cmd/fwdstack` 能启动数据面、处理信号并优雅关闭。
+- [x] `cmd/fwdstack` 能启动数据面生命周期、处理信号并优雅关闭（trace/路由/TUN）。
 - [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、hostpath、portmap 已实现。
 - [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。

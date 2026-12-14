@@ -43,7 +43,7 @@ type coreAPIEndpoint struct {
 	verify func(t *testing.T, stdout, stderr string)
 }
 
-func runCoreAPIEndpoint(t *testing.T, valid, invalid, missing, huge string) []coreAPIEndpoint {
+func runCoreAPIEndpoint(t *testing.T, valid, invalid, missing, huge, daemon string) []coreAPIEndpoint {
 	t.Helper()
 	return []coreAPIEndpoint{
 		{
@@ -178,10 +178,10 @@ func runCoreAPIEndpoint(t *testing.T, valid, invalid, missing, huge string) []co
 			},
 		},
 		{
-			id:      "E08-default-mode-refused",
-			args:    []string{"-config", valid},
-			code:    1,
-			wantErr: []string{"fwdstack: data plane is not implemented", "check-config or -print-config"},
+			id:      "E08-default-mode-starts-daemon",
+			args:    []string{"-config", daemon, "-run-for=1ms"},
+			code:    0,
+			wantOut: []string{"fwdstack: data plane started", "forwarding=not_assembled", "data plane stopped (run_for_elapsed)"},
 		},
 		{
 			id:      "E09-missing-config-flag",
@@ -257,6 +257,7 @@ nat:
 tcp:
   max_conns: 0
 `)
+	daemon := contractFile(t, "trace: false\n")
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.yaml")
 	huge := filepath.Join(dir, "huge.yaml")
@@ -264,7 +265,7 @@ tcp:
 		t.Fatal(err)
 	}
 
-	endpoints := runCoreAPIEndpoint(t, valid, invalid, missing, huge)
+	endpoints := runCoreAPIEndpoint(t, valid, invalid, missing, huge, daemon)
 	if len(endpoints) < 10 {
 		t.Fatalf("CLI endpoint inventory = %d, want at least 10", len(endpoints))
 	}
@@ -511,6 +512,7 @@ func TestCoreAPIPlatformContract(t *testing.T) {
 func TestCoreAPIEndpointsAreConcurrencySafe(t *testing.T) {
 	valid := contractFile(t, "ifaces:\n  - name: tun0\n")
 	invalid := contractFile(t, "log_level: verbose\n")
+	daemon := contractFile(t, "trace: false\n")
 
 	type baseline struct {
 		code           int
@@ -523,7 +525,7 @@ func TestCoreAPIEndpointsAreConcurrencySafe(t *testing.T) {
 		{"-config", valid, "-check-config"},
 		{"-config", valid, "-print-config"},
 		{"-config", invalid, "-check-config"},
-		{"-config", valid},
+		{"-config", daemon, "-run-for=1ms"},
 		{"-nope"},
 	}
 	want := make([]baseline, len(args))
