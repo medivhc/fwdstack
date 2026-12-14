@@ -12,7 +12,9 @@ package contracts_test
 //
 //	hop-by-hop-dest-options, hop-limit-decrement, routing-header-lengths,
 //	fragment-first, fragment-non-first, truncated-extension-rejected,
-//	extension-chain-limit
+//	extension-chain-limit, ah-header-lengths, mixed-chain-order,
+//	fragment-after-dest-options, no-next-header, truncated-ah-rejected,
+//	fragment-before-dest-options, non-first-fragment-opaque-payload
 
 import (
 	"bytes"
@@ -258,6 +260,175 @@ func TestXplatIPv6ExtensionHeaderContract(t *testing.T) {
 				}
 				if _, err := ip.Parse(xplatBuffer(chain(limit+1), target.headroom).Bytes()); !errors.Is(err, ip.ErrMalformed) {
 					t.Fatalf("%d-header chain error = %v, want ErrMalformed", limit+1, err)
+				}
+			})
+
+			t.Run("ah-header-lengths", func(t *testing.T) {
+				// AH is the only extension header whose length field is a
+				// 4-byte count minus two, so a chain with only AH entries
+				// pins the alternate offset arithmetic.
+				for _, tc := range []struct {
+					size int
+					ihl  int
+				}{
+					{size: 12, ihl: 52},
+					{size: 24, ihl: 64},
+				} {
+					raw := buildIPv6ExtChain(src, dst, []uint8{51}, []int{tc.size}, l4)
+					info, err := ip.Parse(xplatBuffer(raw, target.headroom).Bytes())
+					if err != nil {
+						t.Fatalf("AH %d B: %v", tc.size, err)
+					}
+					if info.Proto != protoUDP || info.IHL != tc.ihl || info.L4Off != tc.ihl || info.L4Len != len(l4) {
+						t.Fatalf("AH %d B: proto/IHL/L4Off/L4Len = %d/%d/%d/%d, want 17/%d/%d/%d",
+							tc.size, info.Proto, info.IHL, info.L4Off, info.L4Len, tc.ihl, tc.ihl, len(l4))
+					}
+					got := raw[info.L4Off : info.L4Off+info.L4Len]
+					if !bytes.Equal(got, l4) {
+						t.Fatalf("AH %d B: transport bytes = %x, want %x", tc.size, got, l4)
+					}
+					if ip.L4Checksum(info.Src, info.Dst, protoUDP, got) != 0 {
+						t.Fatalf("AH %d B: UDPv6 checksum does not validate", tc.size)
+					}
+				}
+			})
+
+			t.Run("mixed-chain-order", func(t *testing.T) {
+				// Hop-by-hop, routing, destination options and AH in one
+				// chain: the parser must accumulate every header's real
+				// length, not just the first one.
+				types := []uint8{0, 43, 60, 51}
+				sizes := []int{8, 24, 8, 12}
+				const wantIHL = 40 + 8 + 24 + 8 + 12
+				raw := buildIPv6ExtChain(src, dst, types, sizes, l4)
+				b := xplatBuffer(raw, target.headroom)
+				info, err := ip.Parse(b.Bytes())
+				if err != nil {
+					t.Fatalf("ip.Parse: %v", err)
+				}
+				if info.Proto != protoUDP || info.IHL != wantIHL || info.L4Off != wantIHL || info.L4Len != len(l4) {
+					t.Fatalf("mixed chain: proto/IHL/L4Off/L4Len = %d/%d/%d/%d, want 17/%d/%d/%d",
+						info.Proto, info.IHL, info.L4Off, info.L4Len, wantIHL, wantIHL, len(l4))
+				}
+				got := b.Bytes()[info.L4Off : info.L4Off+info.L4Len]
+				if !bytes.Equal(got, l4) {
+					t.Fatalf("mixed chain: transport bytes = %x, want %x", got, l4)
+				}
+				if ip.L4Checksum(info.Src, info.Dst, protoUDP, got) != 0 {
+					t.Fatal("mixed chain: UDPv6 checksum does not validate")
+				}
+			})
+
+			t.Run("fragment-after-dest-options", func(t *testing.T) {
+				// Only the first fragment carries the fragmentable part's
+				// extension headers, so the fragment header may follow a
+				// destination-options header.
+				raw := buildIPv6ExtChain(src, dst, []uint8{60, 44}, []int{8, 8}, l4)
+				binary.BigEndian.PutUint16(raw[50:52], 0x0001) // offset 0, more fragments
+				binary.BigEndian.PutUint32(raw[52:56], 0xcafebabe)
+				info, err := ip.Parse(xplatBuffer(raw, target.headroom).Bytes())
+				if err != nil {
+					t.Fatalf("ip.Parse: %v", err)
+				}
+				if !info.IsFrag || !info.MoreFrag || info.FragOff != 0 || info.FragID != 0xcafebabe {
+					t.Fatalf("fragment info = %+v, want first fragment id 0xcafebabe", info)
+				}
+				if info.Proto != protoUDP || info.IHL != 56 || info.L4Off != 56 || info.L4Len != len(l4) {
+					t.Fatalf("offsets = proto %d IHL %d L4Off %d L4Len %d, want 17/56/56/%d",
+						info.Proto, info.IHL, info.L4Off, info.L4Len, len(l4))
+				}
+				got := raw[info.L4Off : info.L4Off+info.L4Len]
+				if !bytes.Equal(got, l4) {
+					t.Fatalf("transport bytes = %x, want %x", got, l4)
+				}
+				if ip.L4Checksum(info.Src, info.Dst, protoUDP, got) != 0 {
+					t.Fatal("UDPv6 checksum does not validate behind fragment header")
+				}
+			})
+
+			t.Run("no-next-header", func(t *testing.T) {
+				// A destination-options header may terminate the chain with
+				// "no next header" instead of a transport protocol.
+				raw := buildIPv6ExtChain(src, dst, []uint8{60}, []int{8}, nil)
+				raw[40] = 59
+				info, err := ip.Parse(xplatBuffer(raw, target.headroom).Bytes())
+				if err != nil {
+					t.Fatalf("ip.Parse: %v", err)
+				}
+				if info.Proto != 59 || info.IHL != 48 || info.L4Off != 48 || info.L4Len != 0 {
+					t.Fatalf("no-next-header: proto/IHL/L4Off/L4Len = %d/%d/%d/%d, want 59/48/48/0",
+						info.Proto, info.IHL, info.L4Off, info.L4Len)
+				}
+				if info.IsFrag {
+					t.Fatal("no-next-header chain was marked as a fragment")
+				}
+			})
+
+			t.Run("truncated-ah-rejected", func(t *testing.T) {
+				raw := buildIPv6ExtChain(src, dst, []uint8{51}, []int{12}, l4)
+
+				// One byte short of the AH next-header/length pair.
+				stub := append([]byte(nil), raw[:41]...)
+				binary.BigEndian.PutUint16(stub[4:6], 1)
+				if _, err := ip.Parse(xplatBuffer(stub, target.headroom).Bytes()); !errors.Is(err, ip.ErrMalformed) {
+					t.Fatalf("1-byte AH error = %v, want ErrMalformed", err)
+				}
+
+				// The declared AH length runs past the IPv6 payload.
+				short := append([]byte(nil), raw[:44]...)
+				binary.BigEndian.PutUint16(short[4:6], 4)
+				if _, err := ip.Parse(xplatBuffer(short, target.headroom).Bytes()); !errors.Is(err, ip.ErrMalformed) {
+					t.Fatalf("truncated 12-byte AH error = %v, want ErrMalformed", err)
+				}
+			})
+
+			t.Run("fragment-before-dest-options", func(t *testing.T) {
+				// A first fragment may carry destination options after the
+				// fragment header; the parser must keep walking the chain and
+				// locate the transport byte-for-byte behind both headers.
+				raw := buildIPv6ExtChain(src, dst, []uint8{44, 60}, []int{8, 8}, l4)
+				binary.BigEndian.PutUint16(raw[42:44], 0x0001) // offset 0, more fragments
+				binary.BigEndian.PutUint32(raw[44:48], 0x0badf00d)
+				info, err := ip.Parse(xplatBuffer(raw, target.headroom).Bytes())
+				if err != nil {
+					t.Fatalf("ip.Parse: %v", err)
+				}
+				if !info.IsFrag || !info.MoreFrag || info.FragOff != 0 || info.FragID != 0x0badf00d {
+					t.Fatalf("fragment info = %+v, want first fragment id 0x0badf00d", info)
+				}
+				if info.Proto != protoUDP || info.IHL != 56 || info.L4Off != 56 || info.L4Len != len(l4) {
+					t.Fatalf("offsets = proto %d IHL %d L4Off %d L4Len %d, want 17/56/56/%d",
+						info.Proto, info.IHL, info.L4Off, info.L4Len, len(l4))
+				}
+				got := raw[info.L4Off : info.L4Off+info.L4Len]
+				if !bytes.Equal(got, l4) {
+					t.Fatalf("transport bytes = %x, want %x", got, l4)
+				}
+				if ip.L4Checksum(info.Src, info.Dst, protoUDP, got) != 0 {
+					t.Fatal("UDPv6 checksum does not validate behind fragment+options")
+				}
+			})
+
+			t.Run("non-first-fragment-opaque-payload", func(t *testing.T) {
+				// Later fragments have no fragmentable extension headers: the
+				// parser must stop at the fragment header and treat the rest as
+				// opaque payload, even if it looks like destination options.
+				raw := buildIPv6ExtChain(src, dst, []uint8{0, 44}, []int{8, 8}, l4)
+				binary.BigEndian.PutUint16(raw[50:52], 0x0010) // offset 16, no more fragments
+				binary.BigEndian.PutUint32(raw[52:56], 0xc001d00d)
+				info, err := ip.Parse(xplatBuffer(raw, target.headroom).Bytes())
+				if err != nil {
+					t.Fatalf("ip.Parse: %v", err)
+				}
+				if !info.IsFrag || info.MoreFrag || info.FragOff != 16 || info.FragID != 0xc001d00d {
+					t.Fatalf("fragment info = %+v, want non-first offset 16 id 0xc001d00d", info)
+				}
+				if info.Proto != protoUDP || info.IHL != 56 || info.L4Off != 56 || info.L4Len != len(l4) {
+					t.Fatalf("offsets = proto %d IHL %d L4Off %d L4Len %d, want 17/56/56/%d",
+						info.Proto, info.IHL, info.L4Off, info.L4Len, len(l4))
+				}
+				if !bytes.Equal(raw[info.L4Off:info.L4Off+info.L4Len], l4) {
+					t.Fatal("opaque payload behind non-first fragment was rewritten")
 				}
 			})
 		})

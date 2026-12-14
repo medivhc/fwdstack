@@ -6,7 +6,10 @@
 > IPv6 矩阵扩到 windows（Wintun 整包），补 Packet Too Big 与 UDPv6 坏长度
 > 拒绝用例；P40 在 `origin/main@9bdd43e` 上复验 IPv6 四 target 矩阵（40/24/24
 > 条叶子），并把三平台状态与部署边界同步到 `DEPLOYMENT.md` §2.1。P41 把扩展
-> 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限。本文说明三个
+> 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限；
+> FS-iter(A) 在 `ec3fb85` 上再扩到 12 个扩展头用例（48 叶子）与 13 个协议
+> 矩阵用例（52 叶子），三层保持 24；P42 再补 6 条协议边界与 2 条扩展头分片
+> 时序用例，协议矩阵 76、扩展头 56 条目标叶子。本文说明三个
 > 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。

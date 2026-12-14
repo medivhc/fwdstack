@@ -7,6 +7,28 @@ versioning; dates are UTC.
 
 ### Added
 
+- P42 IPv6 协议与扩展头交叉补测：在 `origin/main@9af2af0` 上新增 6 条协议矩阵
+  用例（`ICMPv6/echo-reply-consumed`、`ICMPv6/short-echo-rejected`、
+  `UDPv6/zero-length-datagram`、`UDPv6/length-below-header-rejected`、
+  `TCPv6/data-offset-rejected`、`TCPv6/fragment-direct-inject-rejected`）与
+  2 条扩展头分片时序用例（`fragment-before-dest-options`、
+  `non-first-fragment-opaque-payload`），全部在 linux/darwin/android/windows
+  四 target 上交叉执行。协议矩阵 13→19 用例（52→76 叶子），扩展头 12→14
+  （48→56 叶子），三层转发保持 24；`smoke-xplat.sh` 同步精确计数为
+  6/7/6 与每条 target 14 条，`-run Xplat` 为 11 个顶层用例、285 个 RUN
+  节点、0 FAIL。仅新增契约测试与文档，不改生产代码。详见
+  `docs/CONTRACT-MATRIX.md` §3.14、`docs/xplat-smoke.md` §4.8 与
+  `docs/api-contract.md` §11。
+- FS-iter(A) IPv6 扩展头与跨平台契约矩阵扩充：在 `origin/main@ec3fb85` 上把
+  `TestXplatIPv6ExtensionHeaderContract` 从 7 个用例/target 扩到 12
+  （`ah-header-lengths`、`mixed-chain-order`、`fragment-after-dest-options`、
+  `no-next-header`、`truncated-ah-rejected`），叶子 28→48；协议矩阵每协议
+  增加一条扩展头端到端用例（ICMPv6 echo / UDPv6 datagram / TCPv6 handshake），
+  用例 10→13、叶子 40→52，四侧签名仍逐字节一致。三层转发保持 24。
+  `smoke-xplat.sh` 改为精确校验协议矩阵 4/5/4 与扩展头 12 条/target；
+  `-run Xplat` 为 11 个顶层用例、247 个 RUN 节点、0 FAIL。仅改契约测试与
+  脚本，不改生产代码。详见 `docs/CONTRACT-MATRIX.md` §3.13 与
+  `docs/xplat-smoke.md` §4.7。
 - P41 契约测试：IPv6 扩展头链上限跨平台契约。`TestXplatIPv6ExtensionHeaderContract`
   新增 `extension-chain-limit`，在 linux/darwin/android/windows 四 target 上固定
   16 层目的选项头仍解析出 UDP、17 层返回 `ip.ErrMalformed`，与
