@@ -71,9 +71,12 @@ type lookupIndex struct {
 }
 
 type lengthIndex struct {
-	bits int
-	v4   map[uint32]*Route
-	v6   map[[2]uint64]*Route
+	bits   int
+	mask4  uint32
+	maskHi uint64
+	maskLo uint64
+	v4     map[uint32]*Route
+	v6     map[[2]uint64]*Route
 }
 
 // blockedRoute is the sentinel a prefix maps to when its best route has a
@@ -433,6 +436,7 @@ func buildLookupIndex(routes []Route, blocked func(Route) bool) lookupIndex {
 		li := byBits[bits]
 		if li == nil {
 			li = &lengthIndex{bits: bits}
+			li.mask4, li.maskHi, li.maskLo = masksForBits(bits)
 			byBits[bits] = li
 		}
 		ptr := &idx.routes[i]
@@ -479,7 +483,7 @@ func (idx *lookupIndex) lookup(dst netip.Addr) (*Route, bool) {
 			if li.v4 == nil {
 				continue
 			}
-			if r, ok := li.v4[mask4(key, li.bits)]; ok {
+			if r, ok := li.v4[key&li.mask4]; ok {
 				return r, true
 			}
 		}
@@ -493,7 +497,7 @@ func (idx *lookupIndex) lookup(dst netip.Addr) (*Route, bool) {
 		if li.v6 == nil {
 			continue
 		}
-		h, l := mask6(hi, lo, li.bits)
+		h, l := hi&li.maskHi, lo&li.maskLo
 		if r, ok := li.v6[[2]uint64{h, l}]; ok {
 			return r, true
 		}
@@ -501,31 +505,32 @@ func (idx *lookupIndex) lookup(dst netip.Addr) (*Route, bool) {
 	return nil, false
 }
 
-// mask4 masks a network-order IPv4 address to bits.
-func mask4(v uint32, bits int) uint32 {
+// masksForBits precomputes the 32-bit and 128-bit masks for a prefix length.
+// Building them once per present length keeps the packet path to a load, an
+// AND and a map probe instead of recomputing shifts and branches per lookup.
+func masksForBits(bits int) (m4 uint32, hi, lo uint64) {
 	if bits <= 0 {
-		return 0
+		return 0, 0, 0
 	}
 	if bits >= 32 {
-		return v
+		m4 = ^uint32(0)
+	} else {
+		m4 = ^uint32(0) << (32 - bits)
 	}
-	return v & (^uint32(0) << (32 - bits))
-}
-
-// mask6 masks a network-order IPv6 address to bits.
-func mask6(hi, lo uint64, bits int) (uint64, uint64) {
+	if bits >= 64 {
+		hi = ^uint64(0)
+	} else {
+		hi = ^uint64(0) << (64 - bits)
+	}
 	switch {
-	case bits <= 0:
-		return 0, 0
-	case bits < 64:
-		return hi & (^uint64(0) << (64 - bits)), 0
-	case bits == 64:
-		return hi, 0
-	case bits < 128:
-		return hi, lo & (^uint64(0) << (128 - bits))
+	case bits <= 64:
+		lo = 0
+	case bits >= 128:
+		lo = ^uint64(0)
 	default:
-		return hi, lo
+		lo = ^uint64(0) << (128 - bits)
 	}
+	return m4, hi, lo
 }
 
 func sameKey(a netip.Prefix, ai int, b netip.Prefix, bi int) bool {

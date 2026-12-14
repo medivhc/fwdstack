@@ -20,7 +20,9 @@
 > 扩到 12 个扩展头用例/target（48 叶子）和 13 个协议矩阵用例/target
 > （52 叶子），三层保持 24；P42 在 `9af2af0` 上再补 6 条协议边界与 2 条
 > 扩展头分片时序用例，协议矩阵 19 个用例/target（76 叶子）、扩展头 14 个
-> （56 叶子），三层保持 24。本文
+> （56 叶子），三层保持 24；P43 在 `90c8f61` 上复验同一规模（76/56/24，
+> `Xplat` 11 个顶层用例/285 个 RUN 节点），并确认路由索引掩码预计算没有改变
+> 契约行为（§4.9）。本文
 > 把数据面在四个平台上的最小冒烟用例收敛成一张可复跑的清单，并记录本机
 > （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
@@ -139,7 +141,7 @@ CGO_ENABLED=0 go run ./cmd/fwdstack -platform-info
 | LX-04b | L3 | ICMPv6/UDPv6/TCPv6 三层 xplat（P33） | `go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -count=1 -v` | linux/darwin/android/windows × 3 层 × 2 条 = 24 条 IPv6 叶子全部 PASS | **PASS**（24/24） |
 | LX-04c | L3 | IPv6 扩展头 xplat（P30/P32/P33/P41/FS-A/P42） | `go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderContract$' -count=1 -v` | linux/darwin/android/windows × 14 条 = 56 条叶子全部 PASS，包含链上限与分片时序 | **PASS**（56/56） |
 | LX-04d | L3 | IPv6 四平台对照矩阵（P33/FS-A/P42） | `go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v` | linux/darwin/android/windows × 19 个用例 = 76 条叶子全部 PASS，四侧签名一致 | **PASS**（76/76） |
-| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（11 个顶层用例 / 285 个 RUN 节点，P42 复核） |
+| LX-05 | L3 | 完整 xplat 转发矩阵 | `go test ./internal/contracts -run Xplat -count=1 -v` | 11 个顶层用例全部 PASS | **PASS**（11 个顶层用例 / 285 个 RUN 节点，P42 复核；P43 复验） |
 | LX-06 | L4 | Wintun/Tundev 共享封装 | `go test ./internal/wintun ./internal/tunio/tundev -run TestContract -count=1 -v` | 包边界、ring 容量、Android fd 重建/超长包用例 PASS | **PASS**（4 个用例） |
 | LX-07 | L5 | 真实 TUN ICMP | `sudo ./scripts/e2e-product.sh`（先单独看 ICMP 段） | `ping -c 5` 退出 0、丢包 0%、收到 5 个 reply | **PASS**（5/5，RTT 0.06 ms） |
 | LX-08 | L5 | 真实 TUN UDP | 同上脚本 UDP 段 | 5 个 datagram 全部原样回显 | **PASS**（5/5，RTT 0.036 ms） |
@@ -559,6 +561,27 @@ target 的 PASS(SIM)。契约记录见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 
 
 平台状态不变：Linux 原生 PASS；macOS、Windows 与 Android 为 Linux 上模拟
 target 的 PASS(SIM)。契约记录见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.14。
+
+### 4.9 P43 路由索引复验与矩阵收尾（Linux 本机 / 2026-12-14）
+
+分支：`p43-fwd-gate`，基于 `origin/main@90c8f61`。本轮只改
+`internal/route` 的索引掩码预计算、`bench` 基准/门禁与文档，不改契约用例与
+生产协议行为；在提交前复跑 IPv6 矩阵，确认数据面契约未受影响。环境同
+§4.4（`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`）。
+
+| 检查 | 结果 | 关键证据 |
+|---|---|---|
+| IPv6 协议矩阵 | PASS | 19 用例 × 4 target = 76/76 叶子，四侧签名一致 |
+| IPv6 扩展头 | PASS | 14 用例 × 4 target = 56/56 叶子 |
+| IPv6 三层转发 | PASS | 24/24 叶子 |
+| `Xplat` 全组 | PASS | 11 个顶层用例、285 个 RUN 节点、0 FAIL |
+| `smoke-xplat.sh` | PASS | 退出码 0；精确校验协议矩阵 6/7/6 与扩展头 14 条，四目标交叉编译与产物身份通过 |
+
+本轮计数与 P42（§4.8）一致，说明把逐包掩码计算移到快照构建时只影响查找
+成本，不改变包头解释、校验和或转发结果。平台状态不变：Linux 原生 PASS；
+macOS、Windows 与 Android 为 Linux 上模拟 target 的 PASS(SIM)。性能数据见
+[benchmarks.md §35](benchmarks.md)，契约记录见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.14。
 
 ## 5. 未在本机执行的项目
 

@@ -301,8 +301,9 @@ func BenchmarkForwardIPv6Scaling(b *testing.B) {
 
 // forwardBenchGatewayTable builds a forwarding-shaped table: one directly
 // connected /24 plus `rules` prefixes that all point at a gateway inside that
-// /24. Real forwarding tables look like this, so the packet path must resolve
-// the gateway on every match instead of only once at control-plane time.
+// /24. Real forwarding tables look like this. The snapshot resolves gateway
+// reachability at control-plane time, so the packet path stays on the indexed
+// route entry instead of walking a second index per match.
 func forwardBenchGatewayTable(tb testing.TB, rules int) (route.Table, netip.Addr) {
 	tb.Helper()
 	tbl := route.New()
@@ -408,6 +409,69 @@ func BenchmarkForwardGateway(b *testing.B) {
 					b.Fatal("forwarding decision failed")
 				}
 			}
+		})
+	}
+}
+
+// BenchmarkForwardGatewayParallel runs 20 independent workers against one
+// read-only gateway table. Each worker owns its packet buffer because the
+// forwarding step rewrites the TTL and IPv4 header checksum.
+func BenchmarkForwardGatewayParallel(b *testing.B) {
+	const rules = 1024
+	const workers = 20
+	for _, tc := range []struct {
+		name string
+		v6   bool
+	}{
+		{"ipv4", false},
+		{"ipv6", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var (
+				tbl  route.Table
+				dst  netip.Addr
+				base *pkt.Buffer
+			)
+			if tc.v6 {
+				tbl, dst = forwardBenchGatewayTableV6(b, rules)
+				base = forwardBenchPacketV6(b, dst)
+			} else {
+				tbl, dst = forwardBenchGatewayTable(b, rules)
+				base = forwardBenchPacket(b, dst)
+			}
+			want, ok := tbl.Lookup(dst)
+			if !ok {
+				b.Fatalf("Lookup(%v) failed", dst)
+			}
+			pkts := make([]*pkt.Buffer, workers)
+			for i := range pkts {
+				pkts[i] = base.Clone(nil)
+			}
+			step := forwardBenchStep
+			if tc.v6 {
+				step = forwardBenchStepV6
+			}
+			old := runtime.GOMAXPROCS(workers)
+			defer runtime.GOMAXPROCS(old)
+			b.SetBytes(int64(base.Len))
+			b.ReportAllocs()
+			b.ResetTimer()
+			var next int32 = -1
+			b.RunParallel(func(pb *testing.PB) {
+				idx := int(atomic.AddInt32(&next, 1))
+				if idx >= len(pkts) {
+					b.Errorf("RunParallel started more than %d workers", len(pkts))
+					return
+				}
+				pkt := pkts[idx]
+				for pb.Next() {
+					if !step(pkt, tbl, want) {
+						b.Errorf("forwarding decision failed")
+						return
+					}
+				}
+			})
+			b.StopTimer()
 		})
 	}
 }
