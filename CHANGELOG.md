@@ -1,0 +1,445 @@
+# Changelog
+
+All notable changes to fwdstack are recorded here. Versions follow semantic
+versioning; dates are UTC.
+
+## [Unreleased]
+
+### Added
+
+- P44 CLI 数据面生命周期与 tracekit 查询验证：在 `origin/main@8180fe7` 上让
+  `cmd/fwdstack` 在 `trace: true` 时真正初始化 tracekit，并按配置安装路由、
+  打开 TUN、等待 `SIGINT`/`SIGTERM` 后逆序关闭并刷新 trace；新增
+  `dataplane.start`、`dataplane.stop`、`dataplane.signal`、
+  `dataplane.start.error`、`iface.open`、`iface.close`、`iface.close.error`
+  事件，复用 `route.add` 与 `trace.start`/`trace.stop`。新增
+  `-run-for <duration>` 有界诊断运行，以及 `scripts/trace-query-smoke.sh`
+  用 `tracekit query --event 'dataplane.*'` 断言启动/停止事件、停止原因和同一
+  trace id（无需 root/TUN）。包转发仍未总装，启动行固定标记
+  `forwarding=not_assembled`；`docs/TRACE.md`、`docs/CONFIG.md`、
+  `docs/api-contract.md`、`docs/DEPLOYMENT.md`、`docs/FAQ.md`、
+  `docs/README.md` 与根 `README.md` 同步更新。
+- P44 数据面复跑：在 `origin/main@90c8f61` 上用 §27/§32 的同一组命令
+  复跑数据面吞吐与 8 个延迟场景（最新 main `8180fe7` 只在其后新增并行
+  会话基准与文档），3 轮 × 5 样本取中位数。三轮都通过锚点
+  校验（`loadavg` 2.8–18.8，第 3 轮较吵），对比 §32（P40）共 44 行对比中
+  32 行变快、12 行变慢：固定单核、Lookup、报文/TCP 与 IPv6 边缘项最大
+  变慢 +4.8%，无 >10% 回归；20 worker 组最大 +10.4%，该组依赖 `GOMAXPROCS`
+  与整机负载，只作记录。路由索引之后的转发与查找仍保持在 76–95 ns、
+  24–37 ns 区间。仅改文档，不改生产代码。详见 `docs/benchmarks.md` §35。
+- P43 并行会话吞吐与内存基准：在 `origin/main@90c8f61` 上新增
+  `BenchmarkTCPSessionThroughput` 与 `BenchmarkTCPSessionMemory`，前者在同一
+  对共享引擎上并行驱动 1/2/4/8/16/20 条会话，与独立引擎
+  `BenchmarkTCPConcurrentScaling` 对照；后者按 1/16/64/256 会话测量 GC 后
+  每会话保留堆。5 轮 × 2 s 中位数显示共享引擎 8 会话达 1.38 GB/s、20 会话
+  回落至 0.64 GB/s，而独立引擎 20 worker 为 2.79 GB/s（共享仅 23%）；每会话
+  基础保留堆约 5.8 KiB（16–256 会话稳定），每轮仍为 1,760 B/op、5–6 次分配。
+  `docs/benchmarks.md` 新增 §34，给出方法、表格与 6 条按收益排序的优化建议；
+  `docs/README.md`、根 `README.md` 同步索引。仅新增基准与文档，不改生产代码。
+- P42 IPv6 协议与扩展头交叉补测：在 `origin/main@9af2af0` 上新增 6 条协议矩阵
+  用例（`ICMPv6/echo-reply-consumed`、`ICMPv6/short-echo-rejected`、
+  `UDPv6/zero-length-datagram`、`UDPv6/length-below-header-rejected`、
+  `TCPv6/data-offset-rejected`、`TCPv6/fragment-direct-inject-rejected`）与
+  2 条扩展头分片时序用例（`fragment-before-dest-options`、
+  `non-first-fragment-opaque-payload`），全部在 linux/darwin/android/windows
+  四 target 上交叉执行。协议矩阵 13→19 用例（52→76 叶子），扩展头 12→14
+  （48→56 叶子），三层转发保持 24；`smoke-xplat.sh` 同步精确计数为
+  6/7/6 与每条 target 14 条，`-run Xplat` 为 11 个顶层用例、285 个 RUN
+  节点、0 FAIL。仅新增契约测试与文档，不改生产代码。详见
+  `docs/CONTRACT-MATRIX.md` §3.14、`docs/xplat-smoke.md` §4.8 与
+  `docs/api-contract.md` §11。
+- FS-iter(A) IPv6 扩展头与跨平台契约矩阵扩充：在 `origin/main@ec3fb85` 上把
+  `TestXplatIPv6ExtensionHeaderContract` 从 7 个用例/target 扩到 12
+  （`ah-header-lengths`、`mixed-chain-order`、`fragment-after-dest-options`、
+  `no-next-header`、`truncated-ah-rejected`），叶子 28→48；协议矩阵每协议
+  增加一条扩展头端到端用例（ICMPv6 echo / UDPv6 datagram / TCPv6 handshake），
+  用例 10→13、叶子 40→52，四侧签名仍逐字节一致。三层转发保持 24。
+  `smoke-xplat.sh` 改为精确校验协议矩阵 4/5/4 与扩展头 12 条/target；
+  `-run Xplat` 为 11 个顶层用例、247 个 RUN 节点、0 FAIL。仅改契约测试与
+  脚本，不改生产代码。详见 `docs/CONTRACT-MATRIX.md` §3.13 与
+  `docs/xplat-smoke.md` §4.7。
+- P41 契约测试：IPv6 扩展头链上限跨平台契约。`TestXplatIPv6ExtensionHeaderContract`
+  新增 `extension-chain-limit`，在 linux/darwin/android/windows 四 target 上固定
+  16 层目的选项头仍解析出 UDP、17 层返回 `ip.ErrMalformed`，与
+  `TestParseIPv6ExtensionChainBoundary` 的单测上限一致；扩展头套件由 6 个
+  用例扩到 7 个（24 → 28 条 target 叶子）。协议矩阵与三层转发保持 40/40、
+  24/24，`smoke-xplat.sh` 退出码 0；`docs/CONTRACT-MATRIX.md` 新增 §3.12，
+  `docs/xplat-smoke.md` 补 §4.6。
+- P40 文档：IPv6 三平台状态矩阵复验与部署边界。在 `origin/main@9bdd43e` 上
+  复跑 IPv6 协议矩阵（10 用例 × 4 target）、三层转发与扩展头套件，叶子计数
+  40/24/24 全部 PASS，`smoke-xplat.sh` 退出码 0 并完成
+  windows/amd64、android/arm64、darwin/arm64、darwin/amd64 交叉编译与身份
+  校验。Linux 为原生 PASS；macOS、Windows 与 Android 仍为 Linux 模拟 target
+  的 PASS(SIM)，原生执行保持 NATIVE-ONLY。`docs/DEPLOYMENT.md` 新增 §2.1，
+  按平台写明 IPv6 透传的部署范围、Wintun/VpnService 真机验收要求与“只透传、
+  不做 NAT66”边界；`docs/CONTRACT-MATRIX.md` 新增 §3.11 复验记录，
+  `docs/xplat-smoke.md` 补 §4.5 实跑证据，`docs/PLATFORMS.md` 同步平台索引。
+- P40 数据面延迟/吞吐复跑：在 `origin/main@9bdd43e`（P37 索引、P38 UDP 与
+  热路径门禁、P39 路由迭代之后）上用 §27 的同一组命令复跑数据面全组与
+  8 个延迟场景，3 轮 × 5 样本取中位数。固定单核转发因 P37 索引下降
+  9%～22%（IPv4 16/128/1024 条规则 -20.4%/-19.3%/-22.0%，IPv6
+  -8.9%/-9.6%/-10.7%），纯 Lookup 下降 2.9%～50.6%；20 worker 四组
+  -20.0%～+1.3%，IPv6 并发梯度 -0.9%～-9.5%；报文/TCP 与 IPv6 边缘项在
+  -12.1%～+6.7% 内，最大变慢为 `BenchmarkICMPv6Error` +6.7%，无 >10%
+  回归，热路径项仍为 0 B/op、0 allocs/op。延迟侧 E-core 转发 p50 从 105
+  降到 81 ns、P-core 从 66 降到 47 ns，UDP/TCP 在 -1%～+5% 内。方法与
+  完整表见 `docs/benchmarks.md` §32。
+- P39 UDP 基准回归复测与边界补强：在 `origin/main@9aaec9b` 上以同机交替
+  P38 对照复跑 `BenchmarkUDPDataPath` 与 `BenchmarkUDPDataPathLatency`；
+  12 项吞吐最大变慢 +6.1%，p50 最大 +2.9%，p99 的 64 B egress 短样本抖动
+  经 30 样本复核为 +2.3%/+5.6%，无稳定 >10% 回归，未修改生产数据面。
+  新增 `TestDeliverZeroLengthPayload`（IPv4/IPv6）、
+  `TestDeliverMaxIPv4Payload`（65,507 B）、`TestWriteToZeroLengthPayload`
+  与 `TestReadFromZeroLengthBuffer` 四个边界测试。方法与完整对照表见
+  `docs/benchmarks.md` §31。
+- P39 文档迭代：把根 README 重排为部署旅程（概览/能力 → 前置条件 → 快速开始
+  → 配置 → 启动/部署 → 验证 → 运维/故障排查 → 参考），并修正构建与平台身份
+  命令统一使用 `CGO_ENABLED=0`。在 `origin/main@91fc152` 上复核
+  `docs/xplat-smoke.md`：四 target IPv6 矩阵、分层和扩展头仍为 40/24/24，
+  `smoke-xplat.sh`、`chaos-drill.sh`、`release.sh`、全量测试和
+  `sudo ./scripts/e2e-product.sh` 均通过；同步脚本输出措辞、四目标交叉编译
+  列表、LX-05 RUN 节点数（208）和 P39 真实 TUN 结果。
+- P38 UDP 数据路径基准与契约补强：在 `origin/main@e3e4d79` 上新增
+  `bench/udp_bench_test.go`，覆盖 IPv4/IPv6、64/512/1200 B 的
+  `deliver-read` 与 `egress` 两个方向，以及 p50/p90/p99/p99.9/max 时延分位。
+  19 号 E-core、3 轮 × `-count=5` 取 15 样本中位数：1200 B deliver-read
+  为 958.40/982.00 ns（1,252.0/1,222.0 MB/s），egress 为 210.20/209.90 ns
+  （5,709.7/5,715.9 MB/s）；deliver-read 稳定为 2 allocs/op，egress 为
+  1 alloc/op，均未池化。方法与完整 3×5 表见 `docs/benchmarks.md` §29。
+- P38 UDP 契约缺口：新增 `TestXplatProtocolMatrix/UDP/ip-padding-ignored`，
+  固定 UDP 长度字段是数据报边界、IPv4 尾部填充不交付也不参与校验和；新增
+  `TestContractUDPMuxPayloadOwnership`、`TestDeliverCopiesPayload`、
+  `TestWriteToCopiesPayload` 与 `TestBindUnmapsIPv4Mapped`，固定
+  `Deliver`/`WriteTo` 的 payload 所有权和 v4-mapped IPv6 绑定/egress 目标
+  归一化。`docs/CONTRACT-MATRIX.md` 的 UDP
+  对照矩阵同步为 3 个用例、25 个子测试（1 顶层 + 3 协议 + 7 用例 + 14 叶子）。
+- P38 热路径 3×5 复测与中位数门禁：在 `origin/main@e3e4d79`（P37 索引优化已
+  合入）上按“3 轮 × 每轮 `-count=5`”复测纯 Lookup、固定单核转发与 20 worker
+  并发。16 个单核热路径项相对 P37 在 **+0.0%～+6.4%** 内，无 >10% 回归，全部
+  仍为 0 B/op、0 allocs/op；20 worker 4 项在 **+3.1%～+15.6%** 内，该组共享
+  0–19 号核且采集窗口内仍有并行基准，数字只作记录。新增
+  `bench/hotpath_gate_test.go` 的 `TestHotPathPerformanceGate`：把 16 个中位数
+  写成参考值，测试内每个用例跑 3 次取中位数，`>1.20×` 记警告、`>2.50×` 失败，
+  `ns` 预算随 `FWDSTACK_PERF_SCALE` 缩放，`B/op`/`allocs/op` 固定要求 0，
+  `-short`/`-race` 跳过。共享机受到并行 agent 占核与 `loadavg` 峰值 175 的干扰，
+  单核组采集 11 轮、接受 3 轮，丢弃标准与逐轮记录见 `docs/benchmarks.md` §30。
+- P37 转发路径路由查找索引优化：在 `origin/main@4286dbe` 上把不可变路由快照的
+  `map[netip.Prefix]Route` 改为按前缀长度分桶、以 32/128 位网络序整数为键、
+  值为槽位下标的索引；查找命中后返回快照内 `*Route`，只在公开
+  `route.Table.Lookup` 边界复制一次。最长前缀、metric/ifindex 决胜、网关
+  直连校验、≤4 条小表线性路径与 IPv4/IPv6 隔离语义保持不变，公开接口未变。
+  19 号 E-core、`-count=5` 取中位数：纯 Lookup 1024 条规则从 52.47/53.31 ns
+  降到 25.29/35.66 ns（IPv4/IPv6，-51.8%/-33.1%），固定单核转发从
+  104.5/106.6 ns 降到 78.85/92.65 ns（-24.5%/-13.1%），20 worker 从
+  6.122/6.475 ns 降到 4.712/5.443 ns（-23.0%/-15.9%）；全部仍为
+  0 B/op、0 allocs/op。新增 `TestLookupIndexLengthAndFamilyIsolation`、
+  `TestLookupIndexZeroAllocs`，并保留线性参考、4-in-6 与 `/128` 边缘测试。
+  方法与前后对比见 `docs/benchmarks.md` §28。
+- P36 IPv6 三平台矩阵复验：在 `origin/main@578ca14` 上重跑
+  `TestXplatIPv6ProtocolMatrix`（10 用例 × 4 target = 40 叶子）、IPv6 三层
+  （24 叶子）与扩展头（24 叶子），linux/darwin/android/windows 全部 PASS，并用
+  `scripts/smoke-xplat.sh` 完成 windows/amd64、android/arm64、darwin/arm64、
+  darwin/amd64 交叉编译与产物/身份校验。Linux 为原生 PASS，macOS/Windows 仍为
+  模拟 target 的 PASS(SIM)、原生执行 NATIVE-ONLY；证据路径与逐 target 计数写入
+  `docs/CONTRACT-MATRIX.md` §3.10，`docs/xplat-smoke.md` 同步 P36 复核状态。
+- P36 数据面基准复测：在 `origin/main@578ca14` 上按 §25.1 的 6 条命令复跑 37 项，
+  每组 3 个干净轮次 × `-count=5`。`6d856f8..578ca14` 只有文档与冒烟脚本变更，
+  37 项在 **-1.9%～+6.0%** 内，无 >10% 回归；最大变慢为
+  `BenchmarkForwardIPv4Scaling/rules=16/workers=20` 的 +6.0%，并发 TCP
+  650.90 ns/op（+3.0%）。转发/Lookup/扩展头仍为 0 B/op、0 allocs/op。
+  P35 合并时丢失的 P34 IPv6 边缘章节已恢复为 §24 并复跑 9 项，`docs/benchmarks.md`
+  新增 §25（37 项）与 §26（/128 边缘补充），原“相关报告与入口”顺延为 §28。
+- P36 `/128` 主机路由边缘补充：新增 `TestLookupIPv6HostRouteEdges`，覆盖
+  `/128` 胜过 `/64`/`/32`/`::/0`、`::`/`ffff:…:ffff`/`fe80::1` 边界、`/127`
+  邻接、同前缀多接口 metric/ifindex 决胜、Remove/Replace 回落、网关必须直连本
+  接口、≤4 条小表线性路径与 1024 `/64` + 1 `/128` 的 0 分配；新增
+  `BenchmarkForwardIPv6HostRouteMixed`（16/128/1024 条 `/64` 内嵌一条 `/128`），
+  命中主机路由仍为 0 B/op、0 allocs/op。
+- P36 数据面与 IPv6 吞吐/延迟基准刷新：在 `origin/main@48d1e5a` 上复跑 §23 的
+  37 项数据面吞吐基准，37 项在 -9.3%～+5.9% 内，无 >10% 回归。该范围包含一处
+  数据面生产代码变更（IPv6 扩展头链边界允许恰好 `maxExtHeaders` 个扩展头），
+  2 层扩展头路径的 `BenchmarkForwardIPv6ExtensionHeader` 为 114.10 ns（-0.1%）。
+  新增 `bench/latency_bench_test.go`：`BenchmarkDataPlaneLatency` 覆盖 IPv4/IPv6
+  转发、IPv6 纯查找、本地 UDPv4/UDPv6、TCP 往返与 TCP 建连共 8 个场景，按批采样
+  并报告 p50/p90/p99/p999/max；分别在 19 号 E-core 与 3 号 P-core 上各测一组。
+  转发 p50 为 105/107 ns（E-core）与 66/66 ns（P-core），UDP p99 约 2.4/1.3 µs，
+  TCP 往返 p99 约 6.3/3.7 µs，TCP 建连长尾受单 P 调度影响。并复测 16 层扩展头链与
+  /128 主机路由 9 项吞吐基线。`docs/benchmarks.md` 新增 §27（含环境、方法、延迟
+  与吞吐表、回归判定），原“相关报告与入口”顺延为 §28。
+- P35 IPv6 矩阵收口：`TestXplatIPv6ProtocolMatrix` 的 10 个用例（ICMPv6 3 /
+  UDPv6 4 / TCPv6 3）在 linux/darwin/android/windows 四个 target 上精确齐全，
+  `scripts/smoke-xplat.sh` 从“每协议 ≥2 条”收紧为每 target 精确计数（40 条
+  叶子），并保留四个边界用例的逐 target 断言。`docs/CONTRACT-MATRIX.md` 新增
+  §3.9，逐用例标注 Linux **PASS**、macOS/Windows **PASS(SIM)** 与原生
+  **NATIVE-ONLY**，写明未原生验证原因（无 macOS runner、无树内 darwin TUN、
+  无 Windows runner/`wintun.dll`）；`docs/xplat-smoke.md` 同步 P35 复核状态。
+- P35 数据面基准复测：在 `origin/main@6d856f8` 上按 §22 的 6 条命令复跑 37 项，
+  每组 3 个干净轮次 × `-count=5`。`b936420..6d856f8` 只有文档变更，36 项在
+  -6.4%～+4.2% 内，无 >10% 回归；并发 TCP 631.7 ns/op 相对 P34 记录值 +20.9%，
+  但回到 P33 水平（+2.9%），判为基线离群值，不触发修复。转发/Lookup/扩展头
+  仍为 0 B/op、0 allocs/op，报文/TCP 分配路径与 §22.6 一致。
+  `docs/benchmarks.md` 新增 §23，原“相关报告与入口”顺延为 §24。
+- P34 数据面基准复测：在 `origin/main@b936420` 上按“3 轮 × 每轮 `-count=5`”
+  复跑全部 37 项数据面基准，并与 §21 的 P33 发布候选基线逐项对比。
+  `bd450c0..b936420` 之间只有 IPv6 契约测试、跨平台冒烟脚本与文档变更，数据面
+  生产代码未改；37 项全部在 -14.8%～+7.6% 内，最大变慢为 IPv6 并发梯度 2
+  worker 的 +7.6%（R1 负载尖峰，R2/R3 已回落到 P33 附近），无 >10% 回退，
+  未触发修复。转发/Lookup/扩展头仍为 0 B/op、0 allocs/op，报文/TCP 分配路径
+  与 P33 一致。`docs/benchmarks.md` 新增 §22。
+- P33 转发路径三场景基准刷新：在 `origin/main@8d51ca2` 上按“3 轮 × 每轮
+  `-count=5`”复跑固定单核规则规模、20 worker 并发与 IPv6 并发梯度，共 15
+  样本/组并与 P32 对比。18 个对比项最大变慢 +5.7%（IPv4 1024 规则 / 20
+  worker）、最大变快 -6.4%（IPv4 16 规则 / 20 worker），无 >10% 回归，未修改
+  生产代码；转发项仍为 0 B/op、0 allocs/op，第 4 轮紧邻窗口验证差异 ≤5.6%。
+  `docs/benchmarks.md` 新增 §20，原“相关报告与入口”顺延为 §21。
+- P33 IPv6 四目标矩阵与结构边界：`xplatIPv6Targets` 在 linux/darwin/android
+  之外加入 windows（Wintun 整包、无 headroom），分层契约（4 target × 3 层 ×
+  2 = 24 叶子）、扩展头契约（4 × 6 = 24 叶子）与协议对照矩阵（10 用例 × 4
+  target = 40 叶子）统一覆盖四套 profile；新增 `ICMPv6/packet-too-big` 与
+  `UDPv6/bad-length-rejected` 用例。`smoke-xplat.sh` 按四 target 统计 IPv6
+  叶子并检查四个边界用例；`docs/xplat-smoke.md`、`CONTRACT-MATRIX.md`、
+  `PLATFORMS.md` 与 README 索引同步。
+- P33 发布候选：`docs/RELEASE.md` 新增 §1，汇总当前功能边界与 Linux / Windows /
+  Android / darwin 平台支持矩阵；在 `origin/main@bd450c0` 上按“3 轮 × 每轮
+  `-count=5`”复跑数据面 37 项并与 P32 对比，全部在 -4.2%～+8.3% 内，无 >10%
+  回归（最大为并发 TCP +8.3%），未改数据面代码；转发/Lookup/扩展头仍为
+  0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §21（与 §20 的转发三场景交叉验证），
+  原“相关报告与入口”顺延为 §22；`go build`、`go vet`、`go test ./...`
+  全绿。
+- P32 数据面与 IPv6 场景基准刷新：在 `origin/main@4d80374` 上按“3 轮 × 每轮
+  `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
+  报文/TCP 与 IPv6 场景，共 15 样本/组并与 P31 对比。37 个对比项最大变慢
+  +6.4%（20 worker TCP 并发），无 >10% 回归，未修改生产代码；转发/Lookup/扩展头
+  仍为 0 B/op、0 allocs/op，报文/TCP 分配路径与 P31 一致。
+  `docs/benchmarks.md` 新增 §19，原“相关报告与入口”顺延为 §20。
+- P32 基准独立复核（`p32-bench-iter`）：在相同 `4d80374` 上独立复跑 37 项，
+  固定单核、纯 Lookup 与报文/TCP 组变化 -1.3%～+5.2%；首轮 20-worker 组遇
+  `loadavg` 12.5 尖峰，出现 +10%～+18% 假回归，负载回落后复跑回到
+  -4.5%～+4.8%。并发 TCP 的 +16.9% 通过 P31 提交 `b4a1170` 与当前分支交错 A/B
+  （基线 600.3 ns、当前 614.7 ns，比值 1.024）判定为共享机漂移，未触发修复；
+  `docs/benchmarks.md` 新增 §19.8 记录复跑与 A/B 证据。
+- P32 IPv6 三平台矩阵与 Android 冒烟：新增 `xplatIPv6Targets`，把 IPv6 分层
+  契约（linux/darwin/android × 3 层 × 2 = 18 叶子）、扩展头契约（3 target ×
+  6 = 18 叶子）与协议对照矩阵（8 用例 × 3 target = 24 叶子）统一到
+  linux/darwin/android 三套 profile；新增 `UDPv6/zero-checksum-rejected` 与
+  `TCPv6/bad-checksum-rejected` 两个校验和边界用例。`smoke-xplat.sh` 增加
+  android/arm64 产物身份与后端隔离检查、VpnService 契约编译检查，并按三 target
+  统计 IPv6 叶子；`docs/xplat-smoke.md` 新增 Android 用例段与 P32 实跑记录，
+  `CONTRACT-MATRIX.md` 新增 §3.7，PLATFORMS/README 同步。
+- P31 数据面与 IPv6 场景基准刷新：在 `origin/main@b4a1170` 上按“3 轮 × 每轮
+  `-count=5`”复跑固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
+  报文/TCP 与 IPv6 场景，共 15 样本/组并与 P29 对比。37 个对比项最大变慢
+  +6.6%（IPv4 16 条规则 / 20 worker），无 >10% 回归，未修改生产代码；
+  转发/Lookup/扩展头仍为 0 B/op、0 allocs/op，报文/TCP 分配路径与 P29 一致。
+  `docs/benchmarks.md` 新增 §18，原“相关报告与入口”顺延为 §19。
+- P31 核心 API 契约：新增 `cmd/fwdstack/api_contract_test.go`，把 CLI 与配置库
+  收敛为 25 个带稳定 ID 的端点——15 个进程级（帮助、版本、平台信息、
+  check/print、默认模式拒绝、用法错误矩阵、文件/大小错误）与 10 个库级
+  （`config.Default/Parse/Load/Write`、`platform.Current`、`version.Full`），
+  逐项固定退出码、stdout/stderr 归属与稳定子串，并新增并发混合端点基线。
+  新增 `docs/api-contract.md`（端点表、退出码、配置严格性、兼容规则）；
+  `CONTRACT-MATRIX.md` 增加矩阵行与 §3.6，README/docs 索引与 CONFIG.md 同步。
+- P30 IPv6 跨平台协议对照矩阵：新增
+  `internal/contracts/xplat_ipv6_matrix_test.go` 的
+  `TestXplatIPv6ProtocolMatrix`，把 P21 的 linux/darwin 归一化签名比对扩展到
+  ICMPv6（echo-reply、checksum-rejected）、UDPv6（datagram-roundtrip、
+  bad-checksum-rejected）、TCPv6（handshake-tuple、mss-segmentation），每协议
+  ≥2 用例、共 12 条 target 叶子，两侧签名逐字节一致；`docs/CONTRACT-MATRIX.md`
+  新增 §3.5 并补充矩阵行与测试入口。
+- P29 数据面转发路径 3×5 复测：在 `origin/main@1ff0f3c` 上按“3 轮 × 每轮
+  `-count=5`”复测固定单核规则规模、20 worker 并发、IPv6 并发梯度、纯 Lookup、
+  报文/TCP 与 IPv6 场景，逐项与 P27 对比；30 个对比项最大变慢 +3.8%，无
+  >10% 回归，未修改生产代码。分配路径与 P27 逐项一致，转发/Lookup 仍为
+  0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §17。
+- P28 macOS 数据面冒烟扩展：新增 darwin build-tag 用例
+  `TestPlatformSmokeDarwin`（后端占位、vnet_hdr=false、权限/信号/目录）与
+  `TestContractUnsupportedPlatformDevice`（`Open`/`FromFD` 返回明确错误）；
+  `cross-check.sh` 默认目标增加 `darwin/amd64`，`smoke-xplat.sh` 新增 darwin
+  双架构产物身份/后端隔离断言与 darwin 模拟 target 协议矩阵统计；
+  `docs/xplat-smoke.md` 增补 MAC-09–MAC-12 并记录 Linux 本机实跑结果。
+- P27 数据面复跑与 IPv6 场景基准：在 `origin/main@1911c0e` 上复跑转发规则
+  规模、IPv6 并发梯度、纯 Lookup、报文与 TCP 组，并与 P25 逐项对比（固定
+  单核/Lookup/串行组变化 ±2% 内，20 worker 最大 +6.9%）；新增
+  `BenchmarkForwardIPv6ExtensionHeader`、`BenchmarkICMPv6Echo`、
+  `BenchmarkICMPv6Error`、`BenchmarkUDPLocalDeliverIPv6`，扩展头转发 115.8
+  ns（无扩展头 107.7 ns），全部转发/Lookup 路径 0 B/op、0 allocs/op。
+  `docs/benchmarks.md` 新增 §16。
+- P26 跨平台冒烟状态复核：`docs/xplat-smoke.md` 增加三平台分层状态总览并
+  更新 Linux 实跑数字；`scripts/smoke-xplat.sh` 新增两条可执行用例——XS-12
+  校验 `-platform-info` 的 GOOS/后端/vnet_hdr/目录/信号与宿主一致，XS-13
+  构建并执行宿主二进制，校验 `-version`、二进制与 `go run` 身份一致、合法
+  配置通过且非法配置被拒。
+- P25 数据面性能复跑：在 `origin/main@3c6804f` 上复跑 IPv4/IPv6 规则规模、
+  20-worker 并发、IPv6 1–20 worker 梯度、纯 Lookup 以及报文/TCP 串行组。
+  相对 P24/P17 无 >10% 回退（最大变慢 +3.9%，其余在噪声内），分配数与参考
+  基线逐项一致；`docs/benchmarks.md` 新增 §15，门禁参考值不变。
+- P21 ICMP/UDP/TCP 跨平台对照矩阵：新增 `TestXplatProtocolMatrix`，每个协议
+  ≥2 个对照用例（ICMP echo/fragment、UDP roundtrip/malformed、TCP
+  handshake/MSS），在 linux（10 B virtio-net headroom）与 darwin（无 headroom）
+  下各跑一次并比较归一化签名，两侧必须完全一致；`docs/CONTRACT-MATRIX.md`
+  增补对照矩阵表、签名示例与运行方式。
+- P24 并行基准：新增 `BenchmarkForwardIPv6Scaling` 与 `BenchmarkLookupIPv6`，
+  在固定单核/20-worker 下对比 IPv4/IPv6 的 1/16/128/1024 条规则、IPv6
+  1024 条规则的 1–20 worker 梯度及纯查找成本；IPv4 相对 P20 无 >1.4% 回退，
+  IPv6 与 IPv4 同量级（1024 规则单 worker 106.2 ns，20 worker 聚合约
+  193 GB/s），全部 0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §14。
+- P22 IPv6 跨平台契约：新增 `TestXplatIPv6LayeredForwardingContract`，在
+  linux/darwin 两套 target 下固定 ICMPv6 echo reply、UDPv6 本地交付/egress
+  归属、TCPv6 握手/流回环各 2 条断言，覆盖 IPv6 伪首部校验和与 UDP 校验和
+  `0xffff` 编码；`scripts/smoke-xplat.sh` 同步检查 IPv6 每层通过数 >= 2。
+- P21 跨平台冒烟清单：新增 `docs/xplat-smoke.md`，按 Linux/macOS/Windows
+  分层列出构建、平台身份、ICMP/UDP/TCP 契约、适配层、真实 TUN/Wintun 与目标
+  编译用例，记录 Linux 本机（root + `/dev/net/tun`）全部通过的结果，并明确
+  macOS/Windows 原生补跑与手工 Wintun 收发清单；同步登记到 README 与文档索引。
+- P19 发布前 E2E：新增 `scripts/release-e2e.sh`，按“构建 → 冒烟 → 示例拓扑
+  连通 → 产出报告”串起 `release.sh`、`smoke-xplat.sh`、`chaos-drill.sh` 和
+  `e2e-product.sh`，拓扑阶段直接使用发布归档内的 `fwdstack-demo`；报告写入
+  `out/release-e2e/`，并新增 `docs/release-e2e.md` 记录阶段、环境变量和实跑
+  结果。`e2e-product.sh` 新增 `DEMO=` 覆盖，`release.sh` 打包并校验新脚本。
+- W-40 跨平台：Windows Wintun packet-ring 后端（纯 Go syscall，无 cgo）、Android
+  `VpnService` fd 接入与 `ReplaceFD` 生命周期重建、共享
+  `internal/tunio/tundev` 包边界封装、Windows QPC 单调时钟、
+  `-platform-info` 平台差异输出、`scripts/cross-check.sh` 与
+  windows/amd64、android/arm64 CI 矩阵；新增 `docs/PLATFORMS.md`。
+- P15 跨平台发布准备：新增 `scripts/smoke-xplat.sh`（cross-check、平台身份
+  冒烟、Wintun/Android 契约、`-platform-info` 和版本文档一致性），补齐
+  Linux/Windows/Android 平台身份冒烟测试；新增 `docs/INSTALL.md` 和
+  `docs/RELEASE-NOTES-xplat.md`。
+- P16 跨平台契约：`internal/contracts/xplat_forward_test.go` 以 table-driven
+  方式在 linux（10 B virtio-net headroom）与 darwin（无 headroom）两套 target
+  下固定 TCP/UDP 转发语义，覆盖 0 长度包、最大 IPv4 数据报/超长长度字段、
+  远大于 MSS 的流写，以及并发同源端口的交付、分段与重复绑定行为；新增
+  `darwin/arm64` 原生 CI job，并把 darwin 加入 `cross-check.sh`/
+  `smoke-xplat.sh` 的默认交叉目标。
+- P18 ICMP/UDP/TCP 分层冒烟：新增 `TestXplatLayeredForwardingContract`，在
+  linux/darwin 两套 target 下分别固定 ICMP echo reply、UDP 本地交付/出口归属、
+  TCP 握手/流回环各 2 条断言；`scripts/smoke-xplat.sh` 统计每层通过的叶子用例，
+  任一目标任一层的通过数少于 2 即失败。
+- P20 路由查找索引：`internal/route` 的不可变快照增加“前缀长度 → 掩码前缀 →
+  最佳路由”索引，`Lookup` 按实际出现的前缀长度从长到短探测，网关可达性改用
+  同接口直连路由子索引；规则数不超过 4 时保留线性扫描。同机 1024 条规则的
+  单 worker 转发决策从 8.6 µs 降到 104 ns，20 worker 聚合从 2.46 GB/s 提到
+  202 GB/s，仍保持 0 B/op、0 allocs/op。`docs/benchmarks.md` 新增 §13。
+
+### Changed
+
+- P17 性能门禁复校准：在 `main@02dff71` 上复跑 61 项全矩阵、固定单核和
+  20-worker 并行基准，复核 `scripts/smoke-xplat.sh`，并按实测刷新三个
+  `TestPerformanceGate` 的 ns/op 参考值；把 TCP 热路径分配预算从 W-15
+  优化前的 `6,432 B/op / 12 allocs/op` 收紧到 `1,760 B/op / 6 allocs/op`。
+  `docs/benchmarks.md` 新增 §12，记录完整数字、>5% 项的 7 轮复测分析以及
+  xplat smoke 结果。
+- P10 文档迭代：按 README 快速开始完整走通构建/测试、配置校验、发布归档、
+  混沌演练和真实 TUN 三路径验收；新增 `docs/README.md` 文档总索引。
+- `README.md` 能力矩阵补充 P8 转发决策基准与性能回归门禁，并增加「验证报告与
+  基线」入口；已知限制记录 `route.Lookup` 线性扫描在 1024 条规则下的吞吐衰减。
+- `docs/benchmarks.md`、`docs/E2E.md` 补齐基准/验收报告与参考基线入口；
+  FAQ、DEPLOYMENT、TCP-FORWARDING 的状态说明对齐到 P8（0.7.0）。
+- `docs/RELEASE.md`、`README.md`、`docs/README.md` 和 `docs/PLATFORMS.md`
+  接入跨平台安装/冒烟入口；发布归档补充 `cross-check.sh`、`smoke-xplat.sh`
+  和跨平台文档。
+
+## [0.7.0] - 2026-12-12
+
+GA hardening: deterministic fault-injection drills, degradation policy,
+alerting integration points and a release checklist.
+
+### Added
+
+- `internal/chaos`: manual clock, in-memory fault-injecting link and
+  deterministic node-disconnect, network-jitter and disk-full drills.
+- `internal/resilience`: fault-to-action controller with fail-closed,
+  throttle, memory-only and drop-newest policies, idempotent state transitions
+  and recovery hooks.
+- `internal/alert`: transport-neutral alert model, fanout, de-duplication,
+  recorder and structured-trace publisher.
+- `trace.Config.StorageProbe` / `OnStorageError`, `trace.ProbeStorage` and
+  `Tracer.CheckStorage`; ENOSPC now degrades tracing to a memory-only ring
+  instead of preventing startup or blocking the data path.
+- `scripts/chaos-drill.sh`, `docs/CHAOS.md` and `docs/GA-CHECKLIST.md`.
+- CI runs the deterministic chaos drills before packaging.
+
+### Changed
+
+- Release packaging includes the chaos drill script and verifies the P7 docs.
+- `docs/RELEASE.md` checklist now requires chaos drills, staging fault
+  injection and alert integration sign-off.
+- Version bumped to `0.7.0`; source builds report `0.7.0-dev`.
+
+## [0.6.0] - 2026-12-12
+
+Release engineering and end-to-end acceptance for the current library build.
+
+### Added
+
+- `internal/version` with version, commit and build-date ldflags metadata;
+  `fwdstack -version` now prints the full build identity.
+- `VERSION`, `CHANGELOG.md`, `scripts/release.sh` and `docs/RELEASE.md`.
+- Repeatable Linux `tar.gz` release packaging with SHA-256 verification and an
+  unpacked-binary smoke test.
+- `scripts/e2e-product.sh`: one real-TUN acceptance run covering ICMP echo,
+  UDP echo and TCP proxying, with a JSON baseline record.
+- `cmd/fwdstack-demo` now terminates ICMP echo and UDP echo in addition to TCP.
+- `docs/E2E.md` and a committed `docs/e2e-baseline.json`.
+- `internal/config` parse/validate benchmarks and a P5 configuration gate.
+- Minimal GitHub Actions workflow for build, vet, test and packaging smoke.
+
+### Changed
+
+- `docs/benchmarks.md` records the P5 configuration baseline and explains the
+  additional gate.
+- `docs/DEPLOYMENT.md`, `docs/FAQ.md`, `docs/CONFIG.md` and
+  `docs/TCP-FORWARDING.md` were walked through against the actual CLI and fixed
+  where they still described pre-P5 behaviour.
+- `README.md` now documents installation, release artifacts and the three-path
+  acceptance script.
+
+### Fixed
+
+- Stale “no configuration validation entry point” text in
+  `docs/TCP-FORWARDING.md`; configuration validation has been available since
+  P5 via `-check-config`.
+- Deployment and FAQ instructions that referred to source-tree commands without
+  explaining how to use an unpacked release tarball.
+
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- Strict YAML/JSON configuration loading with default merging and aggregated
+  validation (`internal/config`).
+- `fwdstack -config FILE -check-config` and `-print-config`, plus
+  `examples/fwdstack.yaml`.
+- `docs/CONFIG.md` and `docs/PRODUCT-GAPS.md`.
+
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Disconnect, timeout, malformed-packet and retry contract tests.
+- `docs/RELIABILITY.md`.
+
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- Operator documentation: deployment, FAQ, TCP forwarding and product gaps.
+- Native TCP forwarding and configuration references.
+
+## [0.2.0] - 2026-12-12
+
+### Added
+
+- Cross-package benchmarks, TCP connect/payload/buffer scenarios and gVisor
+  comparison placeholder.
+- Executable performance regression gate and a real-TUN TCP proxy demo
+  (`cmd/fwdstack-demo`, `scripts/e2e-tcp-proxy.sh`).
+
+## [0.1.0] - 2026-12-12
+
+### Added
+
+- TUN framing, IPv4/IPv6 parsing, checksums, IPv4 reassembly and routing.
+- ICMP and UDP local termination.
+- Native TCP state machine with retransmission, SACK and connection management.
+- Structured NDJSON tracing.
