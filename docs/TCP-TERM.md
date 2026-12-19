@@ -10,8 +10,9 @@
 `internal/tcpterm/native` 实现 `tcpterm.Stack`，为 `-L/-R` 端口映射和本地 TCP
 终结提供 listener、dialer 和数据通道。它不依赖 gVisor，也不依赖 `forward` 包。
 
-当前工作区中 `forward`、`hostpath`、`portmap`、`cmd` 仍是后续工作包的 stub，因此
-本包是**接口完整、可独立测试**的 TCP 终结层，尚未接入完整 TUN 数据面。
+当前工作区中 `forward`、`portmap` 仍是后续工作包的 stub，`hostpath` 表已实现
+但尚未接入 `forward`，因此本包是**接口完整、可独立测试**的 TCP 终结层，尚未
+接入完整 TUN 数据面。
 
 ## 2. 文件布局
 
@@ -237,7 +238,7 @@ BenchmarkStatsSnapshot-20        5.275 ns/op         0 B/op    0 allocs/op
 
 ## 11. 已知限制与后续工作
 
-- 尚未接入 `forward`/`hostpath`/`portmap` 的完整数据面。
+- 尚未接入 `forward`/`portmap` 的完整数据面（`hostpath` 表已实现，待 `forward` 调用）。
 - 不支持 TCP 时间戳、PAWS、ECN、TFO、keepalive、PMTU 发现和 pacing。
 - SACK 为基础实现，无 DSACK/RACK/PRR；拥塞控制为慢启动 + 线性避免。
 - 每连接一把互斥锁，未做 per-CPU shard；高并发下需基准验证。
