@@ -1418,3 +1418,44 @@ git diff --check
 目标 4 包 `-race` PASS；3 项 fair ECN 基准 3×5 PASS，B/op 与 allocs/op 在 15 个
 样本内稳定为 192/4，合并中位数与范围见 `docs/benchmarks.md` §52；`go test ./... -count=1 -p 1`
 全包 PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
+
+## 7. P60 续记：shaper IPv6 阈值 ECN 跨包/CLI 契约补齐与 3 项包级基准（2026-12-20）
+
+> 追加节：不改既有 §1–§6 与既有 §3.x 编号；§4 关于 `shaper` 不含 ECN 标记的
+> 旧描述已被 §5 的 P59 shaper 阈值 ECN 记录取代。分支 `p60-par-contract`，
+> 基于 `origin/main@4e9b819`；只新增契约测试、包级基准与文档，不改生产代码。
+> main 的 P59-next 已落地 `shaper` 共享队列阈值 `ecn_threshold`（§3.34/§5），
+> 并已有包级 IPv4/IPv6 标记/阻塞 deadline 用例、IPv4 跨包 `Run` + collector
+> 契约和 IPv4 CLI 真实 timer 契约；但 §5 尚未覆盖 IPv6 经
+> `config.Parse` → `queue.Registry` → `*shaper.Shaper` → `forward.Engine.Run`
+> + `clock.VirtualClock` + `stats.Collector` 的端到端阈值标记，也没有 IPv6 CLI
+> `runDataplane` 真实 timer 下按阈值标 CE 的数据面契约。同时
+> `docs/benchmarks.md` 尚无 shaper 阈值 ECN 数字（§47 只覆盖不带 ECN 的
+> shaper，§50/§52 只覆盖 prio/fair ECN）。本轮补齐上述缺口，并把 3 项 shaper
+> ECN 基准追加为 `docs/benchmarks.md` §53（接续现有最大 §52，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestContractShaperECNThresholdIPv6ForwardRunAndStats` | `config.Parse` 双 IPv6 接口/双路由与 `queues[1]`（`kind=shaper`、`limit=4`、`raw.rate=800`、`burst=53b`、`ecn_threshold=2`）→ `shaper.Register` 注册表构造 `*shaper.Shaper` 且实现 `BatchDequeuer` → `forward.New`/`AddInterface`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；49 B IPv6/UDP 包（40 IPv6 + 8 UDP + 1 payload）：空队列即时首包 i01（srcPort 40000）DSCP 46/ECT(0) 在 `count=1 < 2` 保持 ECN 2 立即写出；随后 4 个 FIFO 排队包 a01（40001，DSCP 10/ECT(0)）、b01（40002，DSCP 0/Not-ECT）、c01（40003，DSCP 34/ECT(1)）、d01（40004，DSCP 34/ECT(1)）占满 limit=4；53 B 桶首包后余 4 B，首个 49 B 排队包需 45 B=360 bit → 450 ms，其后每包需 49 B=392 bit → 490 ms，各精确虚拟 deadline 前 1 ns 不写、到达写 1 包，FIFO 依次写出 a01→b01→c01→d01；仅 a01（count=4）与 c01（count=2）命中阈值将 ECT 改写为 CE，b01 保持 Not-ECT 0、d01 在 count=1 保持 ECT(1) 1；5 包均 49 B、TTL=63、IPv6 源/目的地址、DSCP/ECN、IPv6 traffic class ECN 位（第二首部字节 bits 5:4）、UDP 源/目的端口、UDP 校验和与 payload 保持；`Shaper.Stats`、`collector.Snapshot().Queues[1]` 与 `eng.Snapshot().Queues[1]` 均报 5 包/245 B/0 drop/2 `ECNMarks`/0 backlog（Run 前 0 marks/4 backlog/196 B）；取消 + `Close` 后 final backlog 0 且 `pool.Outstanding()==0` |
+| `TestContractDataplaneShaperECNThresholdIPv6Marking` | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`；tun1 挂载 `kind=shaper`、`limit=8`、`rate=800`/`burst=53b`/`ecn_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=shaper,limit=8)` 且 stdout 含 `queues=1`；tun0 注入首包 i01（49 B IPv6/UDP，DSCP 46/ECT(0)）由 tun1 立即写出且 ECN 保持 2；随后 a01（DSCP 10/ECT(0)）、b01（DSCP 0/Not-ECT）、c01（DSCP 34/ECT(1)）、d01（DSCP 34/ECT(1)）四包 FIFO 入队，首个延迟包经真实 egress timer 至少等 300 ms（理论 450 ms，留调度余量）后写出，输出顺序 i01→a01→b01→c01→d01：a01 与 c01 标 CE，b01 保持 0，d01 低于阈值保持 1；5 包均 49 B、TTL=63、IPv6 地址、DSCP/ECN、traffic class ECN 位、UDP 校验和/端口/payload 保持，tun0 无写；SIGTERM 退出 0、stderr 空、stdout 含 `data plane stopped (signal:terminated)` 且两设备关闭 |
+| `BenchmarkShaperECNMarkIPv4` / `BenchmarkShaperECNMarkIPv6` / `BenchmarkShaperECNBelowThreshold` | 新增 3 项 `internal/queue/shaper` shaper 阈值 ECN 包级基准（各 3 轮 × 5 样本，`GOMAXPROCS=1 taskset -c 19 -benchtime=2s -count=5`）：1 Gbit/s + 64 KiB 桶、`Limit=DefaultLimit`，迭代 `now` 步进 1 ms，池化取包/拷贝 64 B 模板/入队/出队/归还；`ecn_threshold=1` 下 IPv4 DSCP 46/ECT(0) 每次命中共享阈值标 CE，合并中位数 **177.5 ns/op**（169.1–187.1，104 B/op、2 allocs/op）；`ecn_threshold=1` 下 IPv6 DSCP 46/ECT(1) 命中共享阈值并由 `markECN` 改写 traffic class 位为 CE，中位数 **186.2 ns/op**（181.2–192.8，104/2）；`ecn_threshold=2` 下单 IPv4 ECT(0) 包 `count=1<2` 保持 2 且 `ECNMarks==0`，中位数 **130.1 ns/op**（119.9–145.3，104/2）；方法与边界见 `docs/benchmarks.md` §53 |
+
+复验命令：
+
+```sh
+go test ./internal/contracts -run '^TestContractShaperECNThresholdIPv6ForwardRunAndStats$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneShaperECNThresholdIPv6Marking$' -count=1 -v
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/contracts ./cmd/fwdstack ./internal/queue/shaper ./internal/forward -count=1
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' -bench '^BenchmarkShaperECN(MarkIPv4|MarkIPv6|BelowThreshold)$' -benchmem -benchtime=2s -count=5
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：2 条新增顶层契约测试 PASS（contracts 0.03 s；CLI 2.21 s，真实延迟符合预期）；
+`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与 `git diff --check` 通过；
+目标 4 包 `-race` PASS；3 项 shaper ECN 基准 3×5 PASS，B/op 与 allocs/op 在 15 个
+样本内稳定为 104/2，合并中位数与范围见 `docs/benchmarks.md` §53；`go test ./... -count=1 -p 1`
+全包 PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
