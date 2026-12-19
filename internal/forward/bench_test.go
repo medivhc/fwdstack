@@ -9,8 +9,11 @@ import (
 	"testing"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/pkt"
+	"github.com/medivhc/fwdstack/internal/queue"
+	"github.com/medivhc/fwdstack/internal/queue/fifo"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/tunio"
 )
@@ -251,3 +254,158 @@ func BenchmarkForwardSendUDP(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkForwardSendUDPIPv6 measures the IPv6 variant of the locally
+// generated UDP reply path: IPv6/UDP header build, mandatory UDPv6 checksum,
+// pool acquisition/copy, IPv6 route lookup, egress write and release.
+func BenchmarkForwardSendUDPIPv6(b *testing.B) {
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("2001:db8:1::/64"), IfIndex: 0}); err != nil {
+		b.Fatalf("routes.Add: %v", err)
+	}
+	pool := pkt.NewPool(65535)
+	eng, err := New(config.Config{}, Dependencies{Routes: routes, Pool: pool})
+	if err != nil {
+		b.Fatalf("forward.New: %v", err)
+	}
+	if err := eng.AddInterface(Interface{
+		ID: 0, Device: &benchSinkDevice{name: "tun0", mtu: 1500},
+		Addrs:   []netip.Prefix{netip.MustParsePrefix("2001:db8:1::1/64")},
+		Forward: true,
+	}); err != nil {
+		b.Fatalf("AddInterface: %v", err)
+	}
+	b.Cleanup(func() { _ = eng.Close(context.Background()) })
+
+	src := netip.MustParseAddrPort("[2001:db8:1::1]:5353")
+	dst := netip.MustParseAddrPort("[2001:db8:1::2]:41000")
+	payload := bytes.Repeat([]byte("p"), 64)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := eng.SendUDP(src, dst, payload); err != nil {
+			b.Fatalf("SendUDP IPv6: %v", err)
+		}
+	}
+}
+
+// BenchmarkForwardIngestUDPWithQueue measures the configured FIFO egress
+// boundary on the synchronous Engine.Ingest path: parse/checksum/stats/route/
+// TTL decrement plus Interface.Queue Enqueue + Dequeue + device write and pool
+// release for each forwarded IPv4/UDP packet.
+func BenchmarkForwardIngestUDPWithQueue(b *testing.B) {
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		b.Fatalf("routes.Add: %v", err)
+	}
+	pool := pkt.NewPool(65535)
+	reg := queue.NewRegistry()
+	if err := fifo.Register(reg); err != nil {
+		b.Fatalf("fifo.Register: %v", err)
+	}
+	q, err := reg.New(queue.Config{Kind: "fifo", Limit: 64, Pool: pool})
+	if err != nil {
+		b.Fatalf("queue.New: %v", err)
+	}
+	eng, err := New(config.Config{}, Dependencies{Routes: routes, Pool: pool, Queues: reg})
+	if err != nil {
+		b.Fatalf("forward.New: %v", err)
+	}
+	if err := eng.AddInterface(Interface{
+		ID: 0, Device: &benchSinkDevice{name: "tun0", mtu: 1500},
+		Addrs:   []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")},
+		Forward: true,
+	}); err != nil {
+		b.Fatalf("AddInterface 0: %v", err)
+	}
+	if err := eng.AddInterface(Interface{
+		ID: 1, Device: &benchSinkDevice{name: "tun1", mtu: 1500},
+		Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")},
+		Queue: q, Forward: true,
+	}); err != nil {
+		b.Fatalf("AddInterface 1: %v", err)
+	}
+	b.Cleanup(func() { _ = eng.Close(context.Background()) })
+	raw, err := buildUDPPacket(
+		netip.MustParseAddrPort("10.0.0.2:40000"),
+		netip.MustParseAddrPort("10.0.1.2:5353"),
+		bytes.Repeat([]byte("f"), 64),
+	)
+	if err != nil {
+		b.Fatalf("buildUDPPacket: %v", err)
+	}
+	runIngestBench(b, eng, pool, raw)
+	if st := q.Stats(); st.BacklogPackets != 0 || st.Packets != uint64(b.N) {
+		b.Fatalf("queue stats after benchmark = %+v, want packets=%d backlog=0", st, b.N)
+	}
+}
+
+func benchICMPv4Echo(src, dst netip.Addr, payload []byte) []byte {
+	msg := make([]byte, 8+len(payload))
+	msg[0] = 8 // echo request
+	binary.BigEndian.PutUint16(msg[4:6], 0x7777)
+	binary.BigEndian.PutUint16(msg[6:8], 1)
+	copy(msg[8:], payload)
+	binary.BigEndian.PutUint16(msg[2:4], ip.Checksum(msg))
+
+	raw := make([]byte, 20+len(msg))
+	raw[0] = 0x45
+	binary.BigEndian.PutUint16(raw[2:4], uint16(len(raw)))
+	raw[8] = 64
+	raw[9] = 1
+	s4, d4 := src.As4(), dst.As4()
+	copy(raw[12:16], s4[:])
+	copy(raw[16:20], d4[:])
+	ip.UpdateChecksum(raw, ip.Info{Version: ip.V4, IHL: 20})
+	copy(raw[20:], msg)
+	return raw
+}
+
+// BenchmarkForwardLocalICMPEcho measures the local ICMPv4 handler path through
+// Engine.Ingest and Engine.Send: parse/checksum/stats -> local ICMP echo handler
+// builds reply -> routed Engine.Send egress write and buffer release.
+func BenchmarkForwardLocalICMPEcho(b *testing.B) {
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.0.0/24"), IfIndex: 0}); err != nil {
+		b.Fatalf("routes.Add: %v", err)
+	}
+	pool := pkt.NewPool(65535)
+	var eng *Engine
+	handler := icmp.NewHandler(icmp.Config{Rate: 1_000_000, Burst: 1_000_000}, icmpTxFunc(func(buf *pkt.Buffer) error {
+		return eng.Send(buf, 0)
+	}))
+	var err error
+	eng, err = New(config.Config{}, Dependencies{Routes: routes, Pool: pool, ICMP: handler})
+	if err != nil {
+		b.Fatalf("forward.New: %v", err)
+	}
+	if err := eng.AddInterface(Interface{
+		ID: 0, Device: &benchSinkDevice{name: "tun0", mtu: 1500},
+		Addrs:   []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")},
+		Forward: true,
+	}); err != nil {
+		b.Fatalf("AddInterface: %v", err)
+	}
+	b.Cleanup(func() { _ = eng.Close(context.Background()) })
+	raw := benchICMPv4Echo(
+		netip.MustParseAddr("10.0.0.2"),
+		netip.MustParseAddr("10.0.0.1"),
+		bytes.Repeat([]byte("i"), 32),
+	)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buf := pooledBenchBuffer(pool, raw)
+		if got := eng.Ingest(0, buf, int64(i+1)); got != VerdictLocal {
+			b.Fatalf("Ingest local ICMP verdict = %v, want VerdictLocal", got)
+		}
+	}
+	b.StopTimer()
+	if got := pool.Outstanding(); got != 0 {
+		b.Fatalf("pool outstanding after local ICMP benchmark = %d, want 0", got)
+	}
+}
+
+type icmpTxFunc func(*pkt.Buffer) error
+
+func (f icmpTxFunc) Send(b *pkt.Buffer) error { return f(b) }

@@ -5,23 +5,21 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
-- P54 token-bucket 出口整形队列：新增 `internal/queue/shaper`，在 P48/P53 的
-  有界 FIFO 与 CLI 自动挂载之上实现确定性字节令牌桶（`kind: shaper`）。
-  `raw.rate` 为必填 bits/s（支持 `bit/s`/`bps`/`kbit`/`mbit`/`gbit` 等后缀，
-  上限 1 Tbit/s），`raw.burst` 为可选桶深字节数（默认 65536，支持
-  `b`/`kb`/`kib`/`mb`/`mib`/`gb`/`gib`，上限 1 GiB）；满队列仍丢新并记
-  `queue_full`，单包大于桶深记 `exceeds_burst`，`nil` 包记 `nil_buffer`；
-  令牌不足时不丢包，`Dequeue` 返回 nil 且 `NextDeadline` 给出凑够队头报文
-  所需令牌的绝对纳秒时刻。令牌以 millibit 整数计量并跨调用保留余数，初始
-  满桶，`Close` 无视令牌排空并归还缓冲池；实现 `BatchDequeuer` 与
-  `NewFactory`/`Register`。`forward.Engine.egressLoop` 改为在队列空闲时按
-  `NextDeadline` 布防注入的 `clock.Timer`，到期唤醒重新出队，使整形在 `Run`
-  路径真实生效，同时保留取消时无视 deadline 的排空行为。CLI 注册 `shaper`
-  工厂；配置校验接受 `fifo`/`shaper`/`tuncake`，`tuncake` 运行时仍为 stub。
-  新增 shaper 包级测试（参数解析/默认值/令牌重填/deadline 精度/丢弃/排空/
-  批量/注册表）、配置→registry 契约、CLI 挂载与非法 raw 启动失败测试，以及
-  virtual clock 下的出口 timer 集成测试；更新 README、CONFIG/DESIGN/FAQ/
-  CONTRACT-MATRIX/TRACE/DEPLOYMENT/RELEASE/api-contract/xplat-smoke 与示例配置。
+- P54 本机 TCP 完整流、IPv6 本地/错误边界与 CLI IPv6 契约及基准：新增
+  `internal/contracts/p54_boundaries_contract_test.go` 与
+  `cmd/fwdstack/ipv6_contract_test.go`，固定本机 TCP 经 `forward.Engine` +
+  `hostpath` + `tcpterm/native` 的完整握手/双向数据/回包路由/FIN→EOF 流程
+  （零 forward drop、池平衡），未分片 IPv6 本地 ICMPv6 echo/UDPv6 交付回包/
+  转发与 `Engine.Send`/`SendUDP` 错误及缓冲所有权边界，以及 `config.Parse`
+  IPv6 接口/路由 → CLI `runDataplane` 的本地回声与转发路径；同时校正 §4 中
+  “CLI 尚未自动挂载 queues[]”的过期表述。新增
+  `BenchmarkForwardSendUDPIPv6`、`BenchmarkForwardIngestUDPWithQueue` 与
+  `BenchmarkForwardLocalICMPEcho`，3×5 合并中位数分别为 412.4 ns/op
+  （240 B/op、4 allocs/op）、352.3 ns/op（128 B/op、3 allocs/op）与
+  8,675 ns/op（约 65,907 B/op、8 allocs/op），记录在
+  `docs/benchmarks.md` §45（相关报告与入口顺延为 §46）；新增
+  `docs/CONTRACT-MATRIX.md` §3.25 并同步 §1/§4、顶部历史、README、
+  docs/README 与索引引用。仅改测试、基准与文档，不改生产代码。
 
 - P53 分片重组与本地终结跨包契约及基准：新增
   `internal/contracts/forward_reassembly_contract_test.go`，固定 3 条 P52-next
@@ -37,7 +35,7 @@ versioning; dates are UTC.
   `BenchmarkForwardIngestIPv4Fragments`/`BenchmarkForwardIngestIPv6Fragments`，
   3×5 合并中位数分别为 1,270 ns/op（832 B/op、12 allocs/op）、1,691 ns/op
   （832 B/op、13 allocs/op）与 1,616 ns/op（856 B/op、13 allocs/op），记录在
-  `docs/benchmarks.md` §43（相关报告与入口顺延为 §44）；新增
+  `docs/benchmarks.md` §43（相关报告与入口现见 §46）；新增
   `docs/CONTRACT-MATRIX.md` §3.24 并同步 §1/§4、顶部历史、README、docs/README
   与 `docs/CONFIG.md` 引用。仅改测试、基准与文档，不改生产代码。
 

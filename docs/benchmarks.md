@@ -69,7 +69,10 @@
 > `BenchmarkDaemonUDPEchoRoundTrip`（§41）；P53 在 `origin/main@175814d` 上为
 > P52-next 的 IPv6 分片重组与分片转发入站路径新增 3 项 3×5 基线：
 > `BenchmarkReassembleIPv6OutOfOrder`、`BenchmarkForwardIngestIPv4Fragments`
-> 与 `BenchmarkForwardIngestIPv6Fragments`（§43），相关报告与入口顺延为 §44。
+> 与 `BenchmarkForwardIngestIPv6Fragments`（§43）；P54 在 `origin/main@b381b88`
+> 上为 IPv6 `SendUDP`、挂载 FIFO 的同步 `Ingest` 与本地 ICMPv4 echo
+> （handler+`Engine.Send`）新增 3 项 3×5 基线，见 §45，相关报告与入口顺延为
+> §46。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4670,7 +4673,76 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
   832/856 B/op、13 allocs/op（`internal/forward`），并检查每轮结束时
   `pool.Outstanding() == 0` 且无非法 verdict。
 
-## 44. 相关报告与入口
+## 45. P54 IPv6 回包、FIFO 挂载入站与本地 ICMP 基准（2026-12-19）
+
+> P54（分支 `p54-par-contract`，基于 `origin/main@b381b88`）只新增契约测试、
+> 基准与文档，不改生产代码。§41 的转发引擎基准覆盖 IPv4/IPv6 `Ingest`、
+> IPv4 `SendUDP` 与 CLI IPv4 UDP echo，§43 覆盖分片入站；本节补 3 项此前
+> 未覆盖的入口基准：IPv6 本地 `SendUDP` 回包、挂载配置 FIFO 队列的同步
+> `Ingest` 出站路径，以及本地 ICMPv4 echo 经 `icmp.Handler` + `Engine.Send`
+> 的完整回包路径。所有基准固定单核、逐项单独执行，不加入现有性能门禁或
+> 改动门禁预算。
+
+### 45.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkForwardSendUDPIPv6` | 路由 `2001:db8:1::/64 → tun0`，接口 `2001:db8:1::1/64` 由丢弃式假 TUN 承载；源 `[2001:db8:1::1]:5353` → 目的 `[2001:db8:1::2]:41000`，64 B payload。每次迭代调用 `Engine.SendUDP`，覆盖 IPv6/UDP 构包、强制 UDPv6 伪首部校验和、`pkt.Pool.Get` 拷贝、IPv6 路由查找、同步设备写与缓冲归还 |
+| `BenchmarkForwardIngestUDPWithQueue` | `queue.NewRegistry` 注册 `fifo` 并以 `Limit=64`、共享 `pkt.Pool` 构造队列，挂载到出接口 tun1；`10.0.1.0/24 → tun1` 路由。每次迭代先池化拷贝 `10.0.0.2:40000 → 10.0.1.2:5353` 的 IPv4/UDP 64 B payload 并 `Engine.Ingest`，预期 `VerdictForward`；覆盖解析/校验和/统计/路由/TTL 递减以及同步 `Enqueue` + `Dequeue` + 设备写；停止后断言队列 `BacklogPackets=0` 且 `Packets==b.N` |
+| `BenchmarkForwardLocalICMPEcho` | 接口 `10.0.0.1/24` 与 `10.0.0.0/24 → tun0` 路由；`icmp.NewHandler` 的 Tx 回调调用 `Engine.Send`（真实验证本地 echo 回包路由）。每次迭代池化拷贝 `10.0.0.2 → 10.0.0.1` 的 IPv4/ICMP echo request（32 B payload，总 60 B）并 `Engine.Ingest`，预期 `VerdictLocal`；覆盖解析/校验和/统计/本地 ICMP 应答构造/`Engine.Send` 出口写与归还，停止后断言 `pool.Outstanding()==0` |
+
+命令（逐项单独运行；固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardSendUDPIPv6$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardIngestUDPWithQueue$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardLocalICMPEcho$' -benchmem -benchtime=2s -count=5
+```
+
+采集在共享开发机上进行，三项基准与重负载测试分开执行；每项共 15 个样本。
+
+### 45.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkForwardSendUDPIPv6` | 410.2 | 412.7 | 413.1 | **412.4 ns/op** | 398.5–420.4 | 240 | 4 |
+| `BenchmarkForwardIngestUDPWithQueue` | 355.0 | 350.3 | 353.0 | **352.3 ns/op** | 346.6–364.5 | 128 | 3 |
+| `BenchmarkForwardLocalICMPEcho` | 8,728 | 8,641 | 8,652 | **8,675 ns/op** | 8,502–9,880 | 65,907 | 8 |
+
+`BenchmarkForwardSendUDPIPv6` 的 B/op 与 allocs/op 在 15 个样本内完全一致
+（240 B/op、4 allocs/op），轮间中位数 410.2–413.1 ns/op、全样本
+398.5–420.4 ns/op，波动约 ±3%。`BenchmarkForwardIngestUDPWithQueue`
+最稳定：合并中位数 352.3 ns/op、128 B/op、3 allocs/op，全样本
+346.6–364.5 ns/op，且每轮均验证队列最终 backlog 为 0、累计入队包数等于
+迭代数。`BenchmarkForwardLocalICMPEcho` 的合并中位数为 8,675 ns/op（样本
+8,502–9,880 ns/op），B/op 在 65,900–65,909 间波动（中位 65,907）而
+allocs/op 恒为 8：回包由 `icmp.Handler` 新建小缓冲，`Engine.Send` 归还时
+`pkt.Pool.Put` 因容量小于池最大包长（65,535 B）会重新分配整块缓冲，因此每次
+迭代约 64 KiB 分配；本轮仅记录基线，不在并行契约分支修改生产代码。
+
+### 45.3 判读与边界
+
+- 三项基准只覆盖已通过契约验证的同步库级路径：IPv6 `SendUDP` 构包/路由/写出、
+  挂载 FIFO 的 IPv4 同步入站出站，以及本地 ICMPv4 echo 的 `Ingest`+`Send`
+  往返；不包含 `Run` 异步 egress owner、CLI daemon/TUN、本地 UDP 交付、
+  TCP 终结、分片重组、conntrack/NAT 或队列满丢弃压力；对应的跨包正确性断言见
+  `docs/CONTRACT-MATRIX.md` §3.25。
+- `BenchmarkForwardIngestUDPWithQueue` 每次迭代同步排空队列，因此该数字包含
+  `Enqueue` 与随后单次 `Dequeue` 的配对开销，不是队列积压或批量出队场景；
+  批量出队见 §38 的 `BenchmarkFIFODequeueBatch`。
+- `BenchmarkForwardLocalICMPEcho` 的 65,907 B/op（约 64 KiB）/8 allocs/op 是当前
+  `icmp.Handler` 新建缓冲 + `pkt.Pool.Put` 重分配行为的真实基线；后续若把
+  handler 输出改为池化缓冲或让池支持小容量缓冲，应重新测量并更新本节，而
+  不应把当前数字作为算法固有成本。
+- 复跑时保持 `GOMAXPROCS=1`、CPU 亲和性与 `-benchtime=2s -count=5`，先确认
+  B/op 与 allocs/op 仍为 240/4（`SendUDPIPv6`）、128/3（`IngestUDPWithQueue`）
+  与约 65,907/8（`LocalICMPEcho`），并检查队列 `BacklogPackets=0` 与
+  `pool.Outstanding()==0`。
+
+## 46. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
