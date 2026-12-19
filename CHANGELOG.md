@@ -7,17 +7,33 @@ versioning; dates are UTC.
 
 ### Added
 
-- P49 运行时基础组件：把 `internal/hostpath`、`internal/stats` 与
-  `internal/clock` 从 stub 落地。`hostpath.New()` 提供并发安全的本地地址前缀、
-  精确 listener 与已终结 TCP 连接匹配表，归一化 v4-mapped 地址，支持重叠前缀
-  与双向连接移除，非法输入忽略，`MatchTCP` 只对 TCP 生效；`stats.Collector`
-  可零值/并发使用，累计全局与按接口计数并聚合 conntrack、NAT、queue、tcpterm
-  快照（map 与队列 Reason 均为副本），uptime 使用可注入的 `clock.Clock`；
-  `SystemClock` 实现基于单调时长的 `WaitUntil`/`NewTimer`（过去截止时间立即
-  返回、可停止/重置），`VirtualClock` 支持确定性 `Advance`、多定时器排序触发、
-  幂等停止/重置与并发安全。新增三个包的单元测试与 hostpath 基准；`forward`
-  尚未创建或驱动这些组件，`conntrack`/`nat`/`portmap`、`queue/tuncake` 与
-  gVisor adapter 仍为 stub。契约见 `docs/CONTRACT-MATRIX.md` §3.18。
+- P49 契约/基准/文档刷新：新增 `internal/contracts/queue_contract_test.go`，
+  用 `TestContractConfigQueuesFeedFIFORegistry` 与
+  `TestContractConfigAndQueueAgreeOnBoundaries` 固定配置 `queues[]` 到
+  `queue.Registry`/`fifo` 的跨包边界：0-based iface、kind 归一化、默认
+  limit 10240 在两层一致、显式 limit 成为运行时硬上限、负 limit 与未知 kind
+  两层都拒绝，以及 `tuncake` 仅配置层可识别而运行时仍返回
+  `ErrUnknownKind`/`ErrNotImplemented`。`internal/queue/fifo/fifo_bench_test.go`
+  新增 `BenchmarkFIFODequeueBatch`；`docs/benchmarks.md` §38 记录三项 FIFO
+  基准 3×5 基线（`BenchmarkFIFOEnqueueDequeue` 115.3 ns/op、
+  `BenchmarkFIFOFullDrop` 118.5 ns/op、`BenchmarkFIFODequeueBatch`
+  4,230 ns/op，相关报告与入口顺延为 §39）。修复 P48 并行合并造成的重复
+  §3.17：FIFO 队列小节改为 §3.18（API 契约保持 §3.17），同步
+  CONFIG/README/CHANGELOG 引用，补回合并时丢失的 P48 FIFO changelog、
+  CONTRACT-MATRIX 矩阵行与索引描述，并更新 `docs/CONTRACT-MATRIX.md` §3.19
+  与 README/docs/README 索引。仅改测试、基准与文档，不改生产代码。
+- P48 FIFO 出口队列与注册表：把 `internal/queue` 从 stub 落地为可用的类型
+  注册表（`Factory`/`Registry`，大小写不敏感与空白归一化，拒绝 nil/空 kind、
+  重复注册与未知 kind，并发 `New`/`Register` 安全），并实现
+  `internal/queue/fifo` 有界 FIFO：按序入队/出队、`Limit=0` 采用默认
+  10240、负数配置返回 `ErrInvalidConfig`、满队列丢新包并归还缓冲池、
+  `DequeueBatch` 最多批量搬运并保持顺序、`NextDeadline` 无定时需求、
+  `Close` 排空归还全部缓冲且幂等、关闭后 `Enqueue` 返回 `ResultClosed` 并
+  消费包。`queue.Config` 新增可选 `Pool` 以支持丢弃/关闭时回收，统计固定
+  接受包/字节、丢弃原因（`queue_full`/`closed`/`nil_buffer`）与 backlog。
+  新增 `internal/queue/queue_test.go`、`internal/queue/fifo/fifo_test.go` 与
+  队列基准，并同步 README/CONFIG/DESIGN/CONTRACT-MATRIX/FAQ；`forward` 尚未
+  接入队列，`tuncake` 适配器仍为 stub。
 - P48 契约/基准/文档刷新：按 `docs/api-contract.md` §8 把进程级端点从 E01–E15
   扩到 E01–E19（总端点 25→29），在 `cmd/fwdstack/api_contract_test.go` 新增
   4 个端点（`-run-for` 负数、`-run-for` 搭配 `-check-config`/`-print-config`、
