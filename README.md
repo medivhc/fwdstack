@@ -519,13 +519,13 @@ sudo ./scripts/release-e2e.sh
 
 | 报告 / 产物 | 内容 |
 |---|---|
-| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29），P39 对 §29 做同机配对复测并补零长度/最大 payload/空缓冲边界（§31），P40 用 §27 的同一组命令复跑数据面全组与 8 个延迟场景，转发/Lookup 因 P37 索引下降 9%～50%、无 >10% 回归（§32），另把网关可达性折进路由索引，带网关转发 -13.6%/-23.0%（§33）；P43 新增同引擎并行会话吞吐与每会话保留内存基准，20 会话共享吞吐 0.64 GB/s、独立引擎 2.79 GB/s，基础内存约 5.8 KiB/会话（§34）；P43 另复验该索引并把前缀掩码移到快照构建时，IPv4 纯 Lookup 降 3.8%～8.1%、网关转发 ±1%、20 worker -4.3%～+0.4%（§35）；P45 数据面中位数门禁基线在 §36 补记（`TestDataPlaneMedianGate` 20 项） |
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29），P39 对 §29 做同机配对复测并补零长度/最大 payload/空缓冲边界（§31），P40 用 §27 的同一组命令复跑数据面全组与 8 个延迟场景，转发/Lookup 因 P37 索引下降 9%～50%、无 >10% 回归（§32），另把网关可达性折进路由索引，带网关转发 -13.6%/-23.0%（§33）；P43 新增同引擎并行会话吞吐与每会话保留内存基准，20 会话共享吞吐 0.64 GB/s、独立引擎 2.79 GB/s，基础内存约 5.8 KiB/会话（§34）；P43 另复验该索引并把前缀掩码移到快照构建时，IPv4 纯 Lookup 降 3.8%～8.1%、网关转发 ±1%、20 worker -4.3%～+0.4%（§35）；P45 数据面中位数门禁基线在 §36 补记（`TestDataPlaneMedianGate` 20 项）；P48 新增 `internal/config` 的 `BenchmarkWrite` 控制面基线（3×5 中位数 131,663 ns/op、167,424 B/op、555 allocs/op，§37，相关报告见 §38） |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
 | [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟，P33 扩到四 target 并补 Packet Too Big/坏长度用例，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径，P38 补 UDP 长度/填充边界用例，P39/P40 复验 11 个顶层用例/208 个 RUN 节点，P40 另记录真实 TUN 三路径通过，FS-iter(A) 把协议矩阵扩到 13 用例/52 叶子、扩展头扩到 12 用例/48 叶子并精确校验（247 个 RUN 节点），P42 再补协议边界与扩展头分片时序到 19/14 用例（76/56 叶子，285 个 RUN 节点），P43 在四 target 上复验同一规模并确认路由索引改动不影响契约，P46 把 IPv4 矩阵/三层/转发契约扩到 linux/darwin/android/windows 四 target（28/24 叶子、351 个 RUN 节点）并新增 Windows 产物身份与契约编译冒烟 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
 | [docs/release-e2e.md](docs/release-e2e.md) + `scripts/release-e2e.sh` | 发布前一键 E2E（构建→冒烟→示例拓扑→报告）的阶段、报告字段与实跑记录 |
-| [docs/api-contract.md](docs/api-contract.md) | P31 核心 API 端点表（15 个 CLI + 10 个库级）、退出码、输出流向与兼容性变更流程 |
+| [docs/api-contract.md](docs/api-contract.md) | P31 核心 API 端点表（P48 扩至 19 个 CLI + 10 个库级 = 29 个端点）、退出码、输出流向与兼容性变更流程 |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 
 本地复跑入口：`go test ./...`（含性能门禁）、`./scripts/chaos-drill.sh`、
@@ -671,7 +671,7 @@ $ fwdstack -nope
 flag provided but not defined: -nope
 ```
 
-完整的端点级契约（15 个 CLI 端点、退出码、stdout/stderr 归属）见
+完整的端点级契约（19 个 CLI 端点、退出码、stdout/stderr 归属）见
 [docs/api-contract.md](docs/api-contract.md)，配置字段见
 [docs/CONFIG.md](docs/CONFIG.md)。
 
@@ -682,7 +682,7 @@ flag provided but not defined: -nope
 | [docs/README.md](docs/README.md) | 文档总索引：入门、运维、设计、验证报告与项目记录 |
 | [docs/INSTALL.md](docs/INSTALL.md) | Linux tar.gz/源码、Windows Wintun、Android VpnService fd 安装与升级 |
 | [docs/CONFIG.md](docs/CONFIG.md) | 配置格式、默认值、校验规则、CLI 与 Go API |
-| [docs/api-contract.md](docs/api-contract.md) | 核心 API 契约：15 个 CLI 端点与 10 个库级端点的退出码、输出流向、配置严格性与兼容规则 |
+| [docs/api-contract.md](docs/api-contract.md) | 核心 API 契约：19 个 CLI 端点与 10 个库级端点的退出码、输出流向、配置严格性与兼容规则 |
 | [docs/CONTRACT-REVIEW.md](docs/CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
 | [docs/PRODUCT-GAPS.md](docs/PRODUCT-GAPS.md) | 阶段 5 产品完成度盘点与本阶段选择 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 部署/运行指南、TUN 与权限、目标启动顺序 |

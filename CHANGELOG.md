@@ -7,6 +7,20 @@ versioning; dates are UTC.
 
 ### Added
 
+- P48 契约/基准/文档刷新：按 `docs/api-contract.md` §8 把进程级端点从 E01–E15
+  扩到 E01–E19（总端点 25→29），在 `cmd/fwdstack/api_contract_test.go` 新增
+  4 个端点（`-run-for` 负数、`-run-for` 搭配 `-check-config`/`-print-config`、
+  无 `-config` 的 `-print-config`），均以缺失配置文件调用证明用法校验先于
+  读取配置，stderr 恰好一行且 stdout 为空。新增
+  `cmd/fwdstack/runtime_contract_test.go` 固定 trace 内存模式不写文件、trace
+  探针失败降级后仍启动/停止且退出 0、CLI 路由 `iface`/`metric`/`gateway`
+  映射到 `route.add` 字段。`bench` 侧新增
+  `internal/config.BenchmarkWrite`（`config.Write` / `-print-config` 3×5：
+  131,663 ns/op、167,424 B/op、555 allocs/op），记录在
+  `docs/benchmarks.md` §37（相关报告顺延为 §38）。同步修正
+  `docs/api-contract.md` §9“E08 拒绝启动”的过期表述，并更新
+  `docs/CONTRACT-MATRIX.md` §3.17、`docs/TRACE.md`、`docs/CONFIG.md` 与
+  README 索引。仅改测试、基准与文档，不改生产代码。
 - P47 契约/基准/文档刷新：在 `cmd/fwdstack/dataplane_contract_test.go` 新增
   5 条 CLI 数据面生命周期契约测试（路由失败先于打开设备、多接口逆序关闭、
   部分启动失败清理、关闭失败仍退出 1 并刷新 trace、上下文取消清理），固定

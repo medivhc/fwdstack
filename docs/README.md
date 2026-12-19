@@ -1,14 +1,17 @@
 # fwdstack 文档索引
 
 > 状态：P10 文档迭代（2026-12-12，0.7.0）；P15 增补跨平台安装与发布说明；
-> P31 增补核心 API 契约（15 个 CLI + 10 个库级端点）；P32 把 IPv6 跨平台
-> 对照矩阵扩到 linux/darwin/android 并补 Android 冒烟；P33 再把矩阵扩到
+> P31 增补核心 API 契约（当时 15 个 CLI + 10 个库级端点，P48 扩至 19 个
+> CLI）；P32 把 IPv6 跨平台对照矩阵扩到 linux/darwin/android 并补 Android
+> 冒烟；P33 再把矩阵扩到
 > linux/darwin/android/windows 四 target、刷新基准，并在 docs/RELEASE.md
 > 汇总功能边界与平台矩阵；P34 在 v1.1 候选冻结后加固 IPv6 扩展头链上限与
 > `/128` 主机路由，并补对应基准；P44 让 CLI 初始化 tracekit 并接管数据面
 > 生命周期（路由/TUN/信号关闭），补 tracekit query 端到端验证；P46 把 IPv4
 > 协议矩阵、三层与 UDP/TCP 转发契约扩到 linux/darwin/android/windows 四
-> target，并补 Windows 产物身份与契约编译冒烟。
+> target，并补 Windows 产物身份与契约编译冒烟；P47 补 CLI 数据面生命周期
+> 失败/关闭契约，P48 扩进程级端点至 E16–E19（共 29 个）并补 trace/路由运行时
+> 契约与 `BenchmarkWrite` 配置序列化基线。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -60,14 +63,14 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15） |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17） |
 
 ## 4. 验证报告与基线
 
 | 报告 / 产物 | 内容 |
 |---|---|
 | [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
-| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29、热路径门禁见 §30，P39 见 §31，P40 数据面全组复跑见 §32，P40 网关索引优化见 §33，P43 同引擎并行会话吞吐与每会话内存见 §34，P43 掩码预计算与矩阵收尾见 §35，P45 数据面中位数门禁基线见 §36 与 bench/datapath_gate_test.go） |
+| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29、热路径门禁见 §30，P39 见 §31，P40 数据面全组复跑见 §32，P40 网关索引优化见 §33，P43 同引擎并行会话吞吐与每会话内存见 §34，P43 掩码预计算与矩阵收尾见 §35，P45 数据面中位数门禁基线见 §36 与 bench/datapath_gate_test.go，P48 配置序列化基准 `BenchmarkWrite` 见 §37，相关报告见 §38） |
 | [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
 | [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
 | [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |

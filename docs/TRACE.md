@@ -112,3 +112,23 @@ jq 'select(.event | startswith("dataplane."))' out/*.ndjson
 脚本会启动一个有界 CLI 生命周期，再用 `tracekit query --event 'dataplane.*'`
 断言 `dataplane.start`、`dataplane.stop` 存在、停止原因为 `run_for_elapsed`，
 且所有生命周期事件共享同一个 trace id。
+
+## 契约测试
+
+不依赖真实 TUN 的 CLI trace 边界：
+
+```sh
+go test ./cmd/fwdstack -run '^TestContractDataplaneTrace' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneRouteFieldMapping$' -count=1 -v
+```
+
+- `TestContractDataplaneTraceMemoryOnly`：`trace_path: "-"` 走内存 ring，
+  不阻塞启动、不写 NDJSON，退出码 0 且 stdout 保留 start/stop 行。
+- `TestContractDataplaneTraceDegradedFallback`：trace 探针失败（例如父路径是
+  普通文件）时降级到内存 ring 继续启动，退出码 0、stderr 为空且不新增文件；
+  降级事件 `trace.degraded` 的底层语义由 `internal/trace` 的
+  `TestDiskFullFallsBackToMemoryOnly` 固定。
+- `TestContractDataplaneRouteFieldMapping`：CLI 路由的 `iface` 名称映射为
+  `route.add` 的 `ifindex`，并保留 `metric` 与可选 `gateway` 字段。
+
+完整矩阵记录见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.17。
