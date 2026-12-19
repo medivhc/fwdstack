@@ -5066,3 +5066,96 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
   ICMP/UDP/TCP 三路径验收与仓库内参考基线。
 - [CHAOS.md](CHAOS.md)：P7 确定性故障演练、降级路径和 staging 注入步骤。
 - [GA-CHECKLIST.md](GA-CHECKLIST.md)：发布前必须复跑的门禁、证据命令与签收表。
+
+## 52. P59 fair 阈值 ECN 共享/单流标记与低于阈值路径基准（2026-12-20）
+
+> 追加节：接续 main 现有最大节号 §51，不改既有 §1–§51 编号或引用。P59
+> （分支 `p59-par-contract`，基于 `origin/main@850767c`）只新增契约测试、
+> 基准与文档，不改生产代码。main 的 P58-next 已为 `internal/queue/shaper` 的
+> flow-fair DRR 队列 `fair` 增加可选 `ecn_threshold`（共享总排队包数阈值）与
+> `flow_ecn_threshold`（DRR 选中 flow 的排队包数阈值），二者均在令牌足够、
+> 成功出队前判断；命中时共享 `markECN` 将 ECT(0)=2/ECT(1)=1 改写为 CE=3 并
+> 同步 `Meta.ECN`、IPv4 重算首部校验和或 IPv6 改写 traffic class ECN 位并保留
+> DSCP，计数计入 `Fair.Stats().ECNMarks`。§48 只覆盖无 ECN 标记的 fair 入出队/
+> DRR/阻塞/NextDeadline，§50 只覆盖 prio ECN；本节为 fair 阈值 ECN 新增 3 项
+> 包级基准：共享阈值命中的 IPv4 ECT(0)、仅 per-flow 阈值命中的 IPv6 ECT(1)，
+> 以及两个阈值均未命中的 IPv4 ECT(0) 对照路径。全部固定单核、逐项执行，不加入
+> `TestHotPathPerformanceGate`、`TestDataPlaneMedianGate`、`TestPerformanceGate`
+> 或任何门禁预算。
+
+### 52.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkFairECNMarkIPv4` | `Limit=queue.DefaultLimit`、共享 `pkt.Pool`、`raw.rate="1gbit"`、`raw.burst="64kb"`、`raw.flows="8"`、`raw.quantum="1500"`、`raw.ecn_threshold="1"`（未设 `flow_ecn_threshold`，默认 0）；计时前用 `testutil.BuildIPv4UDP` 构造 64 B（20 IPv4 + 8 UDP + 36 B payload）模板，TOS 设为 DSCP=46 与 ECT(0)=2 并重算首部校验和。每次迭代把 `now` 推进 1 ms（1 Gbit/s 下重填 125 kB，足以保持满桶）：`Pool.Get` → 拷贝 64 B 模板 → `Len=64`、`Meta.DSCP=46`、`Meta.ECN=2`、`Meta.FlowHash=1` → `Enqueue` → `Dequeue`（共享 `count=1 >= 1`）→ 断言原始首部 TOS 低 2 位与 `Meta.ECN` 均为 CE=3 → `Pool.Put`；循环后断言 `ECNMarks==b.N`。覆盖 fair 共享阈值判断、`markECN` 的 IPv4 解析、TOS 改写、`Meta.ECN` 同步与 `ip.UpdateChecksum` 校验和重算 |
+| `BenchmarkFairECNMarkIPv6` | 与 IPv4 基准相同的 1 Gbit/s + 64 KiB 桶、8 flows、quantum 1500 配置，但 `raw.ecn_threshold="2"`、`raw.flow_ecn_threshold="1"`；64 B 模板为 40 B IPv6 固定首部 + 24 B payload length（next header 59，hop limit 64），traffic class 设为 DSCP=46 与 ECT(1)=1，`Len=64`、`Meta.DSCP=46`、`Meta.ECN=1`、`Meta.FlowHash=1`。每次迭代池化取包、拷贝模板、入队、出队：共享 `count=1 < 2` 不触发共享阈值，但 DRR 选中 flow 的 `f.count=1 >= 1` 触发 per-flow 阈值，断言第二个首部字节 ECN 位（`0x30`）与 `Meta.ECN` 均为 CE=3 并归还池；循环后断言 `ECNMarks==b.N`。覆盖 per-flow 阈值分支的 `shouldMarkECN`、IPv6 `markECN` 位改写与元数据同步（IPv6 无首部校验和） |
+| `BenchmarkFairECNBelowThreshold` | 同 1 Gbit/s + 64 KiB 桶、8 flows、quantum 1500、`raw.ecn_threshold="2"` 与 `raw.flow_ecn_threshold="2"`；复用 64 B IPv4 DSCP=46/ECT(0)=2 模板，每次迭代只入队 1 包并立即 `Dequeue`，出队前共享 `count=1 < 2` 且选中 flow `f.count=1 < 2`，不触发 `markECN`，断言原始 TOS 低 2 位与 `Meta.ECN` 仍为 ECT(0)=2 并归还池；循环后断言 `ECNMarks==0`。覆盖双阈值均未命中时 `Dequeue` 的直接放行路径与每包阈值检查开销 |
+
+命令（固定单核，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkFairECN(MarkIPv4|MarkIPv6|BelowThreshold)$' \
+  -benchmem -benchtime=2s -count=5
+```
+
+上述命令连续执行 3 轮。采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、
+绑定 CPU 19）上进行，3 项基准与重负载测试分开执行；每项共 15 个样本，B/op
+与 allocs/op 在各自 15 个样本内完全一致（192/4）。每包 64 B 远小于 64 KiB 桶，
+模板拷贝与池取还夹具与 §48 `BenchmarkFairEnqueueDequeue` 的 64 B 夹具一致，
+且每次迭代开始队列为空、出队后清空并释放该 flow，因此共享 `count` 与选中 flow
+计数都精确为 1。
+
+### 52.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkFairECNMarkIPv4` | 329.8 | 329.2 | 321.7 | **327.1 ns/op** | 317.8–455.3 | 192 | 4 |
+| `BenchmarkFairECNMarkIPv6` | 335.3 | 332.8 | 335.0 | **335.0 ns/op** | 318.6–465.2 | 192 | 4 |
+| `BenchmarkFairECNBelowThreshold` | 277.0 | 269.3 | 261.0 | **261.8 ns/op** | 257.5–296.0 | 192 | 4 |
+
+`BenchmarkFairECNBelowThreshold` 每次迭代入队 1 个 64 B 包、在共享与 per-flow
+阈值均为 2 时直接出队，合并中位数 261.8 ns/op，与 §48 无 ECN 的
+`BenchmarkFairEnqueueDequeue`（257.6 ns/op、192 B/op、4 allocs/op）仅相差约
+4.2 ns（约 1.6%），对应每包共享/flow 阈值判断开销；B/op 与 allocs/op 保持
+192/4 不变。
+
+`BenchmarkFairECNMarkIPv4` 在共享阈值 1 下每次出队都要经 `markECN`：`ip.Parse`
+解析 IPv4 首部、TOS 低 2 位 ECT(0)=2→CE=3、同步 `Meta.ECN` 并调用
+`ip.UpdateChecksum` 重算首部校验和，合并中位数 327.1 ns/op，较低于阈值路径高
+约 65.3 ns（约 25%），覆盖一次完整 IPv4 ECN 标记与校验和改写。
+`BenchmarkFairECNMarkIPv6` 仅由 per-flow 阈值 1 触发，改写第二个 IPv6 首部字节
+的 ECN 位并同步元数据（无首部校验和），合并中位数 335.0 ns/op，较低于阈值路径
+高约 73.2 ns；与 IPv4 标记相差约 7.9 ns，且三项样本范围均见高值尾部（共享开发
+机调度抖动），不应据此推断 IPv4/IPv6 生产性能排序。三项基准均为 192 B/op、
+4 allocs/op 且在各自 15 个样本内完全一致，说明 `markECN` 的解析、位改写、校验和
+更新与元数据同步均不引入堆分配；分配量与 §48 fair 基线相同（192/4），来自
+`pkt.Pool.Get`、flow map/切片建立与删除及测试断言路径。
+
+### 52.3 判读与边界
+
+- 3 项只覆盖 `internal/queue/shaper` 内 `Fair` 在单包单 flow 生命周期下共享阈值
+  命中（IPv4）、per-flow 阈值命中（IPv6）或双阈值均未命中（IPv4）的直接入出队
+  路径，不含 `config.Parse` → `queue.Registry` 构造、`forward.Engine` 的
+  FlowHash/DSCP/ECN 标注、`forward.Engine.Run` 出口 timer/精确 deadline、CLI
+  `runDataplane` 真实等待/设备写、多包 DRR 调度、快照与
+  `stats.Collector.ECNMarks` 聚合；这些由 `docs/CONTRACT-MATRIX.md` §3.33 与
+  本轮新增 §5（§5 记录 P59 契约与数字，不改既有 §3.33）的契约测试固定。
+- IPv4 基准只验证共享 `ecn_threshold=1` 命中，IPv6 基准把共享阈值设为 2、只让
+  `flow_ecn_threshold=1` 命中；低于阈值基准只走单个有效 IPv4 ECT(0) 包，不验证
+  IPv6 低于阈值路径、共享阈值命中的 IPv6 或 per-flow 阈值命中的 IPv4。多包
+  flow、DRR 轮转中共享计数递减与 per-flow 阈值交替命中、Not-ECT=0/已 CE=3/
+  畸形包不改写、`flow_full`/`flow_table_full`/`exceeds_burst`/`queue_full` 丢弃
+  与关闭排空分别由 `TestFairECNThresholdMarkingIPv4AndIPv6`、
+  `TestFairFlowECNThresholdBlockedAndMalformed`、
+  `TestContractFairECNThresholdForwardRunAndStats` 等用例覆盖。
+- 三项基准均在 `ResetTimer` 前完成队列构造与模板生成，但计时内包含池取还、
+  64 B 模板拷贝、flow map 建立/删除、`ip.Parse`（阈值命中时）与测试断言；不覆盖
+  真实设备写、真实 800 bits/s 低速重填、CLI 进程启动或出口 owner 的调度尾延迟。
+  跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
+  `GOMAXPROCS=1`、`-benchtime=2s` 与 `-count=5`。
+- 本轮不改 `internal/config`、`internal/queue/shaper` 生产代码或 `bench/` 性能
+  门禁；复跑先确认 B/op 与 allocs/op 仍为 192/4，`BenchmarkFairECNMarkIPv4`
+  保持 CE=3 且 `ECNMarks==b.N`，`BenchmarkFairECNMarkIPv6` 保持 CE=3 且
+  `ECNMarks==b.N`，`BenchmarkFairECNBelowThreshold` 保持 ECT(0)=2 且
+  `ECNMarks==0`。

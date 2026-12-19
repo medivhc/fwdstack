@@ -1363,6 +1363,25 @@ git diff --check
 | `TestContractShaperECNThresholdForwardRunAndStats` | `config.Parse` 解析 `queues[1]` `kind=shaper`/`limit=4`/`rate=800`/`burst=35b`/`ecn_threshold=2` → `shaper.Register` 注册表构造 `*shaper.Shaper` 且实现 `BatchDequeuer` → `forward.New`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；首包 ECT(0) 在 `count=1 < 2` 时立即写出不变；4 个 FIFO 排队包（a01 ECT(0) DSCP 10、b01 Not-ECT、c01 ECT(1) DSCP 34、d01 ECT(1) DSCP 34）在虚拟 deadline 270 ms 后首包写出、其后每 310 ms 一包（每个 deadline 前 1 ns 不写、到达写 1 包），仅 a01（count 4）与 c01（count 2）标 CE，b01/d01 保持；写出 TTL=63、DSCP/ECN、IPv4/UDP 校验和与 payload/端口保持；`shaper`/collector/engine 快照均为 5 包/155 B/0 drop/2 ECN marks，取消并 `Close` 后 backlog 0、`pool.Outstanding()==0` |
 | `TestContractDataplaneShaperECNThresholdMarking` | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`；tun1 挂载 `kind=shaper`/`limit=8`/`rate=800`/`burst=35b`/`ecn_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=shaper,limit=8)` 且 stdout 含 `queues=1`；tun0 注入首包 31 B ECT(0) 立即由 tun1 写出不变，随后四包 FIFO 入队，首个延迟包经真实 egress timer 至少等 180 ms（理论 270 ms）后写出，输出顺序 i01/a01/b01/c01/d01，a01 与 c01 在阈值内标 CE、b01 与 d01 不标；5 包均 31 B、TTL=63、IPv4/UDP 校验和与 payload/端口保持，tun0 无写；SIGTERM 退出 0、stderr 空、两设备关闭 |
 | CLI 配置 → shaper 队列挂载 | `TestRunDataplaneMountsShaperQueue` 在 shaper raw 中加入 `ecn_threshold: 4` 并验证挂载成功；`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen` 覆盖 `ecn_threshold` 负值、非整数与超 `limit`，均在打开设备前以 `exit 1`/`stage=queue` 失败且无 `iface.open`/`queue.attach` |
+## 6. P59 fair 阈值 ECN 跨包/CLI 契约补齐与 3 项包级基准（2026-12-20）
+
+> 追加节：不改既有 §1–§4 与既有 §3.x 编号。分支 `p59-par-contract`，基于
+> `origin/main@850767c`；只新增契约测试、包级基准与文档，不改生产代码。
+> main 已合入 P58-next 的 `fair` 阈值 ECN 标记（`ecn_threshold` 共享总包数阈值
+> 与 `flow_ecn_threshold` DRR 选中 flow 阈值，§3.33），并已有包级校验/标记、
+> `forward` 集成、CLI 非法参数与配置→注册表用例，但仍缺少把
+> `config.Parse` → `queue.Registry` 构造 `*shaper.Fair` → `forward.Engine.Run`
+> + `clock.VirtualClock` + `stats.Collector` 串起来的双阈值跨包契约，以及 CLI
+> `runDataplane` 真实 timer 下按阈值标记 CE 的数据面契约；`docs/benchmarks.md`
+> 也没有 `fair` 阈值 ECN 路径数字（§48 只覆盖不带 ECN 标记的 fair 入出队/DRR/
+> 阻塞/deadline，§50 只覆盖 prio ECN）。本轮补齐上述缺口，并把 3 项 fair ECN
+> 基准追加为 `docs/benchmarks.md` §52（接续 main 现有最大 §51，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestContractFairECNThresholdForwardRunAndStats` | `config.Parse` 双接口/双路由与 `queues[1]`（`fair`、`limit=5`、`rate=800`、`burst=35b`、`flows=2`、`quantum=31`、`ecn_threshold=5`、`flow_ecn_threshold=2`）→ `shaper.RegisterFair` 注册表构造 `*shaper.Fair` 且实现 `BatchDequeuer` → `forward.New`/`AddInterface`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；空队列即时首包 flow C（srcPort 40000）DSCP 46/ECT(0) 双阈值均未达（count=1、flow=1）保持 ECN 2 立即写出；随后 flow A（srcPort 40001）入 3 包、flow B（srcPort 40002）入 2 包（共 5 包占满 limit，A1 ECT(0)/A2 ECT(1)/A3 Not-ECT，B1 ECT(1)/B2 ECT(0)），DRR quantum=31 依次在 270 ms 与连续 310 ms 精确 deadline 写出 A1→B1→A2→B2→A3（各 deadline 前 1 ns 不写）：A1 在 (total=5,flow=3) 同时命中两阈值 ECT(0)→CE，B1 在 (4,2) 与 A2 在 (3,2) 仅由 per-flow 阈值命中 ECT(1)→CE，B2 在 (2,1) ECT(0) 保持 2、A3 在 (1,1) Not-ECT 保持 0；6 包均 31 B、TTL=63、DSCP/ECN、IPv4/UDP 校验和与 payload/端口保持；`Fair.Stats`、`collector.Snapshot().Queues[1]` 与 `eng.Snapshot().Queues[1]` 均报 6 包/186 B/0 drop/3 `ECNMarks`/0 backlog（Run 前 0 marks/5 backlog/155 B），取消 + `Close` 后池零泄漏 |
+| `TestContractDataplaneFairECNThresholdMarking` | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`；tun1 挂载 `kind=fair`、`limit=6`、`rate=800`/`burst=35b`/`flows=2`/`quantum=31`/`ecn_threshold=5`/`flow_ecn_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=fair,limit=6)` 且启动行含 `queues=1`；tun0 首包 flow C（srcPort 40000）DSCP 46/ECT(0) 低于双阈值立即从 tun1 写出且 ECN 保持 2，随后 flow A 三包/flow B 两包按 DRR 以 A1/B1/A2/B2/A3（非 FIFO A1/A2/A3/B1/B2）写出：A1 ECT(0)→CE、B1 与 A2 ECT(1)→CE（共享计数低于 5 后仅 per-flow 阈值 2 命中）、B2 ECT(0) 保持 2、A3 Not-ECT 保持 0；首延迟包经真实 timer 至少等 180 ms（理论 270 ms），6 包均 31 B、TTL=63、DSCP/ECN、IPv4/UDP 校验和与 payload/端口保持，tun0 无写；SIGTERM 退出 0、stderr 空、stdout 含 `data plane stopped (signal:terminated)` 且两设备关闭 |
+| `BenchmarkFairECNMarkIPv4` / `BenchmarkFairECNMarkIPv6` / `BenchmarkFairECNBelowThreshold` | 新增 3 项 `internal/queue/shaper` fair ECN 包级基准（各 3 轮 × 5 样本）：1 Gbit/s + 64 KiB 桶、8 flows、quantum 1500，迭代 `now` 步进 1 ms，池化取包/拷贝 64 B 模板/入队/出队/归还并断言 `FlowHash=1`；`ecn_threshold=1` 下 IPv4 DSCP 46/ECT(0) 每次命中共享阈值标 CE，合并中位数 **327.1 ns/op**（192 B/op、4 allocs/op）；`ecn_threshold=2`、`flow_ecn_threshold=1` 下单包 shared count=1<2 但 flow count=1≥1，IPv6 DSCP 46/ECT(1) 经 flow 阈值标 CE，中位数 **335.0 ns/op**（192/4）；`ecn_threshold=2`、`flow_ecn_threshold=2` 下单 IPv4 ECT(0) 包 shared/flow 均 1<2 保持 2 且 `ECNMarks==0`，中位数 **261.8 ns/op**（192/4）；方法与边界见 `docs/benchmarks.md` §52 |
 
 复验命令：
 
@@ -1379,3 +1398,19 @@ git diff --check
 结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与 `git diff --check`
 通过；目标 4 包 `-race` 全 PASS；`go test ./... -count=1 -p 1` 全包 PASS；
 示例配置 `-check-config` 输出 `fwdstack: configuration OK`。
+go test ./internal/contracts -run '^TestContractFairECNThresholdForwardRunAndStats$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneFairECNThresholdMarking$' -count=1 -v
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/contracts ./cmd/fwdstack ./internal/queue/shaper ./internal/forward -count=1
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' -bench '^BenchmarkFairECN(MarkIPv4|MarkIPv6|BelowThreshold)$' -benchmem -benchtime=2s -count=5
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：2 条新增顶层契约测试 PASS（contracts 0.04 s；CLI 1.53 s，真实延迟符合预期）；
+`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与 `git diff --check` 通过；
+目标 4 包 `-race` PASS；3 项 fair ECN 基准 3×5 PASS，B/op 与 allocs/op 在 15 个
+样本内稳定为 192/4，合并中位数与范围见 `docs/benchmarks.md` §52；`go test ./... -count=1 -p 1`
+全包 PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
