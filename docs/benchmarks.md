@@ -78,7 +78,9 @@
 > `NextDeadline` 新增 4 项 3×5 基线（257.6/944.4/5.174/7.537 ns/op），见 §48；
 > P57 在 `origin/main@3f041bd` 上为 `internal/queue/shaper` 多 band 严格优先级
 > 队列 `prio` 的入出队、严格优先级轮转、阻塞出队与 `NextDeadline` 新增 4 项
-> 3×5 基线（165.3/718.6/4.939/7.436 ns/op），见 §49，相关报告与入口顺延为 §50。
+> 3×5 基线（165.3/718.6/4.939/7.436 ns/op），见 §49；P58 在 `origin/main@90087e2`
+> 上为 `internal/queue/shaper` prio 的阈值 ECN 标记新增 3 项 3×5 基线
+> （218.2/221.8/168.7 ns/op），见 §50，相关报告与入口顺延为 §51。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4970,7 +4972,94 @@ map 查找/建立/删除与 DRR deficit/活跃环维护。`pkt.Pool.Get/Put` 与
   112/3、464/12、0/0、0/0，`BenchmarkPrioStrictPriority` 输出顺序仍为
   高/高/低/低，且 `NextDeadline(0)` 仍精确等于 640,000,000 ns。
 
-## 50. 相关报告与入口
+## 50. P58 prio ECN 阈值 IPv4/IPv6 标记与低于阈值路径基准（2026-12-20）
+
+> P58（分支 `p58-par-contract`，基于 `origin/main@90087e2`）只新增契约测试、
+> 基准与文档，不改生产代码。P57-next 已在 `a12dbc1` 为 `internal/queue/shaper`
+> 的 `prio` 队列实现可选 `ecn_threshold` 阈值 ECN 标记（IPv4 更新 TOS 低 2 位
+> 与首部校验和，IPv6 更新 traffic class ECN 位，同步 `Meta.ECN` 并计入
+> `ECNMarks`），但 `docs/benchmarks.md` 没有该路径数字；§49 只覆盖不带 ECN
+> 标记的 prio 入出队、严格优先级轮转、阻塞出队与 `NextDeadline`。本节为
+> `internal/queue/shaper` 的 `prio` 阈值 ECN 路径新增 3 项包级基准：每次出队
+> 1 个 64 B 包并在 `count >= ecn_threshold` 时分别标记 IPv4 ECT(0) 与 IPv6
+> ECT(1) 为 CE，以及每次只有 1 个排队包（`count < ecn_threshold`）时保持
+> ECT(0) 不变的对照路径。所有基准固定单核、逐项执行，不加入
+> `TestHotPathPerformanceGate`、`TestDataPlaneMedianGate`、`TestPerformanceGate`
+> 或任何门禁预算。
+
+### 50.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkPrioECNMarkIPv4` | `Limit=queue.DefaultLimit`、共享 `pkt.Pool`、`raw.rate="1gbit"`、`raw.burst="64kb"`、`raw.bands="2"`、`raw.dscp="46=0"`、`raw.default_band="1"`、`raw.ecn_threshold="1"`；计时前用 `testutil.BuildIPv4UDP` 构造 64 B（20 IPv4 + 8 UDP + 36 B payload）模板，TOS 设为 DSCP=46 与 ECT(0)=2 并重算首部校验和。每次迭代把 `now` 推进 1 ms（1 Gbit/s 下重填 125 kB，足以保持满桶）：`Pool.Get` → 拷贝 64 B 模板 → `Len=64`、`Meta.DSCP=46`、`Meta.ECN=2` → `Enqueue` → `Dequeue`（此时共享 `count=1 >= 1`）→ 断言原始首部 TOS 低 2 位与 `Meta.ECN` 均为 CE=3 → `Pool.Put`；循环后断言 `ECNMarks==b.N`。覆盖 `Prio.Dequeue` 阈值判断、`markPrioECN` 的 IPv4 `ip.Parse`、TOS 改写、`Meta.ECN` 同步与 `ip.UpdateChecksum` 校验和重算 |
+| `BenchmarkPrioECNMarkIPv6` | 与 IPv4 基准相同的 1 Gbit/s + 64 KiB 桶、2 band、`dscp=46=0` 与 `ecn_threshold=1` 配置；64 B 模板为 40 B IPv6 固定首部 + 24 B payload length（next header 59，hop limit 64），traffic class 设为 DSCP=46 与 ECT(1)=1，`Len=64`、`Meta.DSCP=46`、`Meta.ECN=1`。每次迭代池化取包、拷贝模板、入队、出队（`count=1 >= 1`），断言第二个首部字节 ECN 位（`0x30`）与 `Meta.ECN` 均为 CE=3 并归还池；循环后断言 `ECNMarks==b.N`。覆盖 IPv6 分支的 `ip.Parse`、traffic class ECN 位改写与元数据同步（IPv6 无首部校验和） |
+| `BenchmarkPrioECNBelowThreshold` | 同 1 Gbit/s + 64 KiB 桶、2 band、`dscp=46=0`，但 `raw.ecn_threshold="2"`；复用 64 B IPv4 ECT(0)=2 模板，每次迭代只入队 1 包并立即 `Dequeue`，因此出队前共享 `count=1 < 2`、不触发 `markPrioECN`，断言原始 TOS 低 2 位与 `Meta.ECN` 仍为 ECT(0)=2 并归还池；循环后断言 `ECNMarks==0`。覆盖阈值判断为假时 `Dequeue` 的直接放行路径与每包阈值检查开销 |
+
+命令（固定单核，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkPrioECN(MarkIPv4|MarkIPv6|BelowThreshold)$' \
+  -benchmem -benchtime=2s -count=5
+```
+
+上述命令连续执行 3 轮。采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、
+绑定 CPU 19）上进行，3 项基准与重负载测试分开执行；每项共 15 个样本，B/op
+与 allocs/op 在各自 15 个样本内完全一致。每包 64 B 远小于 64 KiB 桶，模板
+拷贝与池取还夹具与 §49 `BenchmarkPrioEnqueueDequeue` 的 64 B 夹具一致，且每次
+迭代开始队列为空、出队后清空，因此 `count` 精确为 1。
+
+### 50.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkPrioECNMarkIPv4` | 213.8 | 221.0 | 220.4 | **218.2 ns/op** | 210.0–226.4 | 112 | 3 |
+| `BenchmarkPrioECNMarkIPv6` | 219.6 | 225.7 | 225.8 | **221.8 ns/op** | 217.3–245.5 | 112 | 3 |
+| `BenchmarkPrioECNBelowThreshold` | 168.1 | 172.5 | 168.6 | **168.7 ns/op** | 163.2–177.0 | 112 | 3 |
+
+`BenchmarkPrioECNBelowThreshold` 每次迭代入队 1 个 64 B 包、在阈值 2 未达到时
+直接出队，合并中位数 168.7 ns/op，与 §49 无 ECN 的
+`BenchmarkPrioEnqueueDequeue`（165.3 ns/op、112 B/op、3 allocs/op）仅相差约
+3.4 ns，对应每包共享计数阈值判断与 64 B 模板拷贝夹具；B/op 与 allocs/op
+保持 112/3 不变。
+
+`BenchmarkPrioECNMarkIPv4` 在阈值 1 下每次出队都要经 `markPrioECN`：`ip.Parse`
+解析 IPv4 首部、TOS 低 2 位 ECT(0)=2→CE=3、同步 `Meta.ECN` 并调用
+`ip.UpdateChecksum` 重算首部校验和，合并中位数 218.2 ns/op，较低于阈值路径高
+49.5 ns（约 29%），覆盖一次完整 IPv4 ECN 标记与校验和改写。`BenchmarkPrioECNMarkIPv6`
+改写第二个 IPv6 首部字节的 ECN 位并同步元数据（无首部校验和），合并中位数
+221.8 ns/op，较低于阈值路径高 53.1 ns；与 IPv4 标记相差 3.6 ns，落在两项样本
+范围重叠与解析路径差异内，不应据此推断 IPv4/IPv6 生产性能排序。三项基准
+均为 112 B/op、3 allocs/op 且在各自 15 个样本内完全一致，说明
+`markPrioECN` 的解析、位改写、校验和更新与元数据同步均不引入堆分配；分配量
+与 §49 prio 基线相同（112/3），来自 `pkt.Pool.Get`、`Prio` 队列切片与测试
+断言路径。
+
+### 50.3 判读与边界
+
+- 3 项只覆盖 `internal/queue/shaper` 内 `Prio` 在共享 `count=1` 时阈值命中
+  （IPv4/IPv6）或未命中（IPv4 阈值 2）的直接入出队路径，不含 `config.Parse`
+  → `queue.Registry` 构造、`forward.Engine` 的 DSCP/ECN 标注、`forward.Engine.Run`
+  出口 timer/精确 deadline、CLI `runDataplane` 真实等待/设备写、快照与
+  `stats.Collector.ECNMarks` 聚合；这些由 `docs/CONTRACT-MATRIX.md` §3.33/§3.34
+  的契约测试固定。
+- IPv4/IPv6 标记基准每次迭代仅 1 个 64 B 包恰好达到阈值 1，不覆盖多 band
+  排队、共享总包数阈值跨 band 递减、Not-ECT=0/已 CE=3/畸形包不改写、
+  `exceeds_burst`/`queue_full` 丢弃或关闭排空；这些分别由
+  `TestPrioECNThresholdMarkingIPv4AndIPv6`、`TestContractPrioECNThresholdForwardRunAndStats`
+  等用例覆盖。低于阈值基准只走单个有效 IPv4 ECT(0) 包，不验证 IPv6 低于阈值
+  路径。
+- 三项基准均在 `ResetTimer` 前完成队列构造与模板生成，但计时内包含池取还、
+  64 B 模板拷贝、`ip.Parse` 与测试断言；不覆盖真实设备写、真实 800 bits/s
+  低速重填、CLI 进程启动或出口 owner 的调度尾延迟。跨主机或共享负载下绝对值
+  会变化，回归对比应使用相同 CPU 亲和性、`GOMAXPROCS=1`、`-benchtime=2s` 与
+  `-count=5`。
+- 本轮不改 `internal/config`、`internal/queue/shaper` 生产代码或 `bench/` 性能
+  门禁；复跑先确认 B/op 与 allocs/op 仍为 112/3，`BenchmarkPrioECNMarkIPv4`
+  保持 CE=3 且 `ECNMarks==b.N`，`BenchmarkPrioECNBelowThreshold` 保持
+  ECT(0)=2 且 `ECNMarks==0`。
+
+## 51. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
