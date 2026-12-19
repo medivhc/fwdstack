@@ -7,6 +7,17 @@ versioning; dates are UTC.
 
 ### Added
 
+- P49 运行时基础组件：把 `internal/hostpath`、`internal/stats` 与
+  `internal/clock` 从 stub 落地。`hostpath.New()` 提供并发安全的本地地址前缀、
+  精确 listener 与已终结 TCP 连接匹配表，归一化 v4-mapped 地址，支持重叠前缀
+  与双向连接移除，非法输入忽略，`MatchTCP` 只对 TCP 生效；`stats.Collector`
+  可零值/并发使用，累计全局与按接口计数并聚合 conntrack、NAT、queue、tcpterm
+  快照（map 与队列 Reason 均为副本），uptime 使用可注入的 `clock.Clock`；
+  `SystemClock` 实现基于单调时长的 `WaitUntil`/`NewTimer`（过去截止时间立即
+  返回、可停止/重置），`VirtualClock` 支持确定性 `Advance`、多定时器排序触发、
+  幂等停止/重置与并发安全。新增三个包的单元测试与 hostpath 基准；`forward`
+  尚未创建或驱动这些组件，`conntrack`/`nat`/`portmap`、`queue/tuncake` 与
+  gVisor adapter 仍为 stub。契约见 `docs/CONTRACT-MATRIX.md` §3.18。
 - P48 契约/基准/文档刷新：按 `docs/api-contract.md` §8 把进程级端点从 E01–E15
   扩到 E01–E19（总端点 25→29），在 `cmd/fwdstack/api_contract_test.go` 新增
   4 个端点（`-run-for` 负数、`-run-for` 搭配 `-check-config`/`-print-config`、

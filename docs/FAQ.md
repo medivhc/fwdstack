@@ -33,10 +33,11 @@ go run ./cmd/fwdstack -version
 ### Q2：`go test ./...` 通过，是否说明整个转发栈可用？
 
 不是。测试覆盖的是已经实现的包（IP、路由、ICMP、UDP、TUN、native TCP、
-配置加载/校验等）。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、
-`stats` 和 gVisor adapter 仍是 stub，有些方法会返回
-`fwdstack: not implemented`，有些会直接 `panic`；`internal/queue` 的 FIFO 与
-注册表已实现并通过包级测试，但尚未接入 `forward`，`queue/tuncake` 仍为 stub。
+配置加载/校验等）。`forward`、`conntrack`、`nat`、`portmap` 和 gVisor
+adapter 仍是 stub，有些方法会返回 `fwdstack: not implemented`，有些会直接
+`panic`；`internal/hostpath`、`internal/stats`、`internal/clock` 与
+`internal/queue/fifo`（含注册表）已实现并通过包级测试，但尚未接入
+`forward`，`queue/tuncake` 仍为 stub。
 
 ### Q3：哪些能力现在可以真正使用？
 
@@ -47,6 +48,9 @@ go run ./cmd/fwdstack -version
 - 数据面生命周期：tracekit 初始化、路由安装、TUN 打开/关闭、信号驱动的优雅退出
 - 出口队列：`internal/queue` 类型注册表与 `internal/queue/fifo` 有界 FIFO
   （尚未接入 `forward`，可在库级直接使用）
+- 本机地址/监听/已终结 TCP 匹配：`internal/hostpath`（尚未接入 `forward`）
+- 运行计数快照：`internal/stats`；可注入单调时钟/定时器：`internal/clock`
+  （均可在库级直接使用，尚未接入 `forward` 或运维端点）
 - 版本/commit/构建时间元数据、tar.gz 发布归档和 SHA-256 校验
 - 真实 TUN 三路径验收：ICMP echo、UDP echo、TCP 代理
 - 转发决策基准（规则规模 × 并发梯度）与 `go test` 内置的性能回归门禁
@@ -280,7 +284,8 @@ cfg.MaxConnsPerListener = 128
 ### Q25：`-L/-R` 配置了但没有监听/转发
 
 当前 `portmap.NewManager(...).Apply` 返回 `ErrNotImplemented`，
-`Status` 会 panic；`forward`/`conntrack`/`nat`/`hostpath` 也都还是 stub。
+`Status` 会 panic；`forward`/`conntrack`/`nat` 也都还是 stub。
+`hostpath` 已提供本地地址/listener/连接匹配表，但尚未接入 `forward`。
 配置示例只描述字段形状和预期语义，不能直接运行。参见
 [TCP-FORWARDING.md](TCP-FORWARDING.md)。
 

@@ -23,8 +23,10 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > P46 把 IPv4 协议矩阵、三层与 UDP/TCP 转发契约扩到
 > linux/darwin/android/windows 四 target，并补 Windows 产物身份与契约编译
 > 冒烟；P48 落地有界 FIFO 出口队列与类型注册表（满队列丢新、关闭排空并
-> 归还缓冲池），为后续转发总装提供可插拔队列实现。
-> 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap` 仍是
+> 归还缓冲池），为后续转发总装提供可插拔队列实现；P49 把 `hostpath`（本地
+> 地址/监听/已终结 TCP 匹配表）、`stats`（运行时快照聚合）与 `clock`
+> （`SystemClock`/`VirtualClock` 定时与等待）从 stub 落地并有包级测试。
+> 但 `forward.Engine`、`conntrack`、`nat`、`portmap` 仍是
 > 只有接口和类型的 stub。**当前版本还不能作为完整的转发守护进程运行，但已经
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
 > 并验证主要故障的降级路径。**
@@ -86,6 +88,9 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
 | 完整转发管线、接口 worker | 未实现 | `internal/forward` |
 | FIFO 出口队列与类型注册表 | 可用（P48；尚未接入 forward） | `internal/queue`、`internal/queue/fifo` |
+| 本机地址/监听/已终结 TCP 匹配 | 可用（P49；尚未接入 forward） | `internal/hostpath` |
+| 运行计数快照聚合 | 可用（P49；尚未接入 forward/指标端点） | `internal/stats` |
+| 可注入单调时钟与定时器 | 可用（P49） | `internal/clock` |
 | tun-cake 队列适配器 | 未实现 | `internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
 | 完整转发 daemon（包转发管线） | 未实现 | `cmd/fwdstack` 只完成生命周期，`internal/forward` 仍是 stub |
@@ -574,6 +579,8 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 
 ### 7.3 可观测性
 
+- **统计快照**：`internal/stats.Collector` 聚合全局/接口计数与
+  conntrack/NAT/queue/tcpterm 快照，但尚未接入 `forward`，也没有 HTTP 指标端点。
 - **trace**：NDJSON 事件，路径由 `trace_path` 指定；磁盘满时降级为内存 ring，
   见 [docs/TRACE.md](docs/TRACE.md)。
 - **告警**：`internal/alert` 提供模型、fanout 和去重；`internal/resilience`
@@ -589,10 +596,11 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
   安装路由、打开 TUN、处理信号并优雅关闭，但不会转发数据包。
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 完整转发快路径（conntrack → NAT → route → queue）尚未接通：
-  `internal/conntrack`、`internal/nat`、`internal/portmap`、`internal/forward`、
-  `internal/hostpath` 目前只有接口与类型，方法返回 `errs.ErrNotImplemented`
-  （部分方法直接 panic）。`internal/queue` 与 `internal/queue/fifo` 已实现
-  有界 FIFO/注册表并通过包级测试，但 `forward` 尚未创建或驱动队列；
+  `internal/conntrack`、`internal/nat`、`internal/portmap`、`internal/forward`
+  目前只有接口与类型，方法返回 `errs.ErrNotImplemented`（部分方法直接
+  panic）。`internal/hostpath`、`internal/stats` 与 `internal/clock` 已实现并
+  通过包级测试，`internal/queue` 与 `internal/queue/fifo` 也已实现有界
+  FIFO/注册表，但 `forward` 尚未创建或驱动这些组件；
   `internal/queue/tuncake` 仍为 stub。
 - `route.Lookup` 已改为不可变快照上的最长前缀索引，并按前缀长度分桶；尚未实现
   每流路由缓存，规则变更仍会重建整份快照。
@@ -732,14 +740,14 @@ internal/conntrack/        连接跟踪（stub）
 internal/nat/              NAT44（stub）
 internal/portmap/          -L/-R 端口映射（stub）
 internal/forward/          转发总装（stub）
-internal/hostpath/         本机地址与本地终结跟踪（stub）
+internal/hostpath/         本机地址与本地终结跟踪（P49，尚未接入 forward）
 internal/queue/            出口队列接口与注册表（FIFO 在 fifo/；tuncake/ 仍为 stub）
-internal/stats/            运行计数快照（stub）
+internal/stats/            运行计数快照聚合（P49，尚未接入 forward）
 internal/trace/            tracekit 封装与磁盘满降级
 internal/alert/            告警模型、fanout、去重与 trace 接入点
 internal/resilience/       故障信号到降级动作/告警的策略层
 internal/chaos/            确定性故障注入链路与演练
-internal/clock/            可注入时钟
+internal/clock/            可注入时钟（SystemClock/VirtualClock）
 internal/errs/             共享哨兵错误
 internal/version/          版本、commit、构建时间元数据
 bench/                     跨包基准与性能门禁

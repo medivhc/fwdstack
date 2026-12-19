@@ -9,8 +9,9 @@
 
 ## 1. 范围与稳定性承诺
 
-fwdstack 目前没有 HTTP 管理端点、指标端点或 gRPC 服务；`stats.Collector` 仍是
-stub。因此“核心 API”指两类已经对调用方可见的接口：
+fwdstack 目前没有 HTTP 管理端点、指标端点或 gRPC 服务；`stats.Collector`
+已可在库级采集快照，但尚未暴露为运维端点。因此“核心 API”指两类已经对调用方
+可见的接口：
 
 1. **进程级端点**：`cmd/fwdstack` 的命令行调用。运维脚本、systemd unit、发布
    验收脚本依赖它的退出码、输出流向和稳定消息。

@@ -336,7 +336,7 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] 节点断连、网络抖动、磁盘满的确定性混沌演练可在 CI 运行。
 - [x] trace 路径可写；启动探针或运行期写失败时降级为内存 ring 并告警。
 - [x] `cmd/fwdstack` 能启动数据面生命周期、处理信号并优雅关闭（trace/路由/TUN）。
-- [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、hostpath、portmap 已实现。
+- [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、portmap 已实现（`hostpath` 表已实现但尚未接入 `forward`）。
 - [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。
 - [ ] 明确 IPv6 只透传、不做 NAT66 的产品限制。
