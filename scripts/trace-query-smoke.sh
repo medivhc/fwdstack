@@ -4,7 +4,7 @@
 #
 # The config has no interfaces, so this needs neither root nor /dev/net/tun.
 # The CLI runs for a bounded duration, then tracekit query selects the
-# dataplane.* events from the NDJSON segments.
+# dataplane.* and udp.* events from the NDJSON segments.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -32,6 +32,7 @@ go run ./cmd/fwdstack -config "$CONFIG" -run-for 200ms >"$OUT/run.log" 2>&1 || {
     exit 1
 }
 grep -q "data plane started" "$OUT/run.log"
+grep -q "forwarding=udp" "$OUT/run.log"
 grep -q "data plane stopped (run_for_elapsed)" "$OUT/run.log"
 
 echo "trace-query-smoke: querying tracekit"
@@ -54,5 +55,15 @@ if [[ "$TRACE_IDS" -ne 1 ]]; then
     echo "trace-query-smoke: lifecycle events span $TRACE_IDS trace ids, want 1" >&2
     exit 1
 fi
+
+echo "trace-query-smoke: querying udp.* events"
+UDP_QUERY=$(go run medivhc/tracekit/cmd/tracekit query --dir "$OUT" --event 'udp.*')
+printf '%s\n' "$UDP_QUERY"
+for want in udp.mux.open udp.mux.close; do
+    if ! grep -q "\"event\":\"$want\"" <<<"$UDP_QUERY"; then
+        echo "trace-query-smoke: missing $want event" >&2
+        exit 1
+    fi
+done
 
 echo "trace-query-smoke: PASS (events in $OUT)"

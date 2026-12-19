@@ -30,8 +30,10 @@
 > （Linux）实跑结果；macOS/Windows 的原生执行由对应 runner 或设备按同一清单补跑。
 >
 > 范围：IP 解析、ICMP、UDP、TCP native 终结、路由查找、TUN/adapter 适配层与
-> 跨平台契约。`forward`、`conntrack`、`nat`、`portmap` 仍是 stub，`hostpath`、
-> `stats`、`clock` 与 `queue/fifo` 尚未接入转发数据面，不在本轮冒烟范围内。
+> 跨平台契约。P51 起 `forward.Engine` 已有基础 IPv4/IPv6 转发并接入
+> `hostpath`/`stats`/`clock`/UDP mux/ICMP；`conntrack`、`nat`、`portmap` 仍是
+> stub，`queue/fifo` 可库级挂载但 CLI 尚未从配置构造，`queue/tuncake` 仍为
+> stub，不属于本轮平台冒烟范围。
 > 完整发布门禁见
 > [release-e2e.md](release-e2e.md)，平台差异见 [PLATFORMS.md](PLATFORMS.md)。
 

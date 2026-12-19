@@ -62,11 +62,13 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 | 阶段 | 事件 | 关键字段 |
 | --- | --- | --- |
 | tracer 建立 | `trace.start` | `path`、`dir`、`persist` |
-| 生命周期开始 | `dataplane.start` | `pid`、`ifaces`、`routes`、`trace_path`、`forwarding=not_assembled` |
+| 生命周期开始 | `dataplane.start` | `pid`、`ifaces`、`routes`、`trace_path`、`forwarding=udp` |
 | 路由安装 | `route.add` | `dst`、`ifindex`、`metric` |
 | 接口打开 | `iface.open` | `iface`、`ifindex`、`mtu`、`addrs`、`forward` |
 | 收到关闭信号 | `dataplane.signal` | `signal` |
+| 引擎启动/运行 | `udp.mux.open`、`udp.endpoint.bind`、`udp.deliver`、`udp.write`、`udp.mux.close` | UDP 本地复用器生命周期与真实报文投递/回包 |
 | 启动失败 | `dataplane.start.error` | `stage`、`error` |
+| 引擎异常返回 | `dataplane.engine.error` | `error` |
 | 接口关闭 | `iface.close` / `iface.close.error` | `iface`、`ifindex`、`error` |
 | 生命周期结束 | `dataplane.stop` | `reason`、`uptime_ms`、`ifaces`、`routes` |
 | tracer 关闭 | `trace.stop` | 无 |
@@ -74,8 +76,15 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 `-run-for <duration>` 只用于诊断/冒烟：到期后以
 `dataplane.stop reason=run_for_elapsed` 退出，不需要外部信号。正常 daemon
 模式等待 `platform.ShutdownSignals()`（Unix/Android 为 `interrupt`、
-`terminated`），收到信号后先关闭接口，再记录 `dataplane.stop`，最后
-`trace.stop` 刷盘。
+`terminated`），收到信号后先关闭接口以解除读循环阻塞，再关闭
+`forward.Engine`/UDP mux，记录 `dataplane.stop`，最后 `trace.stop` 刷盘。
+
+启动时始终创建 UDP mux，因此即使配置没有接口，运行一次有界生命周期后
+`tracekit query --dir <dir> --event 'udp.*'` 也至少能查到
+`udp.mux.open`/`udp.mux.close`。`cmd/fwdstack` 的
+`TestRunDataplaneUDPBusinessPathPersistsTrace` 进一步用脚本化 TUN 注入真实
+IPv4/UDP echo 请求，断言回包校验和/五元组正确且 NDJSON 中同时存在
+`udp.endpoint.bind`、`udp.deliver`、`udp.write`、`udp.endpoint.close`。
 
 ## 查询
 
@@ -109,9 +118,11 @@ jq 'select(.event | startswith("dataplane."))' out/*.ndjson
 ./scripts/trace-query-smoke.sh
 ```
 
-脚本会启动一个有界 CLI 生命周期，再用 `tracekit query --event 'dataplane.*'`
+脚本会启动一个有界 CLI 生命周期，先用 `tracekit query --event 'dataplane.*'`
 断言 `dataplane.start`、`dataplane.stop` 存在、停止原因为 `run_for_elapsed`，
-且所有生命周期事件共享同一个 trace id。
+且所有生命周期事件共享同一个 trace id；再用
+`tracekit query --dir <dir> --event 'udp.*'` 断言 `udp.mux.open` 与
+`udp.mux.close` 落盘。
 
 ## 契约测试
 

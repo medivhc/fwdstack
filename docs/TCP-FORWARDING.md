@@ -9,11 +9,12 @@
 
 | 类型 | 路径 | 当前状态 |
 |---|---|---|
-| 转发 TCP | TUN → IP → conntrack → NAT44 → route → TUN | 未实现（`forward`/`conntrack`/`nat` 为 stub） |
+| 转发 TCP | TUN → IP → conntrack → NAT44 → route → TUN | 部分可用：`forward.Engine` 基础路由转发已实现；conntrack/NAT44 仍为 stub |
 | 本地终结 TCP | TUN → IP → native TCP → 应用 listener/dialer | native 引擎可用，但需要调用方接入 TUN |
 
 native 引擎只处理目的地址属于本机 listener、或本地 `Dial` 发起的 TCP 流。它不负责
-把普通转发流量送到另一个 TUN；这部分要等 `forward.Engine` 落地。
+把普通转发流量送到另一个 TUN；普通转发由 `forward.Engine` 按路由转发（有状态
+NAT 仍待 conntrack/NAT44 落地）。
 
 ## 2. 配置模型（当前 Go 类型）
 

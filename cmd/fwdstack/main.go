@@ -1,10 +1,10 @@
 // Command fwdstack loads, validates and runs the fwdstack data-plane lifecycle.
 //
-// Packet forwarding is not assembled yet, but the command owns the parts a
-// daemon needs before that lands: configuration loading and validation,
-// tracekit initialisation, route installation, TUN interface open/close and
-// signal-driven shutdown. Every phase emits trace events so a start/stop can
-// be audited with tracekit query.
+// The command owns configuration loading and validation, tracekit
+// initialisation, route installation, TUN interface open/close, forwarding
+// engine assembly (UDP mux, ICMP and route-based egress) and signal-driven
+// shutdown. Every phase emits trace events so a start/stop and the UDP packet
+// path can be audited with tracekit query.
 package main
 
 import (
@@ -53,8 +53,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "fwdstack loads and validates YAML configuration. Without a mode flag it")
 		fmt.Fprintln(out, "starts the data-plane lifecycle: it initialises tracekit, installs routes,")
-		fmt.Fprintln(out, "opens configured interfaces and waits for a shutdown signal. Packet")
-		fmt.Fprintln(out, "forwarding is not assembled in this build.")
+		fmt.Fprintln(out, "opens configured interfaces, assembles the forwarding engine (IPv4/IPv6")
+		fmt.Fprintln(out, "route forwarding, UDP mux and ICMP) and waits for a shutdown signal.")
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "flags:")
 		fs.PrintDefaults()
