@@ -5,7 +5,8 @@
 > 矩阵、三层与转发契约扩到 linux/darwin/android/windows 四 target，P51 把
 > `forward.Engine` 基础 IPv4/IPv6 转发、接口读循环、UDP mux/ICMP 与
 > `hostpath`/`stats`/`clock` 接入 CLI 数据面；P52 补齐 IPv6 分片重组并接入
-> `forward.Engine` 入站路径。
+> `forward.Engine` 入站路径，P53 把配置 `queues[]`/`ifaces[].queue` 自动挂载
+> 为 FIFO 出口队列（§3.24）。
 > fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在
@@ -20,12 +21,12 @@
 | `fwdstack -config <file> -check-config` | 可用 | 严格解析 YAML、合并默认值、一次性报告全部校验错误 |
 | `fwdstack -config <file> -print-config` | 可用 | 打印应用默认值后的有效配置 |
 | `fwdstack -version` | 可用 | 输出版本、commit 和构建时间 |
-| `fwdstack -config <file> [-run-for 5s]` | 可用（基础转发） | 初始化 trace、安装路由、打开 TUN、装配 `forward.Engine`（IPv4/IPv6 路由转发、UDP mux、ICMP、统计），等待信号或到期后优雅关闭 |
+| `fwdstack -config <file> [-run-for 5s]` | 可用（基础转发） | 初始化 trace、安装路由、自动挂载配置的 FIFO 出口队列、打开 TUN、装配 `forward.Engine`（IPv4/IPv6 路由转发、UDP mux、ICMP、统计），等待信号或到期后优雅关闭 |
 | `scripts/release.sh` | 可用 | 构建 Linux tar.gz、SHA-256、解包 smoke test |
 | `fwdstack-demo` + 真实 TUN | 可用 | ICMP echo、UDP echo、TCP 代理三路径验收 |
 | 嵌入式 TCP 终结（`internal/tcpterm/native`） | 可用 | 需要调用方完成 TUN 收发和 `Inject` |
 | 完整 IP 转发 / NAT / 端口映射 | 部分 | `forward.Engine` 已实现基础 IPv4/IPv6 路由转发与本地 UDP/ICMP；`conntrack`、`nat`、`portmap` 仍是 stub |
-| 配置文件启动基础转发 daemon | 是（基础） | 生命周期 + 路由转发已接通；NAT44/portmap/CLI `queues[]` 挂载尚未接入 |
+| 配置文件启动基础转发 daemon | 是（基础） | 生命周期 + 路由转发 + 配置 FIFO 出口队列自动挂载已接通；NAT44/portmap 尚未接入 |
 
 因此，当前“部署”主要是：
 
@@ -216,9 +217,9 @@ ip addr show tun0
 ## 6. 目标 daemon 部署形态（NAT/端口映射尚未接入）
 
 > 本节描述完整网关形态。当前二进制已经能加载并校验配置、初始化 trace、
-> 安装路由、打开 TUN、装配 `forward.Engine` 按路由转发 IPv4/IPv6 包、处理
-> 本地 UDP/ICMP 并优雅关闭，但尚未接入 conntrack/NAT44/portmap 与 CLI
-> `queues[]` 挂载；不要把本节 unit 当作完整 NAT 网关或用于生产流量。
+> 安装路由、自动挂载配置的 FIFO 出口队列、打开 TUN、装配 `forward.Engine`
+> 按路由转发 IPv4/IPv6 包、处理本地 UDP/ICMP 并优雅关闭，但尚未接入
+> conntrack/NAT44/portmap；不要把本节 unit 当作完整 NAT 网关或用于生产流量。
 
 ### 6.1 拓扑
 
@@ -342,7 +343,8 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] trace 路径可写；启动探针或运行期写失败时降级为内存 ring 并告警。
 - [x] `cmd/fwdstack` 能启动数据面生命周期、处理信号并优雅关闭（trace/路由/TUN）。
 - [x] `forward.Engine.Ingest/Run`、接口读循环、出口通道、本地 UDP/ICMP 与 `hostpath`/`stats`/`clock` 已接入。
-- [ ] conntrack、NAT44、portmap 与 CLI `queues[]` 运行时挂载已实现。
+- [x] CLI 按 `queues[]`/`ifaces[].queue` 自动挂载 FIFO 出口队列（启动前校验运行时 kind、关闭/失败回收、`queue.attach` trace）。
+- [ ] conntrack、NAT44、portmap 运行时实现。
 - [x] IPv4/IPv6 分片重组与 IPv4 校验和回归测试已覆盖。
 - [ ] 出口 MTU/ICMP 错误路径与真实网卡承载经过压测。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。

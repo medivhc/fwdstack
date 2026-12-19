@@ -42,11 +42,11 @@
 
 | 缺口 | 包/入口 | 影响 |
 |---|---|---|
-| 完整有状态转发（conntrack/NAT/端口映射）、CLI 队列挂载 | `internal/forward`、`internal/conntrack`、`internal/nat`、`internal/portmap`、`cmd/fwdstack` | 基础 IPv4/IPv6 路由转发 daemon 已可用，但 NAT/端口映射与 `queues[]` 自动挂载尚未接入 |
+| 完整有状态转发（conntrack/NAT/端口映射） | `internal/forward`、`internal/conntrack`、`internal/nat`、`internal/portmap` | 基础 IPv4/IPv6 路由转发 daemon 已可用，FIFO 出口队列已可由 CLI 自动挂载；NAT/端口映射尚未接入 |
 | 连接跟踪与 TCP 状态表 | `internal/conntrack` | 仍是 stub，无状态化转发/NAT 基础 |
 | NAT44（SNAT/DNAT） | `internal/nat` | 仍是 stub，不能做地址转换 |
 | `-L/-R` 端口映射 | `internal/portmap` | 配置可写但不生效 |
-| FIFO / tun-cake 队列 | `internal/queue` | FIFO 可用并可挂 `forward.Interface.Queue`，CLI 尚未自动挂载；tun-cake 仍是 stub |
+| FIFO / tun-cake 队列 | `internal/queue` | FIFO 可用，CLI 按 `queues[]`/`ifaces[].queue` 自动挂载到 `forward.Interface.Queue`（P53）；tun-cake 仍是 stub，配置后会在打开设备前失败 |
 | gVisor TCP adapter | `internal/tcpterm/gvisor` | 只有 native TCP 实现 |
 | 完整 NAT 网关启动流程 | `cmd/fwdstack` | `-config` 已启动基础 IPv4/IPv6 转发 daemon；NAT44/portmap 未接入 |
 

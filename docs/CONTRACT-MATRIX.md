@@ -41,14 +41,15 @@
 > TCP 终结/portmap 适配器与 `forward` 总装依赖 → FIFO → `stats` 快照 3 条跨包
 > 边界，并补 4 项包级基准（§3.21）；P51 同步落地 `forward.Engine` 总装与 CLI
 > UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入 `forward.Engine` 入站路径
-> （§3.23）。
+> （§3.23）；P53 把配置 `queues[]`/`ifaces[].queue` 自动挂载为 CLI FIFO 出口
+> 队列并在打开设备前校验运行时 kind（§3.24）。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter 仍是 stub
 > （P51 已在 §3.21 固定其配置映射与显式 `ErrNotImplemented` 边界）；
-> `queue` 类型注册表与 `queue/fifo` 已实现并在 §3.18 固定契约；
-> `hostpath`/`stats`/`clock` 已实现并在 §3.20 固定契约，P51 起已接入
-> `forward` 数据面循环和 CLI 生命周期。
+> `queue` 类型注册表与 `queue/fifo` 已实现并在 §3.18 固定契约，P53 起由 CLI
+> 按配置自动挂载出口队列（§3.24）；`hostpath`/`stats`/`clock` 已实现并在
+> §3.20 固定契约，P51 起已接入 `forward` 数据面循环和 CLI 生命周期。
 
 ## 1. 边界矩阵
 
@@ -73,6 +74,7 @@
 | 链路 → TCP | `tunio.Device` | `tcpterm/native` | 对端消失时 `Read` 返回 `io.EOF`，`Write` 返回错误；非法批次返回 `errBadBuffer` | 既有 `internal/tunio` 契约测试 |
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
 | 出口队列 → 出口 owner/writer | `queue.Registry` / `fifo.FIFO` | `forward`（可经 `Interface.Queue` 挂载）、库级调用方 | FIFO 保序、满队列丢新并归还池；`Close` 排空归还全部缓冲且幂等；关闭后 `Enqueue` 返回 `ResultClosed` 并消费包；`DequeueBatch` 保持顺序；注册表规范化 kind 并拒绝 nil/空/重复/未知 kind | `TestRegistryRegisterAndNew`、`TestRegistryRejectsInvalidRegistrations`、`TestRegistryNewErrors`、`TestFIFOOrderAndStats`、`TestFIFOFullDropsNewestAndRecycles`、`TestFIFOCloseDrainsAndRejects`、`TestFIFODequeueBatch`、`TestFIFORegisterFactory` |
+| CLI 配置 → 出口队列 → 接口挂载 | `config.Parse` `queues[]`/`ifaces[].queue` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | 启动时按 `queues[]`（对该接口权威）与 `ifaces[].queue`（无 `queues[]` 条目时回退）为每个接口至多构造一个 FIFO；默认 limit 10240、显式 limit 成为硬上限并共享 `pkt.Pool`；成功挂载写 `queue.attach(iface,ifindex,kind,limit)` 且启动行含 `queues=N`；配置有效但运行时未知的 kind（如 `tuncake`）在打开设备前以 `exit 1`/`stage=queue` 失败并刷新 `trace.stop`；关闭与部分启动失败回收全部队列缓冲 | `TestRunDataplaneMountsConfiguredQueues`、`TestRunDataplaneQueueFailureBeforeDeviceOpen`、`TestRunDataplaneUDPBusinessPathPersistsTrace` |
 | 配置 → 出口队列 | `config.Parse` `queues[]` | `queue.Registry` / `fifo` | 配置接受的 FIFO 条目可经 `fifo.Register` 构造 `*fifo.FIFO` 与 `BatchDequeuer`；`iface` 保持配置的 0-based 索引；kind 归一化、默认 limit 10240 与负 limit 拒绝在两层一致；显式 limit 是运行时硬上限；配置接受 `tuncake` 名称但仅注册 fifo 的注册表返回 `ErrUnknownKind`，`tuncake.New` 返回 `ErrNotImplemented` | `TestContractConfigQueuesFeedFIFORegistry`、`TestContractConfigAndQueueAgreeOnBoundaries` |
 | 配置 → conntrack/NAT（stub 边界） | `config.Parse` | `conntrack.New` / `nat.New` | 归一化后的 `NAT.Mode`/DNAT proto 映射到 `nat.Config` 的映射模式与协议号；conntrack 超时/桶/开关与 SNAT/DNAT 规则、接口索引、地址与端口逐字段映射；`Tuple.Reverse` 交换源目的地址与端口并保留协议/Zone，`Tuple.IsZero` 区分零值；NAT `Stats` 为零快照；`Table.Create` 与 `nat.RewriteForward`/`RewriteReply` 返回 `ErrNotImplemented`，其余 `Table`/`TCPTracker` 未实现方法 panic `ErrNotImplemented` | `TestContractConfigConntrackNATStayExplicitStubs` |
 | 配置 → TCP 终结/portmap（stub 边界） | `config.Parse` / `config.Default().TCP` | `tcpterm/native.New` / `gvisor.New` / `portmap.NewManager` | `config.Default().TCP` 与 `native.DefaultConfig` 共享 maxConns/recv/send/idle/shutdown 默认值；归一化 congestion 映射到 `gvisor.Config`；配置派生的 native 引擎可构造、空 `Stats` 为零、未注册 tuple `Match=false` 且可关闭；`gvisor.New` 返回 `ErrNotImplemented`；`port_map` 的 L/R 方向、proto、bind 与可选字段映射为 `portmap.Spec`；`portmap.Manager.Apply`/`Close` 返回 `ErrNotImplemented`，`Status` panic | `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` |
@@ -829,8 +831,9 @@ go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1 -v
 结果：`gofmt`/`build`/`vet` 通过；`go test ./... -count=1` 全包 PASS；
 `-race` 通过；`TestDataPlaneMedianGate` 独立运行 PASS；
 `trace-query-smoke.sh` 同时命中 `dataplane.*` 与 `udp.*`。`conntrack`/`nat`/
-`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub，CLI 尚未从 `queues[]`
-自动构造队列，IPv6 分片重组仍未实现。
+`portmap`/`queue/tuncake`/gVisor adapter 当时仍为 stub，CLI 尚未从
+`queues[]` 自动构造队列，IPv6 分片重组仍未实现（后两项已分别由 P52/P53
+补齐）。
 
 ### 3.23 P52 IPv6 分片重组（2026-12-19）
 
@@ -861,14 +864,49 @@ go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1 -v
 结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与
 `go test ./... -count=1` 全包 PASS；`-race ./internal/ip ./internal/forward
 ./internal/contracts` PASS；独立运行 `TestDataPlaneMedianGate` 20 项子用例全部
-PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub，
-CLI 尚未从 `queues[]` 自动构造队列。
+PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub；
+CLI 队列挂载已由 P53 补齐（§3.24）。
+
+### 3.24 P53 CLI 配置队列自动挂载（2026-12-19）
+
+分支 `p53-next`，基于 `origin/main@175814d`；把已实现的 FIFO 出口队列接入
+CLI 数据面。启动时先构造配置队列再打开设备：`queues[]` 条目对对应接口权威，
+没有 `queues[]` 条目的接口回退到 `ifaces[].queue` 简写；默认 limit 10240，
+显式 limit 为该接口硬上限，队列与 `forward.Engine` 共享 `pkt.Pool`。构造或
+挂载失败时关闭已构造队列并回收缓冲；关闭路径同样幂等回收。
+
+| 变更 | 固定行为 |
+|---|---|
+| `cmd/fwdstack/daemon.go` | 注册 `fifo` 工厂，按 `queues[]`/`ifaces[].queue` 构造队列并挂载到 `forward.Interface.Queue`；每个成功挂载的接口写 `queue.attach`（`iface`、`ifindex`、`kind`、`limit`）；启动行新增 `queues=N`；配置有效但运行时未知的 kind（如 `tuncake`）在打开设备前以 `stage=queue` 失败并退出 1，仍写 `dataplane.start.error`/`dataplane.stop`/`trace.stop` |
+| `cmd/fwdstack/queue_wiring_test.go` | 固定 `queues[]` 显式 limit 优先于 `ifaces[].queue` 回退、默认 limit 10240、两条 `queue.attach` 字段与 `queues=2` 启动行；固定 `tuncake` 在 `OpenDevice` 被调用前失败（`stage=queue`、无 `iface.open`/`queue.attach`、trace 仍落盘关闭） |
+| `cmd/fwdstack/udp_dataplane_test.go` | 业务路径用例增加配置 FIFO 挂载：真实 IPv4/UDP echo 回包经挂载队列的 egress 写出，NDJSON 同时含 `queue.attach` 与 `udp.*` 事件 |
+| 文档 | README、FAQ、CONFIG、DESIGN、DEPLOYMENT、RELEASE、TRACE、CONTRACT-MATRIX、benchmarks、api-contract、xplat-smoke、examples 与 CHANGELOG 同步移除“CLI 尚未自动挂载 queues[]”的过期表述，保留 `conntrack`/`nat`/`portmap`/`tuncake` 仍为 stub 的边界 |
+
+复验命令：
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./... -count=1 -p 1
+go test -race ./internal/forward ./cmd/fwdstack ./internal/contracts -count=1
+go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1 -v
+./scripts/trace-query-smoke.sh
+```
+
+结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与
+`go test ./... -count=1 -p 1` 全包 PASS（串行包避免共享机上的 bench 与
+`TestPerformanceGate` 并发干扰；直接并发跑完整包时 `internal/config` 的
+Parse 门禁曾受 bench 抢占瞬时超时，单独与 `-p 1` 复跑均通过）；`-race
+./internal/forward ./cmd/fwdstack ./internal/contracts` PASS；独立运行
+`TestDataPlaneMedianGate` 20 项子用例全部 PASS，`trace-query-smoke.sh` 通过。
+`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
 
 ## 4. 未覆盖边界
 
-- P51 已落地 `forward.Engine` 的解析/重组/本地/转发/路由总顺序与 CLI UDP 数据面（§3.22），P52 补上 IPv6 分片重组入站路径（§3.23）；但 `forward` 的 conntrack/NAT 运行路径仍由 stub 占位，完整的“有状态 NAT + 出口队列 + NAT 后校验和改写”尚无端到端契约。
+- P51 已落地 `forward.Engine` 的解析/重组/本地/转发/路由总顺序与 CLI UDP 数据面（§3.22），P52 补上 IPv6 分片重组入站路径（§3.23），P53 补上 CLI 配置 FIFO 出口队列自动挂载（§3.24）；但 `forward` 的 conntrack/NAT 运行路径仍由 stub 占位，完整的“有状态 NAT + 出口队列 + NAT 后校验和改写”尚无端到端契约。
 - `conntrack`/`nat` 是 stub：§3.21 已固定配置归一化到 typed 规则的映射、`Tuple.Reverse`/`IsZero`、NAT 零 `Stats` 与未实现入口的显式失败，但 NAT 校验和改写、连接表查找/更新/GC 与端口耗尽仍没有可执行契约。
-- `queue/tuncake` 与 CLI `queues[]` 自动挂载尚未实现：FIFO/注册表已可用并有 §3.18 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约，`forward.Interface.Queue` 可挂载库级队列，但 CLI 仍不自动创建或驱动队列，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
+- `queue/tuncake` 适配器尚未实现：FIFO/注册表已可用并有 §3.18 包级契约、§3.19 配置→队列跨包契约、§3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约与 P53 的 CLI 自动挂载契约（§3.24）；tuncake 待公共 facade 且仍返回 `ErrNotImplemented`，配置有效时 CLI 会在打开设备前以 `stage=queue` 失败。
 - `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

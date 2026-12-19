@@ -1,9 +1,9 @@
 # 配置参考与 CLI
 
 > 状态：配置加载、默认值、校验和 `cmd/fwdstack` 数据面生命周期已实现。
-> CLI 会初始化 trace、安装路由、打开配置的 TUN、装配 `forward.Engine`
-> （IPv4/IPv6 基础转发、UDP mux、ICMP）并等待关闭信号；`conntrack`/`nat`/
-> `port_map` 与 CLI `queues[]` 挂载仍未接通。
+> CLI 会初始化 trace、安装路由、按配置自动挂载 FIFO 出口队列、打开配置的
+> TUN、装配 `forward.Engine`（IPv4/IPv6 基础转发、UDP mux、ICMP）并等待关闭
+> 信号；`conntrack`/`nat`/`port_map` 仍未接通，`tuncake` 运行时仍为 stub。
 > P31 起，CLI 与配置库的端点级契约（退出码、输出流向、端点 ID）见
 > [api-contract.md](api-contract.md)；P48 增补 E16–E19 后当前为 29 个端点。
 
@@ -54,11 +54,13 @@ go run ./cmd/fwdstack -config examples/fwdstack.yaml -run-for 5s
 `-run-for` 只与启动模式组合，不能和 `-check-config`/`-print-config` 同用。
 未声明 `ifaces` 时不需要 root 或 `/dev/net/tun`，可用来验证 trace 与生命周期。
 
-数据面已装配 `forward.Engine`：tracekit 初始化、路由表安装、TUN 读写循环、
+数据面已装配 `forward.Engine`：tracekit 初始化、路由表安装、按配置自动构造并
+挂载 FIFO 出口队列（`queues[]` 优先于 `ifaces[].queue`）、TUN 读写循环、
 UDP mux/ICMP、按路由转发 IPv4/IPv6 包、出口投递与统计快照，以及信号驱动的
-优雅关闭。启动行标记 `forwarding=udp`。conntrack/NAT44/portmap 与配置中的
-`queues[]` 运行时挂载尚未接通；本地 UDP endpoint 需通过库级
-`udp.Mux.Bind`/`daemonOptions.BindUDP` 绑定。
+优雅关闭。启动行标记 `forwarding=udp` 与 `queues=N`；每个挂载成功的队列写
+`queue.attach` trace 事件。未实现的运行时队列 kind（如 `tuncake`）在打开设备前
+以 `stage=queue` 失败并退出 1。conntrack/NAT44/portmap 尚未接通；本地 UDP
+endpoint 需通过库级 `udp.Mux.Bind`/`daemonOptions.BindUDP` 绑定。
 
 编译后同样适用：
 
@@ -131,7 +133,7 @@ port_map: []
 | `mtu` | int | 1500 | 0 表示默认；非 0 时必须在 576..65535 |
 | `addrs` | []string | 空 | CIDR 前缀，如 `10.0.0.1/24`、`fd00::1/64` |
 | `forward` | bool | false | 是否允许在该接口转发 |
-| `queue` | string | 空 | 空表示直写；可选 `fifo`、`tuncake` |
+| `queue` | string | 空 | 空表示直写；可选 `fifo`、`tuncake`（CLI 将其作为无 `queues[]` 条目时的 FIFO 回退，默认 limit 10240；`tuncake` 运行时失败） |
 
 ### 4.2 `routes[]`
 
@@ -215,11 +217,14 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 | `limit` | 包数上限；0 表示默认 10240；负数非法 |
 | `raw` | 队列实现私有参数，键不能为空 |
 
-> 注意：`fifo` 已由 `internal/queue/fifo` 实现并可通过 `queue.Registry`
-> 注册并可挂载到 `forward.Interface.Queue`，但 CLI 尚未从 `queues[]` 自动
-> 构造/挂载；`tuncake` 目前只是配置层可识别的
-> 名字，`internal/queue/tuncake` 适配器仍是 stub。配置校验通过不代表运行时
-> 队列已挂载。
+> 注意：CLI 启动时会按 `queues[]` 自动构造 FIFO 队列并挂载到对应接口的
+> `forward.Interface.Queue`；若某接口已有 `queues[]` 条目，则以 `queues[]`
+> 为准，否则回退到 `ifaces[].queue`。`limit` 省略或为 0 时采用默认 10240，
+> 显式值是该接口的硬上限；挂载成功写 `queue.attach`（`iface`、`ifindex`、
+> `kind`、`limit`）并计入启动行 `queues=N`。`tuncake` 目前只是配置层可识别的
+> 名字，运行时注册表只注册 `fifo`，`internal/queue/tuncake` 适配器仍是 stub；
+> 配置校验通过后，含 `tuncake` 的配置会在打开设备前以 `stage=queue` 失败并
+> 退出 1，不会静默回退 FIFO。
 
 ### 4.8 `port_map[]`
 
@@ -268,17 +273,17 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 ## 7. 当前限制
 
 - 基础转发已接通：`fwdstack -config ...` 会启动生命周期（trace、路由、TUN、
-  UDP mux/ICMP、按路由转发 IPv4/IPv6、信号关闭），但 `conntrack`/`nat`/
-  `port_map` 与 `queues[]` 自动挂载仍未接入。
+  UDP mux/ICMP、按路由转发 IPv4/IPv6、信号关闭），并按配置自动挂载 FIFO
+  出口队列；`conntrack`/`nat`/`port_map` 仍未接入。
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
-- `queues` 与 `port_map` 尚未由 CLI 自动接入转发运行时：`internal/queue` 的
-  FIFO 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18）；配置 `queues[]` →
-  FIFO → `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的跨包边界已由
-  P51 固定（§3.21），P51-next 落地 `forward` 真实转发引擎（§3.22），P52 已
-  固定库级 `Interface.Queue` → FIFO → 统计生命周期与配置/路由 → 转发/本地
-  UDP/ICMP、CLI 双接口转发契约（§3.23）；CLI 尚未从 `queues[]` 自动创建并
-  挂载队列，`conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
+- `port_map` 尚未由 CLI 自动接入转发运行时；`queues[]`/`ifaces[].queue` 的
+  FIFO 出口队列已由 CLI 自动构造并挂载（§3.24）。`internal/queue` 的 FIFO
+  与注册表见 `CONTRACT-MATRIX.md` §3.18；配置 `queues[]` → FIFO →
+  `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的跨包边界见 §3.21，
+  `forward` 真实转发引擎见 §3.22，库级 `Interface.Queue` → FIFO → 统计生命
+  周期与配置/路由 → 转发/本地 UDP/ICMP 契约见 §3.23。`conntrack`/`nat`/
+  `port_map`/gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和

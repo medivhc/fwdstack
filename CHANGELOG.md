@@ -5,6 +5,20 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P53 CLI 配置队列自动挂载：`cmd/fwdstack` 启动时按配置构造有界 FIFO 出口
+  队列并挂载到 `forward.Interface.Queue`。`queues[]` 条目对对应接口权威，
+  无显式条目的接口回退到 `ifaces[].queue`；默认 limit 10240，显式 limit 为
+  硬上限，队列与 `forward.Engine` 共享 `pkt.Pool`。成功挂载写 `queue.attach`
+  trace（`iface`/`ifindex`/`kind`/`limit`），启动行新增 `queues=N`；配置有效
+  但运行时未知的队列 kind（如 `tuncake`）在打开设备前以 `stage=queue` 失败并
+  退出 1，启动失败与关闭路径都会回收已构造队列缓冲。新增
+  `cmd/fwdstack/queue_wiring_test.go` 固定优先级/默认 limit/挂载失败边界，并
+  在 UDP echo 业务路径中挂载配置 FIFO 验证真实回包经队列写出。同步更新
+  README、FAQ、CONFIG、DESIGN、DEPLOYMENT、RELEASE、TRACE、CONTRACT-MATRIX
+  （§3.24）、benchmarks、api-contract、xplat-smoke 与示例配置，移除“CLI
+  尚未自动挂载 `queues[]`”的过期表述；`conntrack`/`nat`/`portmap`/
+  `queue/tuncake`/gVisor adapter 仍为后续缺口。
+
 - P52 IPv6 分片重组：`internal/ip` 的 `Reassembler` 在 IPv4 之外支持 IPv6
   Fragment 头（RFC 8200）：`Info` 记录 Fragment 头位置、前驱 Next Header 位置
   与 Fragment Next Header；按 version/src/dst/id/FragNext 建键缓存乱序分片，
@@ -18,8 +32,8 @@ versioning; dates are UTC.
   `forward.Engine` 边界（移除未实现 stub 断言，保留 queues→FIFO→stats 快照
   与深拷贝契约）。README、FAQ、DESIGN、RELEASE、DEPLOYMENT、CONTRACT-MATRIX
   与本节同步移除“IPv6 分片透传不重组”的过期表述，保留“IPv6 不做
-  NAT66/NAT64”的产品限制；`conntrack`/`nat`/`portmap`/CLI `queues[]` 挂载
-  仍为后续缺口。
+  NAT66/NAT64”的产品限制；`conntrack`/`nat`/`portmap` 与 CLI `queues[]` 挂载
+  在 P52 时仍为后续缺口（其中 CLI `queues[]` 挂载已由 P53 补齐）。
 
 - P51 并行边界契约与基准：新增 `internal/contracts/runtime_adapters_contract_test.go`，
   固定 3 条此前未覆盖的跨包边界：配置 → `conntrack`/`nat` 显式 stub

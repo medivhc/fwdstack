@@ -27,6 +27,8 @@ import (
 	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
+	"github.com/medivhc/fwdstack/internal/queue"
+	"github.com/medivhc/fwdstack/internal/queue/fifo"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/trace"
 	"github.com/medivhc/fwdstack/internal/tunio"
@@ -72,6 +74,12 @@ type openedIface struct {
 	name  string
 	index int
 	dev   tunio.Device
+}
+
+type mountedQueue struct {
+	kind  string
+	limit int
+	q     queue.Discipline
 }
 
 // runDataplane owns the CLI data-plane lifecycle. runFor > 0 stops after the
@@ -150,9 +158,11 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		return firstErr
 	}
 	var (
-		engine *forward.Engine
-		udpMux udp.Mux
-		echoWG sync.WaitGroup
+		engine        *forward.Engine
+		udpMux        udp.Mux
+		echoWG        sync.WaitGroup
+		createdQueues []queue.Discipline
+		queuedIfaces  = make(map[int]mountedQueue)
 	)
 	stop := func(reason string, level trace.Level) int {
 		// Close devices first: a blocking TUN read only returns when the
@@ -163,6 +173,14 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = engine.Close(closeCtx)
 			cancel()
+		}
+		// Interface queues are normally closed by Engine.Close; close the
+		// remaining (or partially attached) queues idempotently so startup
+		// failures never leak buffered packets.
+		for _, q := range createdQueues {
+			if q != nil {
+				_ = q.Close()
+			}
 		}
 		if udpMux != nil {
 			_ = udpMux.Close()
@@ -225,6 +243,46 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		}
 	}
 
+	// Build the configured egress queues before opening devices so an
+	// unsupported kind fails startup cleanly without touching the host links.
+	// queues[] entries are authoritative; ifaces[].queue is the shorthand
+	// fallback for an interface without an explicit queues[] entry.
+	pool := pkt.NewPool(65535)
+	registry := queue.NewRegistry()
+	if err := fifo.Register(registry); err != nil {
+		return fail("queue", fmt.Errorf("register fifo queue: %w", err))
+	}
+	addQueue := func(ifIndex int, kind string, limit int, raw map[string]string) error {
+		effective := limit
+		if effective == 0 {
+			effective = queue.DefaultLimit
+		}
+		q, err := registry.New(queue.Config{Kind: kind, Limit: effective, Raw: raw, Pool: pool})
+		if err != nil {
+			return err
+		}
+		createdQueues = append(createdQueues, q)
+		queuedIfaces[ifIndex] = mountedQueue{kind: strings.ToLower(strings.TrimSpace(kind)), limit: effective, q: q}
+		return nil
+	}
+	for i, qc := range cfg.Queues {
+		if err := addQueue(qc.Iface, qc.Kind, qc.Limit, qc.Raw); err != nil {
+			return fail("queue", fmt.Errorf("create queue %d for interface %d: %w", i, qc.Iface, err))
+		}
+	}
+	for i, iface := range cfg.Ifaces {
+		if _, exists := queuedIfaces[i]; exists {
+			continue
+		}
+		kind := strings.TrimSpace(iface.Queue)
+		if kind == "" {
+			continue
+		}
+		if err := addQueue(i, kind, 0, nil); err != nil {
+			return fail("queue", fmt.Errorf("create queue for interface %s: %w", iface.Name, err))
+		}
+	}
+
 	for i, iface := range cfg.Ifaces {
 		mtu := iface.MTU
 		if mtu == 0 {
@@ -257,6 +315,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}, daemonICMPTx{engine: func() *forward.Engine { return enginePtr }})
 	var err error
 	engine, err = forward.New(cfg, forward.Dependencies{
+		Pool:   pool,
 		Routes: routes,
 		UDP:    udpMux,
 		ICMP:   icmpHandler,
@@ -275,15 +334,28 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			}
 			addrs = append(addrs, p)
 		}
-		if err := engine.AddInterface(forward.Interface{
+		mount, hasQueue := queuedIfaces[item.index]
+		iface := forward.Interface{
 			ID:      item.index,
 			Name:    item.name,
 			Device:  item.dev,
 			MTU:     cfg.Ifaces[i].MTU,
 			Addrs:   addrs,
 			Forward: cfg.Ifaces[i].Forward,
-		}); err != nil {
+		}
+		if hasQueue {
+			iface.Queue = mount.q
+		}
+		if err := engine.AddInterface(iface); err != nil {
 			return fail("engine", fmt.Errorf("attach interface %s: %w", item.name, err))
+		}
+		if hasQueue {
+			emit(trace.LevelInfo, "queue.attach",
+				trace.Str("iface", item.name),
+				trace.Int("ifindex", int64(item.index)),
+				trace.Str("kind", mount.kind),
+				trace.Int("limit", int64(mount.limit)),
+			)
 		}
 	}
 	for _, addr := range opts.BindUDP {
@@ -300,8 +372,8 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	runErr := make(chan error, 1)
 	go func() { runErr <- engine.Run(ctx) }()
 
-	fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, trace=%s, forwarding=%s)\n",
-		os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), traceStatus, forwardingMode)
+	fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s, forwarding=%s)\n",
+		os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, forwardingMode)
 
 	signalCh := opts.Signals
 	if signalCh == nil {

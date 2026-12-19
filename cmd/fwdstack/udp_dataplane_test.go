@@ -121,6 +121,7 @@ func TestRunDataplaneUDPBusinessPathPersistsTrace(t *testing.T) {
 		Forward: true,
 	}}
 	cfg.Routes = []config.RouteConfig{{Dst: "10.0.0.0/24", Iface: "tun0"}}
+	cfg.Queues = []config.QueueConfig{{Iface: 0, Kind: "fifo", Limit: 64}}
 
 	dev := newScriptedDevice("tun0")
 	reqSrc := netip.MustParseAddrPort("10.0.0.2:41000")
@@ -180,6 +181,7 @@ func TestRunDataplaneUDPBusinessPathPersistsTrace(t *testing.T) {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 	if got := stdout.String(); !bytes.Contains([]byte(got), []byte("forwarding=udp")) ||
+		!bytes.Contains([]byte(got), []byte("queues=1")) ||
 		!bytes.Contains([]byte(got), []byte("data plane stopped (signal:terminated)")) {
 		t.Fatalf("stdout = %q", got)
 	}
@@ -207,5 +209,8 @@ func TestRunDataplaneUDPBusinessPathPersistsTrace(t *testing.T) {
 	}
 	if allNames["iface.close"] != 1 {
 		t.Fatalf("iface.close = %d, want 1", allNames["iface.close"])
+	}
+	if allNames["queue.attach"] != 1 {
+		t.Fatalf("queue.attach = %d, want 1", allNames["queue.attach"])
 	}
 }

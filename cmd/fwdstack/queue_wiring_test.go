@@ -1,0 +1,193 @@
+package main
+
+// CLI queue wiring contract tests.
+//
+// P53 wires configuration queues[] (and the ifaces[].queue shorthand) into the
+// daemon's forwarding engine. These tests pin the externally visible behavior:
+// each configured FIFO is created once and attached to its interface with the
+// effective limit (default 10240 when omitted), trace records queue.attach,
+// unsupported queue kinds fail startup at stage=queue before any TUN device is
+// opened, and the lifecycle still flushes trace.stop.
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/tunio"
+)
+
+func parseDaemonConfig(t *testing.T, tracePath, body string) config.Config {
+	t.Helper()
+	doc := fmt.Sprintf("trace: true\ntrace_path: %q\n%s", tracePath, body)
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("config.Parse: %v\n%s", err, doc)
+	}
+	return cfg
+}
+
+// TestRunDataplaneMountsConfiguredQueues checks both queue configuration
+// paths: a queues[] entry with an explicit limit is authoritative for its
+// interface, and an interface without a queues[] entry falls back to the
+// ifaces[].queue shorthand with the default limit. Each FIFO is attached once,
+// emitted as queue.attach, and closed cleanly with the engine on shutdown.
+func TestRunDataplaneMountsConfiguredQueues(t *testing.T) {
+	dir := t.TempDir()
+	tracePath := filepath.Join(dir, "trace.ndjson")
+	cfg := parseDaemonConfig(t, tracePath, `
+ifaces:
+  - name: tun0
+    mtu: 1500
+    addrs: [10.0.0.1/24]
+    forward: true
+    queue: fifo
+  - name: tun1
+    mtu: 1500
+    addrs: [10.0.1.1/24]
+    forward: true
+    queue: fifo
+queues:
+  - iface: 0
+    kind: FIFO
+    limit: 3
+`)
+
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var stdout, stderr bytes.Buffer
+	code := runDataplane(context.Background(), cfg, 0, &stdout, &stderr, daemonOptions{
+		Signals: signals,
+		OpenDevice: func(tc tunio.Config) (tunio.Device, error) {
+			return &fakeDevice{name: tc.Name}, nil
+		},
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	for _, want := range []string{
+		"data plane started",
+		"ifaces=2",
+		"queues=2",
+		"forwarding=udp",
+		"data plane stopped (signal:terminated)",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+		}
+	}
+
+	events := queryTraceEvents(t, dir)
+	counts := eventNames(events)
+	if counts["queue.attach"] != 2 {
+		t.Fatalf("queue.attach count = %d, want 2 (all events: %v)", counts["queue.attach"], counts)
+	}
+	type attachKey struct {
+		iface string
+		index string
+		kind  string
+		limit string
+	}
+	got := make(map[string]attachKey)
+	for _, ev := range events {
+		if ev.Name != "queue.attach" {
+			continue
+		}
+		key := fmt.Sprint(ev.KV["iface"])
+		got[key] = attachKey{
+			iface: key,
+			index: fmt.Sprint(ev.KV["ifindex"]),
+			kind:  fmt.Sprint(ev.KV["kind"]),
+			limit: fmt.Sprint(ev.KV["limit"]),
+		}
+	}
+	want := map[string]attachKey{
+		"tun0": {iface: "tun0", index: "0", kind: "fifo", limit: "3"},
+		"tun1": {iface: "tun1", index: "1", kind: "fifo", limit: fmt.Sprint(config.DefaultQueueLimit)},
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Fatalf("queue.attach %s = %+v, want %+v", name, got[name], w)
+		}
+	}
+}
+
+// TestRunDataplaneQueueFailureBeforeDeviceOpen pins the failure boundary for a
+// config-valid but runtime-unavailable queue kind (tuncake is still a stub):
+// startup fails at stage=queue with exit 1 before any TUN device is opened, no
+// queue.attach event is emitted, and trace.stop is still flushed.
+func TestRunDataplaneQueueFailureBeforeDeviceOpen(t *testing.T) {
+	dir := t.TempDir()
+	tracePath := filepath.Join(dir, "trace.ndjson")
+	cfg := parseDaemonConfig(t, tracePath, `
+ifaces:
+  - name: tun0
+    mtu: 1500
+    addrs: [10.0.0.1/24]
+    forward: false
+queues:
+  - iface: 0
+    kind: tuncake
+`)
+
+	openCalls := 0
+	var stdout, stderr bytes.Buffer
+	code := runDataplane(context.Background(), cfg, 0, &stdout, &stderr, daemonOptions{
+		Signals: make(chan os.Signal, 1),
+		OpenDevice: func(tunio.Config) (tunio.Device, error) {
+			openCalls++
+			return nil, fmt.Errorf("device must not be opened before queues build")
+		},
+	})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+	}
+	if openCalls != 0 {
+		t.Fatalf("OpenDevice calls = %d, want 0", openCalls)
+	}
+	if !strings.Contains(stderr.String(), "create queue 0 for interface 0") ||
+		!strings.Contains(stderr.String(), "tuncake") {
+		t.Fatalf("stderr = %q, want queue creation failure for tuncake", stderr.String())
+	}
+	if strings.Contains(stdout.String(), "data plane started") {
+		t.Fatalf("stdout = %q, must not print start line on queue failure", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "data plane stopped (startup_error)") {
+		t.Fatalf("stdout = %q, want startup_error stop line", stdout.String())
+	}
+
+	events := queryTraceEvents(t, dir)
+	counts := eventNames(events)
+	for _, want := range []string{"dataplane.start", "dataplane.start.error", "dataplane.stop", "trace.stop"} {
+		if counts[want] != 1 {
+			t.Fatalf("%s count = %d, want 1 (all events: %v)", want, counts[want], counts)
+		}
+	}
+	if counts["iface.open"] != 0 || counts["queue.attach"] != 0 {
+		t.Fatalf("unexpected iface.open/queue.attach events: %v", counts)
+	}
+	for _, ev := range events {
+		switch ev.Name {
+		case "dataplane.start.error":
+			if ev.KV["stage"] != "queue" {
+				t.Fatalf("startup error stage = %v, want queue", ev.KV["stage"])
+			}
+			if msg, _ := ev.KV["error"].(string); !strings.Contains(msg, "tuncake") {
+				t.Fatalf("startup error = %v, want tuncake detail", ev.KV["error"])
+			}
+		case "dataplane.stop":
+			if ev.KV["reason"] != "startup_error" {
+				t.Fatalf("stop reason = %v, want startup_error", ev.KV["reason"])
+			}
+		}
+	}
+}
