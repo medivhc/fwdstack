@@ -7,18 +7,20 @@ versioning; dates are UTC.
 
 ### Added
 
-- P48 FIFO 出口队列与注册表：把 `internal/queue` 从 stub 落地为可用的类型
-  注册表（`Factory`/`Registry`，大小写不敏感与空白归一化，拒绝 nil/空 kind、
-  重复注册与未知 kind，并发 `New`/`Register` 安全），并实现
-  `internal/queue/fifo` 有界 FIFO：按序入队/出队、`Limit=0` 采用默认
-  10240、负数配置返回 `ErrInvalidConfig`、满队列丢新包并归还缓冲池、
-  `DequeueBatch` 最多批量搬运并保持顺序、`NextDeadline` 无定时需求、
-  `Close` 排空归还全部缓冲且幂等、关闭后 `Enqueue` 返回 `ResultClosed` 并
-  消费包。`queue.Config` 新增可选 `Pool` 以支持丢弃/关闭时回收，统计固定
-  接受包/字节、丢弃原因（`queue_full`/`closed`/`nil_buffer`）与 backlog。
-  新增 `internal/queue/queue_test.go`、`internal/queue/fifo/fifo_test.go` 与
-  队列基准，并同步 README/CONFIG/DESIGN/CONTRACT-MATRIX/FAQ；`forward` 尚未
-  接入队列，`tuncake` 适配器仍为 stub。
+- P48 契约/基准/文档刷新：按 `docs/api-contract.md` §8 把进程级端点从 E01–E15
+  扩到 E01–E19（总端点 25→29），在 `cmd/fwdstack/api_contract_test.go` 新增
+  4 个端点（`-run-for` 负数、`-run-for` 搭配 `-check-config`/`-print-config`、
+  无 `-config` 的 `-print-config`），均以缺失配置文件调用证明用法校验先于
+  读取配置，stderr 恰好一行且 stdout 为空。新增
+  `cmd/fwdstack/runtime_contract_test.go` 固定 trace 内存模式不写文件、trace
+  探针失败降级后仍启动/停止且退出 0、CLI 路由 `iface`/`metric`/`gateway`
+  映射到 `route.add` 字段。`bench` 侧新增
+  `internal/config.BenchmarkWrite`（`config.Write` / `-print-config` 3×5：
+  131,663 ns/op、167,424 B/op、555 allocs/op），记录在
+  `docs/benchmarks.md` §37（相关报告顺延为 §38）。同步修正
+  `docs/api-contract.md` §9“E08 拒绝启动”的过期表述，并更新
+  `docs/CONTRACT-MATRIX.md` §3.17、`docs/TRACE.md`、`docs/CONFIG.md` 与
+  README 索引。仅改测试、基准与文档，不改生产代码。
 - P47 契约/基准/文档刷新：在 `cmd/fwdstack/dataplane_contract_test.go` 新增
   5 条 CLI 数据面生命周期契约测试（路由失败先于打开设备、多接口逆序关闭、
   部分启动失败清理、关闭失败仍退出 1 并刷新 trace、上下文取消清理），固定

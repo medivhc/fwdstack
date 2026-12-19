@@ -225,6 +225,50 @@ func runCoreAPIEndpoint(t *testing.T, valid, invalid, missing, huge, daemon stri
 			code:    2,
 			wantErr: []string{"usage: fwdstack"},
 		},
+		{
+			id:      "E16-negative-run-for",
+			args:    []string{"-config", missing, "-run-for=-1s"},
+			code:    2,
+			wantErr: []string{"fwdstack: -run-for must be >= 0"},
+			verify: func(t *testing.T, _, stderr string) {
+				if stderr != "fwdstack: -run-for must be >= 0\n" {
+					t.Fatalf("stderr = %q, want single-line range error", stderr)
+				}
+			},
+		},
+		{
+			id:      "E17-run-for-with-check-config",
+			args:    []string{"-config", missing, "-run-for=1s", "-check-config"},
+			code:    2,
+			wantErr: []string{"fwdstack: -run-for is only valid when starting the data plane"},
+			verify: func(t *testing.T, _, stderr string) {
+				if stderr != "fwdstack: -run-for is only valid when starting the data plane\n" {
+					t.Fatalf("stderr = %q, want single-line mode error", stderr)
+				}
+			},
+		},
+		{
+			id:      "E18-run-for-with-print-config",
+			args:    []string{"-config", missing, "-run-for=1s", "-print-config"},
+			code:    2,
+			wantErr: []string{"fwdstack: -run-for is only valid when starting the data plane"},
+			verify: func(t *testing.T, _, stderr string) {
+				if stderr != "fwdstack: -run-for is only valid when starting the data plane\n" {
+					t.Fatalf("stderr = %q, want single-line mode error", stderr)
+				}
+			},
+		},
+		{
+			id:      "E19-print-config-requires-config",
+			args:    []string{"-print-config"},
+			code:    2,
+			wantErr: []string{"fwdstack: -config is required with -check-config or -print-config"},
+			verify: func(t *testing.T, _, stderr string) {
+				if stderr != "fwdstack: -config is required with -check-config or -print-config\n" {
+					t.Fatalf("stderr = %q, want single-line missing-config error", stderr)
+				}
+			},
+		},
 	}
 }
 
@@ -266,8 +310,8 @@ tcp:
 	}
 
 	endpoints := runCoreAPIEndpoint(t, valid, invalid, missing, huge, daemon)
-	if len(endpoints) < 10 {
-		t.Fatalf("CLI endpoint inventory = %d, want at least 10", len(endpoints))
+	if len(endpoints) != 19 {
+		t.Fatalf("CLI endpoint inventory = %d, want 19", len(endpoints))
 	}
 
 	seen := map[string]bool{}

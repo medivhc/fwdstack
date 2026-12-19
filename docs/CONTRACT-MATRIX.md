@@ -8,7 +8,8 @@
 > 对照用例，并要求两侧签名逐字节一致；P22 增补 IPv6 三层 xplat 契约，覆盖
 > ICMPv6/UDPv6/TCPv6 的伪首部校验和与镜像五元组；P30 增补 IPv6 跨平台对照
 > 矩阵，把 §3.3 的签名比对扩展到 ICMPv6/UDPv6/TCPv6；P31 增补核心 API 契约，
-> 固定 15 个 CLI 端点与 10 个库级端点的退出码、输出流向与配置严格性；P32 把
+> 固定当时的 15 个 CLI 端点与 10 个库级端点的退出码、输出流向与配置严格性
+> （P48 扩至 19 个 CLI，见 §3.17）；P32 把
 > IPv6 对照矩阵扩到 linux/darwin/android 三套 target，并补 UDPv6 零校验和与
 > TCPv6 坏校验和拒绝用例；P33 把 IPv6 三条套件的 target 扩到
 > linux/darwin/android/windows 四套，补 ICMPv6 packet-too-big 与 UDPv6 坏长度
@@ -30,8 +31,8 @@
 > （28 叶子）、IPv4 三层 24 叶子、UDP/TCP 转发与并发契约均在四侧执行并保持
 > 签名一致（§3.15）；P47 补齐 CLI 数据面生命周期失败/关闭边界契约，固定
 > 路由失败先于开设备、部分启动逆序清理、关闭失败仍退出 1 并刷新 trace 与上下文
-> 取消清理（§3.16）；P48 落地有界 FIFO 出口队列与类型注册表，固定缓冲消费、
-> 满队列丢新、关闭排空、批量出队和 kind 解析契约（§3.17）。
+> 取消清理（§3.16）；P48 把进程级 API 端点扩到 E16–E19（共 29 个端点），并补
+> trace 内存/降级回退与路由字段映射契约（§3.17）。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`clock`、`stats`、
@@ -60,9 +61,9 @@
 | 链路 → TCP | `tunio.Device` | `tcpterm/native` | 对端消失时 `Read` 返回 `io.EOF`，`Write` 返回错误；非法批次返回 `errBadBuffer` | 既有 `internal/tunio` 契约测试 |
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
 | 故障 → 告警 → trace | `resilience.Controller` | `alert.Deduper` → `alert.TracePublisher` → `trace.Tracer` | 一次状态迁移只产生一个事件；raised 是 error 级、cleared 是 info 级；去重窗口不得吞掉恢复告警 | `TestContractFaultRecoveryReachesTrace`、`TestContractAlertDeduperKeepsTransitionsDistinct` |
-| CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 25 个端点（E01–E15、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
+| CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 29 个端点（E01–E19、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；`-run-for` 范围与模式组合、`-print-config` 缺参均为退出码 2；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
 | CLI 数据面生命周期 → 运维/冒烟 | `cmd/fwdstack` `runDataplane` | 运维脚本、systemd、release smoke | 路由错误在打开设备前退出 1 并记录 `stage=route`；第 N 个接口打开失败时按逆序关闭已打开接口；关闭失败仍继续关闭全部接口、stderr 报错并退出 1，但保留 stop 行与 `trace.stop`；上下文取消以 `context_done` 退出并关闭设备 | `TestContractDataplaneRouteFailureBeforeDeviceOpen`、`TestContractDataplaneMultiInterfaceReverseCloseOrder`、`TestContractDataplanePartialStartupFailureClosesOpenedInReverse`、`TestContractDataplaneCloseFailureStillStopsAndExitsOne`、`TestContractDataplaneContextCancellationClosesDevice` |
-| 出口队列 → 出口 owner/writer | `queue.Registry` / `fifo.FIFO` | `forward`（待总装）、库级调用方 | FIFO 保序、满队列丢新并归还池；`Close` 排空归还全部缓冲且幂等；关闭后 `Enqueue` 返回 `ResultClosed` 并消费包；`DequeueBatch` 保持顺序；注册表规范化 kind 并拒绝 nil/空/重复/未知 kind | `TestRegistryRegisterAndNew`、`TestRegistryRejectsInvalidRegistrations`、`TestRegistryNewErrors`、`TestFIFOOrderAndStats`、`TestFIFOFullDropsNewestAndRecycles`、`TestFIFOCloseDrainsAndRejects`、`TestFIFODequeueBatch`、`TestFIFORegisterFactory` |
+| CLI trace 配置 → 运维/排障 | `config.Trace/TracePath` → `trace.New` / `tracekit query` | 运维脚本、release smoke、tracekit query | `trace_path: "-"` 时内存模式不写任何文件、退出 0 且 stdout 报 `trace=-`；trace 探针失败时降级继续启动（退出 0、stderr 空、不留文件）；`trace: true` 时 `route.add` 记录 `iface` 名称解析后的 `ifindex`、`metric` 与可选 `gateway` | `TestContractDataplaneTraceMemoryOnly`、`TestContractDataplaneTraceDegradedFallback`、`TestContractDataplaneRouteFieldMapping` |
 | 故障 → 告警 | `resilience.Controller` | `alert.Publisher` | 每个故障迁移只发一次告警和 hook；恢复发送 Info；重复 raise 幂等 | 既有 `internal/resilience`、`internal/alert` 用例 |
 | trace 落盘失败 → 告警 | `trace.Tracer` | `resilience.Controller` + `alert` | 探针或运行时写失败降级为内存 ring，并在降级时调用一次 `OnStorageError` | 既有 `internal/trace`、`internal/chaos` 用例 |
 | 配置 → CLI | `config.Load/Parse` | `cmd/fwdstack` | 聚合校验错误稳定；退出码 0/1/2 固定；`-print-config` 回灌可再次通过校验 | 既有 `internal/config/contract_test.go`、`cmd/fwdstack/cli_contract_test.go` |
@@ -105,7 +106,7 @@ go test ./internal/contracts -run '^TestXplatIPv6LayeredForwardingContract$' -co
 go test ./internal/contracts -run '^TestXplatIPv6ProtocolMatrix$' -count=1 -v
 ./scripts/smoke-xplat.sh   # 检查四 target 每协议 >= 2 叶子及四个边界用例
 
-# P31 核心 API 契约（15 个 CLI + 10 个库级端点，逐 ID 输出 PASS）
+# 核心 API 契约（19 个 CLI + 10 个库级端点，逐 ID 输出 PASS）
 go test ./cmd/fwdstack -run '^TestCoreAPI' -count=1 -v
 go test ./cmd/fwdstack -run '^TestCoreAPIEndpointsAreConcurrencySafe$' -race -count=1
 
@@ -247,10 +248,11 @@ UDPv6 4 条、TCPv6 3 条（共 40 条叶子），任一 target 缺用例或四�
 ### 3.6 P31 核心 API 端点契约
 
 数据面各层之间的契约之外，调用方直接依赖的是进程边界与配置库。P31 把这部分
-单独收敛为 25 个端点（15 个 CLI + 10 个库级），完整端点表、退出码与兼容规则见
-[api-contract.md](api-contract.md)。
+单独收敛为 25 个端点（15 个 CLI + 10 个库级）；P48 增至 29 个（19 个 CLI，
+见 §3.17）。完整端点表、退出码与兼容规则见 [api-contract.md](api-contract.md)。
 
-- 进程级端点 E01–E15 由 `cmd/fwdstack/api_contract_test.go` 覆盖：退出码
+- 进程级端点 E01–E19（E16–E19 为 P48 增补，见 §3.17）由
+  `cmd/fwdstack/api_contract_test.go` 覆盖：退出码
   0/1/2、stdout 只放成功载荷、stderr 只放诊断与 usage、稳定错误子串。
 - 库级端点 L01–L10 固定 `config.Default/Parse/Load/Write`、`platform.Current`
   与 `version.Full`；配置严格性、默认值和 4 MiB 上限与 CLI 完全一致。
@@ -622,8 +624,39 @@ go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -race
 五条顶层契约测试（路由失败含 2 个表驱动子用例）全部 PASS；既有
 `TestRunDataplaneLifecycleTrace`、`TestRunDataplaneStartupErrorTrace`、
 `TestRunDataplaneBoundedRun`、`TestRunDataplaneTraceDisabled` 继续通过。与
-`docs/api-contract.md` §10 的 25 个端到端 CLI 端点互补：本节固定的是
-E08 数据面启动之后的失败/清理边界。
+`docs/api-contract.md` §10 的端点表互补：本节固定的是 E08 数据面启动之后的
+失败/清理边界。
+
+### 3.17 P48 CLI 模式端点与 trace/路由运行时契约（2026-12-19）
+
+分支 `p48-par-contract`，基于 `origin/main@085a960`；只新增契约测试、基准与
+文档，不改生产代码。按 `docs/api-contract.md` §8 的流程补 4 个进程级端点
+（E16–E19），并把 trace 内存模式、落盘降级与 CLI 路由字段映射固定为可执行
+契约：
+
+| 端点/契约测试 | 固定行为 |
+|---|---|
+| E16 `-config <missing> -run-for=-1s` | 退出码 2；stdout 空；stderr 恰好一行 `fwdstack: -run-for must be >= 0`，先于读取配置文件判定 |
+| E17 `-config <missing> -run-for=1s -check-config` | 退出码 2；stderr 恰好一行 `fwdstack: -run-for is only valid when starting the data plane`，不执行检查 |
+| E18 `-config <missing> -run-for=1s -print-config` | 与 E17 同一错误，不读取配置、不打印配置 |
+| E19 `-print-config` 无 `-config` | 退出码 2；stderr 恰好一行 `fwdstack: -config is required with -check-config or -print-config` |
+| `TestContractDataplaneTraceMemoryOnly` | `trace: true` + `trace_path: "-"`：退出码 0；stdout 含 `trace=-`、`run_for_elapsed`；stderr 空；工作目录不产生任何文件 |
+| `TestContractDataplaneTraceDegradedFallback` | 配置的 trace 父路径是普通文件：探针失败后退回内存 ring，退出码 0；stdout 保留 started/stopped 行；stderr 空；阻塞文件内容不变且目录不新增文件 |
+| `TestContractDataplaneRouteFieldMapping` | 两条配置路由映射到 `iface: tun1`：`route.add` 的 `ifindex=1`；`metric` 保留 7/100；仅带网关的路由记录 `gateway=203.0.113.1` |
+
+复验命令：
+
+```sh
+go test ./cmd/fwdstack -run '^TestCoreAPIEndpointContract$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -race
+```
+
+19 个进程级端点（E01–E19，含 E16–E19 新增行）逐 ID PASS；P47/P48 生命周期与
+trace/路由契约全部 PASS，`-race` 通过。`TracePath: "-"` 不写文件的根因回归已在
+`internal/trace` 的 `TestMemoryOnlyCloseWritesNoSegments` 固定，本节只固定 CLI
+到该行为的端到端出口。基准侧同步新增 `BenchmarkWrite`，见
+`docs/benchmarks.md` §37；`queue`/`stats` 等其余 stub 仍不在本节范围内。
 
 ### 3.17 P48 FIFO 出口队列与注册表（2026-12-19）
 

@@ -3,8 +3,8 @@
 > 状态：配置加载、默认值、校验和 `cmd/fwdstack` 数据面生命周期已实现。
 > CLI 会初始化 trace、安装路由、打开配置的 TUN、等待关闭信号；包转发引擎
 > （`forward.Engine`）仍未总装，因此“能启动/能优雅停止”不等于“能转发”。
-> P31 起，CLI 与配置库的端点级契约（退出码、输出流向、25 个端点 ID）见
-> [api-contract.md](api-contract.md)。
+> P31 起，CLI 与配置库的端点级契约（退出码、输出流向、端点 ID）见
+> [api-contract.md](api-contract.md)；P48 增补 E16–E19 后当前为 29 个端点。
 
 ## 1. 能做什么
 

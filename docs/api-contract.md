@@ -4,7 +4,8 @@
 > `cmd/fwdstack/cli_contract_test.go` 与 `internal/config` 的断言收敛成一张
 > 可按 ID 引用的端点表，并补齐此前未固定的结构约束。本文是该表的文字版；
 > `cmd/fwdstack/api_contract_test.go` 是可执行版，二者必须同步修改。
-> P42 在 §11 增补 IPv6 数据面契约套件的交叉入口与计数。
+> P42 在 §11 增补 IPv6 数据面契约套件的交叉入口与计数；P48 扩到 29 个端点
+> （19 个进程级 E01–E19 + 10 个库级 L01–L10），并补 CLI 数据面 trace/路由契约入口。
 
 ## 1. 范围与稳定性承诺
 
@@ -17,7 +18,7 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
    的公开函数。`internal/` 不构成模块外的 Go API，但仓库内所有命令、测试与
    后续 daemon 都通过这些入口读取配置和平台信息。
 
-本文固定 **25 个端点**：15 个进程级（E01–E15）与 10 个库级（L01–L10）。每个
+本文固定 **29 个端点**：19 个进程级（E01–E19）与 10 个库级（L01–L10）。每个
 端点有稳定 ID、固定输入、确定性的 stdout/stderr 归属和退出码。以下变化视为
 破坏性变更，必须走 §8 的流程：
 
@@ -54,6 +55,10 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 | E13 | `-config <missing> -check-config` | 1 | 空 | 含 `no such file or directory` | 文件错误归入退出码 1（运行期失败），不是用法错误 | `E13-missing-file` |
 | E14 | `-config <4 MiB+1> -check-config` | 1 | 空 | 含 `limit is 4194304` | 上限在 Parse 前按文件大小和受限读取双重检查 | `E14-oversized-file` |
 | E15 | 无参数 | 2 | 空 | `usage: fwdstack` | 无参数不启动、不读取任何文件，打印 usage 到 stderr | `E15-no-arguments` |
+| E16 | `-config <missing> -run-for=-1s` | 2 | 空 | `fwdstack: -run-for must be >= 0` | 负数时长是用法错误，先于读取配置判定；恰好一行，不打印 usage | `E16-negative-run-for` |
+| E17 | `-config <missing> -run-for=1s -check-config` | 2 | 空 | `fwdstack: -run-for is only valid when starting the data plane` | `-run-for` 只允许默认数据面模式；先于读取配置与执行检查判定；恰好一行 | `E17-run-for-with-check-config` |
+| E18 | `-config <missing> -run-for=1s -print-config` | 2 | 空 | `fwdstack: -run-for is only valid when starting the data plane` | 与 E17 同一组合错误，`-print-config` 同样拒绝；恰好一行 | `E18-run-for-with-print-config` |
+| E19 | `-print-config`（无 `-config`） | 2 | 空 | `fwdstack: -config is required with -check-config or -print-config` | 与 E09 同一缺参规则；stdout 空、不读取 stdin、恰好一行 | `E19-print-config-requires-config` |
 
 通用输出规则：成功载荷只写 stdout；诊断、usage、校验错误只写 stderr；错误行
 以 `fwdstack: ` 开头；输出不含 ANSI 颜色、时间戳或随机前缀，脚本可稳定匹配。
@@ -84,7 +89,7 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 |---:|---|---|
 | 0 | 请求成功完成（含 `-h`/`--help` 与正常停止的数据面） | E01–E05、E07、E08 |
 | 1 | 输入已给出但处理失败：文件不可读、解析/校验失败、trace/路由/接口启动失败或关闭失败 | E06、E13、E14 |
-| 2 | 用法错误：缺参数、未知 flag、位置参数、互斥模式 | E09–E12、E15 |
+| 2 | 用法错误：缺参数、未知 flag、位置参数、互斥模式、`-run-for` 取值或模式组合非法 | E09–E12、E15–E19 |
 
 错误对象不使用 panic 传递；`config.ValidationError` 聚合全部问题，CLI 只做
 前缀和换行格式化。调用方可以匹配 `fwdstack: ` 前缀、`invalid configuration`
@@ -143,17 +148,18 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 
 - 不定义 HTTP/REST、gRPC、Unix socket 或指标端点；运行时观测尚未实现。
 - 不承诺 `internal/` 包可被模块外导入，也不为其提供语义化版本。
-- 不把“配置校验通过”表述为“可以转发”：E08 明确拒绝启动未实现的数据面。
+- 不把“配置校验通过”表述为“可以转发”：E08 只启动数据面生命周期并固定输出
+  `forwarding=not_assembled`，包转发管线尚未总装。
 - 不覆盖真实 TUN、权限、跨平台二进制执行；这些见
   [xplat-smoke.md](xplat-smoke.md) 与 [E2E.md](E2E.md)。
 
 ## 10. 验证
 
 ```sh
-# 25 个端点（15 CLI + 10 库级），逐 ID 输出 PASS
+# 29 个端点（19 CLI + 10 库级），逐 ID 输出 PASS
 go test ./cmd/fwdstack -run '^TestCoreAPI' -count=1 -v
 
-# CLI 数据面生命周期的失败/关闭边界（P47）
+# CLI 数据面生命周期、trace 与路由字段映射（P47/P48）
 go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -v
 
 # 并发混合负载
@@ -163,13 +169,13 @@ go test ./cmd/fwdstack -run '^TestCoreAPIEndpointsAreConcurrencySafe$' -count=1 
 go test ./internal/config ./cmd/fwdstack -count=1
 ```
 
-Linux/amd64、go1.23.1 本机实跑：15/15 进程级、10/10 库级通过；完整
-`go test ./...` 与 `./scripts/smoke-xplat.sh` 通过。其他平台由交叉编译和
+Linux/amd64、go1.23.1 本机实跑：19/19 进程级、10/10 库级通过；完整
+`go test ./...` 通过。其他平台由交叉编译和
 [PLATFORMS.md](PLATFORMS.md) 中的目标平台冒烟覆盖。
 
 ## 11. 数据面契约交叉引用
 
-本文的 25 个端点不包含 IP/ICMP/UDP/TCP 算子级契约；后者由
+本文的 29 个端点不包含 IP/ICMP/UDP/TCP 算子级契约；后者由
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 维护。P42 复核后的 IPv6 入口：
 
 | 套件 | 用例/target | 目标叶子 | 命令 |
@@ -183,5 +189,6 @@ Linux/amd64、go1.23.1 本机实跑：15/15 进程级、10/10 库级通过；完
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.15。CLI 数据面生命周期在
 E08 之外另有失败/清理边界契约（P47，`go test ./cmd/fwdstack -run
 '^TestContractDataplane' -count=1 -v`），记录在
-[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.16。新增或修改数据面用例
-不改变本文 §1 的 25 个 API 端点，但必须同步契约矩阵与本表计数。
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.16；trace 内存/降级回退与路由
+字段映射契约（P48，同一测试入口）记录在 §3.17。新增或修改数据面用例
+不改变本文 §1 的 29 个 API 端点，但必须同步契约矩阵与本表计数。

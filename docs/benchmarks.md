@@ -55,6 +55,9 @@
 > `TestDataPlaneMedianGate`（19 项 ns 中位数 + `TCPConcurrentThroughput` 仅分配）；
 > P45 跟进把该门禁与基线合入 main（`5b95b7a`），
 > P47 在当前 main（`a22e600`）上把这一 P45 基线补记到 §36。
+> P48 在 `085a960` 上新增 `internal/config` 的 `BenchmarkWrite` 控制面基线
+> （`config.Write` / `-print-config`，3×5 中位数 131,663 ns/op、167,424 B/op、
+> 555 allocs/op），见 §37；相关报告与入口顺延为 §38。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4347,7 +4350,58 @@ p50 与 §32 同量级，UDP/TCP 在个别轮次有 5% 左右的波动，p99.9/m
 `TestPerformanceGate`（§12.6）继续负责分配预算。三者都只把
 固定单核中位数作为护栏，不把 20 worker 与延迟长尾带进 CI。
 
-## 37. 相关报告与入口
+## 37. P48 配置序列化基准与 CLI 契约复验（2026-12-19）
+
+> P48（分支 `p48-par-contract`，基于 `origin/main@085a960`）新增控制面基准
+> `BenchmarkWrite`（`internal/config/bench_test.go`），覆盖 `-print-config` /
+> `config.Write` 的确定性 YAML 序列化；不改数据面与既有门禁基线。同一提交在
+> `docs/api-contract.md` 扩 E16–E19 端点并补 trace/路由契约，见
+> `docs/CONTRACT-MATRIX.md` §3.17。
+
+### 37.1 方法与用例
+
+`BenchmarkWrite` 先解析与 §7.2 相同的 `benchConfig` 完整配置，再对同一配置重复
+调用 `config.Write(io.Discard, cfg)`，测量 YAML 编码本身而不计磁盘 I/O 或
+buffer 增长；`b.SetBytes` 记录单次输出的字节数，`b.ReportAllocs()` 记录编码
+分配。序列化结果约 1.48 KB，`167,424 B/op` 是 YAML 编码器内部对象与缓冲的
+累计分配，不是输出大小。
+
+命令（固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/config -run '^$' \
+  -bench '^BenchmarkWrite$' -benchmem -benchtime=2s -count=5
+```
+
+采集窗口为共享开发机，loadavg 约 7–10，因此 ns/op 只作粗略基线；分配数字在
+15 个样本中完全一致。
+
+### 37.2 3×5 结果
+
+| 轮次 | 5 样本中位 ns/op | 吞吐 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| 1 | 131,663 | 11.27 MB/s | 167,424 | 555 |
+| 2 | 129,679 | 11.44 MB/s | 167,424 | 555 |
+| 3 | 134,592 | 11.03 MB/s | 167,424 | 555 |
+| 合并 15 样本中位数 | **131,663** | **11.27 MB/s** | **167,424** | **555** |
+
+15 个样本 ns/op 范围为 127,772–148,020，轮间中位数波动约 ±2%；吞吐按输出
+字节计算。`BenchmarkWrite` 属于控制面（启动前 `-print-config` 或诊断时一次
+性调用），**不加入** `internal/config` 的 `TestPerformanceGate`；该门禁继续只
+约束热启动路径的 `BenchmarkParse` 与 `BenchmarkValidate`。
+
+### 37.3 判读与边界
+
+- 本轮不修改生产代码、数据面基准或任何既有门禁参考值；`BenchmarkWrite`
+  作为序列化回归的人工基线使用。
+- 同一提交的契约复验与 `-print-config` 的 `config.Write` 调用路径直接相关：
+  `TestContractExitCodeMatrix` / E07 已固定输出可回读且逐字节稳定，基准补上
+  耗时与分配基线。
+- 复跑时保持 `GOMAXPROCS=1`、CPU 亲和性与 `-benchtime=2s -count=5`；若观察到
+  分配跨过 555 次或 B/op 明显变化，应先查 YAML 编码依赖或配置结构变化，而不
+  是共享机负载。
+
+## 38. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

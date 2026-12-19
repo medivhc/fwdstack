@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"bytes"
+	"io"
+	"testing"
+)
 
 // benchConfig is representative of a production-shaped configuration: two
 // interfaces, routes, NAT, TCP limits and two port mappings. It intentionally
@@ -106,6 +110,28 @@ func BenchmarkValidate(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if err := cfg.Validate(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkWrite measures the effective-config serializer behind
+// -print-config and config.Write. The benchmark reuses one io.Discard sink so
+// the number covers YAML encoding, not buffer growth.
+func BenchmarkWrite(b *testing.B) {
+	cfg, err := Parse([]byte(benchConfig))
+	if err != nil {
+		b.Fatal(err)
+	}
+	var size bytes.Buffer
+	if err := Write(&size, cfg); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(size.Len()))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := Write(io.Discard, cfg); err != nil {
 			b.Fatal(err)
 		}
 	}
