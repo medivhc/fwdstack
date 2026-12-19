@@ -77,7 +77,7 @@ func (d *scriptedDevice) Close() error {
 	return nil
 }
 
-func testUDPIPv4(t *testing.T, src, dst netip.AddrPort, payload []byte) []byte {
+func testUDPIPv4(t testing.TB, src, dst netip.AddrPort, payload []byte) []byte {
 	t.Helper()
 	if !src.Addr().Is4() || !dst.Addr().Is4() {
 		t.Fatal("IPv4 helper requires IPv4 addresses")

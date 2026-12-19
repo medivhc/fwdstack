@@ -63,7 +63,10 @@
 > `BenchmarkMatchTCPLocalPrefix` 但漏记数字，P51 复跑 3×5 后补记入 §39；
 > P51 另记录 `internal/stats` 的 `BenchmarkCollectorSnapshotWithFIFO`、
 > `internal/conntrack` 的 `BenchmarkTupleReverse` 与 `internal/tcpterm/native`
-> 的 `BenchmarkEngineMatch` 三项 3×5 基线（§39）；相关报告与入口顺延为 §40。
+> 的 `BenchmarkEngineMatch` 三项 3×5 基线（§39）；P52 为 P51 合入的转发引擎与
+> CLI UDP 数据面新增 4 项 3×5 基线：`BenchmarkForwardIngestUDP`（IPv4）、
+> `BenchmarkForwardIngestUDPIPv6`、`BenchmarkForwardSendUDP` 与
+> `BenchmarkDaemonUDPEchoRoundTrip`（§41），相关报告与入口顺延为 §42。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4450,8 +4453,10 @@ B/op 与 allocs/op 完全一致。
 
 ### 38.3 判读与边界
 
-- 三项都是包级基准，尚未经过 `forward` 队列挂载（`forward` 仍未创建或驱动
-  队列），不能代表完整出口路径或真实 TUN 写背压。
+- 三项都是包级基准，不含 `forward` 队列挂载路径（P52 已在
+  `docs/CONTRACT-MATRIX.md` §3.23 固定库级 `Interface.Queue` 挂载与统计
+  生命周期，CLI 尚未自动从 `queues[]` 创建队列；队列挂载本身也未纳入本节
+  基准），不能代表完整出口路径或真实 TUN 写背压。
 - `BenchmarkFIFOFullDrop` 衡量满队列拒绝/归还路径；队列满时丢新包、旧包保留
   由 §3.18 与 §3.19 的契约测试固定，不把 drop 延迟写入门禁。
 - `BenchmarkFIFODequeueBatch` 是“32 次入队 + 单次批量出队”的全周期，不是纯
@@ -4525,7 +4530,75 @@ allocs/op 逐项完全一致。
   与 `-benchtime=2s -count=5`，先确认 0 B/op 项与快照基准的 1,688 B/op、
   9 allocs/op 是否一致。
 
-## 40. 相关报告与入口
+## 41. P52 转发引擎与 CLI UDP 数据面基准（2026-12-19）
+
+> P52（分支 `p52-par-contract`，基于 `origin/main@8463972`）只新增契约
+> 测试、基准与文档，不改生产代码。P51 已合入真实 `forward` 转发引擎与 CLI
+> UDP 数据面（`forward.Engine`、`udp.Mux` 本地端点 echo、`daemon.go`
+> 生命周期装配），但 §39 只覆盖了相邻算子与运行时包级辅助。本节为这些新
+> 数据路径新增 4 项包级基准，覆盖转发引擎入口、IPv6 转发入口、本地 UDP
+> 回包构包与 CLI 完整 UDP echo 回环。所有基准固定单核运行、单独执行，不加入
+> 既有 `TestHotPathPerformanceGate` / `TestDataPlaneMedianGate` /
+> `TestPerformanceGate`，也不改动任何门禁预算或参考值。
+
+### 41.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkForwardIngestUDP` | 两台丢弃式假 TUN（tun0/tun1）与 `10.0.1.0/24 → tun1` 路由；每次迭代从 `pkt.Pool` 取包并拷贝 92 B IPv4/UDP 报文（64 B payload）到池缓冲，调用 `Engine.Ingest(0, buf, now)` 验证返回 `VerdictForward`；覆盖解析、IPv4 首部校验和、统计累加、路由查找、TTL 递减、同步出口写（`Write` 不保留数据）与缓冲归还 |
+| `BenchmarkForwardIngestUDPIPv6` | 同上但使用 `[2001:db8:1::2]:40000 → [2001:db8:2::2]:5353` 与 `2001:db8:2::/64 → tun1` 路由；覆盖 IPv6 解析、hop-limit 递减与出口写 |
+| `BenchmarkForwardSendUDP` | 单接口 tun0 与 `10.0.0.0/24 → tun0` 路由；每次迭代调用 `Engine.SendUDP(10.0.0.1:5353, 10.0.0.2:41000, 64 B payload)`；覆盖本地回包构包、IPv4/UDP 校验和、pool 取包、路由与出口写 |
+| `BenchmarkDaemonUDPEchoRoundTrip` | `cmd/fwdstack` 的 `runDataplane` + 一个脚本化 TUN + 绑定 `10.0.0.1:5353`；预热一次后每次迭代向 TUN 注入一个 42 B IPv4/UDP echo 请求并等待回包；覆盖设备读 → engine readLoop/Ingest → `udp.Mux.Deliver` → `daemonUDPEcho` → `daemonUDPTx.SendUDP` → egress owner 写设备，包含 goroutine 与通道往返 |
+
+命令（逐项单独运行；固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardIngestUDP$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardIngestUDPIPv6$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardSendUDP$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./cmd/fwdstack -run '^$' \
+  -bench '^BenchmarkDaemonUDPEchoRoundTrip$' -benchmem -benchtime=2s -count=5
+```
+
+采集在共享开发机上进行，四项基准与重负载测试分开执行；每项共 15 个样本。
+转发引擎三项的 B/op 与 allocs/op 在 15 个样本内完全一致。
+
+### 41.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkForwardIngestUDP` | 351.6 | 363.3 | 345.5 | **351.6 ns/op** | 343.9–394.1 | 128 | 3 |
+| `BenchmarkForwardIngestUDPIPv6` | 330.7 | 370.4 | 392.0 | **365.9 ns/op** | 329.2–414.8 | 128 | 3 |
+| `BenchmarkForwardSendUDP` | 389.7 | 455.6 | 395.7 | **395.7 ns/op** | 382.2–477.1 | 224 | 4 |
+| `BenchmarkDaemonUDPEchoRoundTrip` | 3,890 | 3,828 | 4,607 | **4,449 ns/op** | 3,503–4,737 | 656 | 13 |
+
+`BenchmarkForwardIngestUDP` / `IPv6` 的 128 B/op、3 allocs/op 来自池化
+`*pkt.Buffer` 结构取得与引擎同步路径的少量分配，计时包含 pool 取包与拷贝；
+IPv4 与 IPv6 合入中位数差约 4%，轮间受共享宿主负载影响约 ±10%。
+`BenchmarkForwardSendUDP` 每次迭代需生成新的 IP/UDP 首部与校验和，224 B/op、
+4 allocs/op 与轮间波动一致。`BenchmarkDaemonUDPEchoRoundTrip` 的 15 样本
+allocs/op 均为 13；B/op 中位 656，部分轮首样本因预热/运行时分配一次性摊平
+波动记 738–752 B/op。CLI 回环的 ns/op 是单次问候的进程内往返延迟，包含
+设备读/写、通道与 goroutine 调度，不代表真实 TUN 系统调用吞吐。
+
+### 41.3 判读与边界
+
+- 四项基准只覆盖已验证的 P51 数据路径：转发引擎同步写出口（未启用 `Run`
+  异步 egress owner）、IPv4/IPv6 简单单播转发、本地 UDP 回包与 CLI 单接口
+  UDP echo；不包含真实 TUN/网卡、分片重组、conntrack/NAT、FIFO 队列挂载、
+  TCP 终结或 trace 落盘。
+- `BenchmarkForwardIngestUDP*` 的异步 `Run` 路径另外由
+  `TestContractDataplaneMultiIfaceForwardAndICMP` 与 `TestRunReadsDeviceAndForwards`
+  覆盖，但不在本基准计时内；`BenchmarkDaemonUDPEchoRoundTrip` 则覆盖了完整
+  异步 CLI 生命周期。
+- 复跑时保持 `GOMAXPROCS=1`、CPU 亲和性与 `-benchtime=2s -count=5`，先确认
+  三项引擎基准的 B/op/allocs/op 与上表一致，再看共享宿主上 CLI 回环是否仍
+  在个位数微秒量级。
+
+## 42. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
