@@ -5,6 +5,22 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P52 转发数据面契约与基准：在 `internal/contracts/forward_contract_test.go`
+  与 `cmd/fwdstack/udp_dataplane_contract_test.go` 新增 3 条跨包契约，
+  固定配置接口/路由 → `forward.Engine` 的 UDP 转发、本地 UDP 端点交付与
+  `Engine.SendUDP` 回包、本地 ICMP echo 经 `icmp.Handler` + `Engine.Send`
+  回包与全局/接口统计；固定配置 `queues[]` → FIFO → `forward.Interface.Queue`
+  挂载后的满队列 drop/`queue_full`、排空转发、`RemoveInterface` 关闭与移除
+  队列统计、`Close` 幂等；固定 CLI 双脚本化 TUN 的本地 UDP echo、跨接口 UDP
+  转发（TTL-1）与 ICMP echo 回包及退出清理。校正 P51 合并后 `forward` 已实现
+  导致的 `TestContractForwardAssemblyAndQueueStatsBoundary` 过期 stub 断言，
+  并把重复的 §3.21 中转发引擎总装改为 §3.22、新增 P52 §3.23；为 P51 新数据
+  路径新增 `BenchmarkForwardIngestUDP`/`BenchmarkForwardIngestUDPIPv6`/
+  `BenchmarkForwardSendUDP`/`BenchmarkDaemonUDPEchoRoundTrip`，3×5 合并中位数
+  分别为 351.6/365.9/395.7/4,449 ns/op（B/op 128/128/224/656，allocs/op
+  3/3/4/13），记录于 `docs/benchmarks.md` §41，相关报告与入口顺延为 §42；
+  同步 CONTRACT-MATRIX §1/§4、README、docs/README、docs/CONFIG 与基准 §42
+  引用。仅改测试、基准与文档，不改生产代码。
 - P51 并行边界契约与基准：新增 `internal/contracts/runtime_adapters_contract_test.go`，
   固定 3 条此前未覆盖的跨包边界：配置 → `conntrack`/`nat` 显式 stub
   （NAT mode/DNAT proto 归一化与 rules/超时/接口索引映射、`Tuple.Reverse`/`IsZero`、

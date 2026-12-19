@@ -396,10 +396,11 @@ port_map:
 }
 
 // TestContractForwardAssemblyAndQueueStatsBoundary fixes the two sides the
-// daemon adapter must bridge before forward.Ingest exists: config queues must
-// feed the FIFO registry and a stats collector snapshot end-to-end, and
-// forward.New must accept the assembled runtime dependencies while its
-// unimplemented data-plane entry points fail explicitly.
+// daemon adapter must bridge: config queues feed the FIFO registry and a stats
+// collector snapshot end-to-end, and forward.New accepts the assembled runtime
+// dependencies with the P51 real lifecycle entry points (Run/AddInterface/
+// RemoveInterface/Send/SendUDP/Close). The collector snapshot is asserted
+// before the stubbed conntrack source is registered on it by forward.New.
 func TestContractForwardAssemblyAndQueueStatsBoundary(t *testing.T) {
 	const doc = `
 ifaces:
@@ -473,26 +474,6 @@ queues:
 	collector.SetNAT(natT)
 	collector.SetTCPTerm(eng)
 
-	fwd, err := forward.New(cfg, forward.Dependencies{
-		Clock:     clk,
-		Pool:      pool,
-		Conntrack: conntrack.New(conntrack.Config{}, clk),
-		NAT:       natT,
-		Routes:    route.New(),
-		HostPath:  hostpath.New(),
-		ICMP:      icmp.NewHandler(icmp.Config{Now: clk.Now}, nil),
-		UDP:       udpMux,
-		TCPTerm:   eng,
-		Queues:    reg,
-		Stats:     collector,
-	})
-	if err != nil {
-		t.Fatalf("forward.New: %v", err)
-	}
-	if fwd == nil {
-		t.Fatal("forward.New returned nil engine")
-	}
-
 	q0 := queues[0]
 	enqueue := func(payload string) queue.Result {
 		t.Helper()
@@ -534,22 +515,54 @@ queues:
 		t.Fatalf("BacklogPackets after Dequeue = %d, want 1", got)
 	}
 
-	if err := fwd.Run(ctx); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.Run = %v, want ErrNotImplemented", err)
-	}
-	if err := fwd.AddInterface(forward.Interface{ID: 0, Name: "tun0"}); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.AddInterface = %v, want ErrNotImplemented", err)
-	}
-	if err := fwd.RemoveInterface(0); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.RemoveInterface = %v, want ErrNotImplemented", err)
-	}
-	if err := fwd.Close(ctx); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.Close = %v, want ErrNotImplemented", err)
-	}
-	requireNotImplementedPanic(t, "forward.Engine.Ingest", func() {
-		_ = fwd.Ingest(0, nil, 0)
+	fwd, err := forward.New(cfg, forward.Dependencies{
+		Clock:     clk,
+		Pool:      pool,
+		Conntrack: conntrack.New(conntrack.Config{}, clk),
+		NAT:       natT,
+		Routes:    route.New(),
+		HostPath:  hostpath.New(),
+		ICMP:      icmp.NewHandler(icmp.Config{Now: clk.Now}, nil),
+		UDP:       udpMux,
+		TCPTerm:   eng,
+		Queues:    reg,
+		Stats:     collector,
 	})
-	requireNotImplementedPanic(t, "forward.Engine.Snapshot", func() {
-		_ = fwd.Snapshot()
-	})
+	if err != nil {
+		t.Fatalf("forward.New: %v", err)
+	}
+	if fwd == nil {
+		t.Fatal("forward.New returned nil engine")
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	runCancel()
+	if err := fwd.Run(runCtx); err != nil {
+		t.Fatalf("forward.Engine.Run with cancelled context = %v, want nil", err)
+	}
+	dev := &contractDevice{name: "tun0"}
+	if err := fwd.AddInterface(forward.Interface{ID: 0, Name: "tun0", Device: dev}); err != nil {
+		t.Fatalf("forward.Engine.AddInterface = %v", err)
+	}
+	if err := fwd.AddInterface(forward.Interface{ID: 0, Name: "tun0", Device: dev}); !errors.Is(err, forward.ErrDuplicateInterface) {
+		t.Fatalf("duplicate AddInterface = %v, want ErrDuplicateInterface", err)
+	}
+	if got := fwd.Ingest(0, nil, 0); got != forward.VerdictDrop {
+		t.Fatalf("Ingest(nil) = %v, want VerdictDrop", got)
+	}
+	if err := fwd.SendUDP(netip.MustParseAddrPort("10.0.0.1:1"), netip.MustParseAddrPort("10.0.0.2:2"), []byte("x")); !errors.Is(err, forward.ErrNoRoute) {
+		t.Fatalf("SendUDP without route = %v, want ErrNoRoute", err)
+	}
+	if err := fwd.RemoveInterface(0); err != nil {
+		t.Fatalf("forward.Engine.RemoveInterface = %v", err)
+	}
+	if err := fwd.Close(ctx); err != nil {
+		t.Fatalf("forward.Engine.Close = %v", err)
+	}
+	if err := fwd.Close(ctx); err != nil {
+		t.Fatalf("second forward.Engine.Close = %v", err)
+	}
+	if err := fwd.AddInterface(forward.Interface{ID: 1, Device: dev}); !errors.Is(err, forward.ErrClosed) {
+		t.Fatalf("AddInterface after Close = %v, want ErrClosed", err)
+	}
 }

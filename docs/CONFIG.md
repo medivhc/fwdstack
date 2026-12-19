@@ -272,11 +272,13 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   `port_map` 与 `queues[]` 自动挂载仍未接入。
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
-- `queues` 与 `port_map` 尚未接入转发运行时：`internal/queue` 的 FIFO 与
-  注册表已实现（见 `CONTRACT-MATRIX.md` §3.18）；配置 `queues[]` → FIFO →
-  `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的跨包边界已由 P51
-  固定（§3.21），但 `forward` 仍不驱动队列，`conntrack`/`nat`/`port_map`/
-  gVisor/tuncake 的运行路径仍为 stub。
+- `queues` 与 `port_map` 尚未由 CLI 自动接入转发运行时：`internal/queue` 的
+  FIFO 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18）；配置 `queues[]` →
+  FIFO → `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的跨包边界已由
+  P51 固定（§3.21），P51-next 落地 `forward` 真实转发引擎（§3.22），P52 已
+  固定库级 `Interface.Queue` → FIFO → 统计生命周期与配置/路由 → 转发/本地
+  UDP/ICMP、CLI 双接口转发契约（§3.23）；CLI 尚未从 `queues[]` 自动创建并
+  挂载队列，`conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和
