@@ -11,7 +11,7 @@ import (
 )
 
 // The data-plane median gate pins the FS-iter 3x5 medians documented in
-// docs/benchmarks.md §34 (fs-next-bench) for the packet/ICMP/UDP, TCP and IPv6 edge cases
+// docs/benchmarks.md §36 (fs-next-bench) for the packet/ICMP/UDP, TCP and IPv6 edge cases
 // that are not covered by TestHotPathPerformanceGate (§30). Each case runs
 // three times in-process and the median is compared with the recorded
 // 15-sample median. Timing is a coarse guardrail (shared development

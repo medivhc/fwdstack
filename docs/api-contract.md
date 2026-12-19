@@ -153,6 +153,9 @@ stub。因此“核心 API”指两类已经对调用方可见的接口：
 # 25 个端点（15 CLI + 10 库级），逐 ID 输出 PASS
 go test ./cmd/fwdstack -run '^TestCoreAPI' -count=1 -v
 
+# CLI 数据面生命周期的失败/关闭边界（P47）
+go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -v
+
 # 并发混合负载
 go test ./cmd/fwdstack -run '^TestCoreAPIEndpointsAreConcurrencySafe$' -count=1 -race
 
@@ -177,5 +180,8 @@ Linux/amd64、go1.23.1 本机实跑：15/15 进程级、10/10 库级通过；完
 
 三套用例都在 linux/darwin/android/windows 四套 target 上执行，并要求归一化
 签名逐字节一致；逐平台状态、未原生验证项与每次扩充记录见
-[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.14。新增或修改数据面用例
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.15。CLI 数据面生命周期在
+E08 之外另有失败/清理边界契约（P47，`go test ./cmd/fwdstack -run
+'^TestContractDataplane' -count=1 -v`），记录在
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.16。新增或修改数据面用例
 不改变本文 §1 的 25 个 API 端点，但必须同步契约矩阵与本表计数。
