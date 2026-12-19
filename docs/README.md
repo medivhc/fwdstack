@@ -17,7 +17,9 @@
 > 并补包级契约，编号为 §3.20；P51 补配置 → `conntrack`/`nat`、TCP/portmap
 > 适配器与 `forward` 总装/FIFO/`stats` 快照跨包契约（§3.21）；P51 落地
 > `forward.Engine` 与 CLI UDP 数据面（§3.22），P52 补齐 IPv6 分片重组并接入
-> `forward.Engine` 入站路径（§3.23）。
+> `forward.Engine` 入站路径（§3.23）；P53 固定配置/路由 → `forward` 的
+> IPv4/IPv6 分片转发/本地 UDP、IPv4 重叠拒绝与 `hostpath`+native 本地 TCP
+> 终结跨包契约（§3.24）。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -69,14 +71,14 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17）；P48 落地 FIFO 出口队列与注册表（§3.18）；P49 补配置 queues → FIFO 跨包契约与 FIFO 基准并校正重复编号（§3.19）；P49 另落地 hostpath/stats/clock 运行时基础契约（§3.20）；P51 固定配置 → conntrack/NAT、TCP/portmap 适配器与 forward 总装/FIFO/stats 快照 3 条跨包契约，删除重复 §3.20（§3.21）；P51 落地转发引擎与 CLI UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入转发入站路径（§3.23） |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17）；P48 落地 FIFO 出口队列与注册表（§3.18）；P49 补配置 queues → FIFO 跨包契约与 FIFO 基准并校正重复编号（§3.19）；P49 另落地 hostpath/stats/clock 运行时基础契约（§3.20）；P51 固定配置 → conntrack/NAT、TCP/portmap 适配器与 forward 总装/FIFO/stats 快照 3 条跨包契约，删除重复 §3.20（§3.21）；P51 落地转发引擎与 CLI UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入转发入站路径（§3.23）；P53 固定配置/路由 → forward 的 IPv6/IPv4 乱序分片转发与本地 UDP 交付/回包、IPv4 重叠冲突拒绝及 hostpath+native 本地 TCP 终结边界（§3.24） |
 
 ## 4. 验证报告与基线
 
 | 报告 / 产物 | 内容 |
 |---|---|
 | [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
-| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29、热路径门禁见 §30，P39 见 §31，P40 数据面全组复跑见 §32，P40 网关索引优化见 §33，P43 同引擎并行会话吞吐与每会话内存见 §34，P43 掩码预计算与矩阵收尾见 §35，P45 数据面中位数门禁基线见 §36 与 bench/datapath_gate_test.go，P48 配置序列化基准 `BenchmarkWrite` 见 §37，P49 FIFO 队列 3 项基准见 §38，P50 hostpath `BenchmarkMatchTCPLocalPrefix` 与 P51 的 `BenchmarkCollectorSnapshotWithFIFO`/`BenchmarkTupleReverse`/`BenchmarkEngineMatch` 基准见 §39，P52 的转发引擎 IPv4/IPv6 入口、`SendUDP` 与 CLI UDP echo 回环 4 项基准见 §41，相关报告与入口见 §42） |
+| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29、热路径门禁见 §30，P39 见 §31，P40 数据面全组复跑见 §32，P40 网关索引优化见 §33，P43 同引擎并行会话吞吐与每会话内存见 §34，P43 掩码预计算与矩阵收尾见 §35，P45 数据面中位数门禁基线见 §36 与 bench/datapath_gate_test.go，P48 配置序列化基准 `BenchmarkWrite` 见 §37，P49 FIFO 队列 3 项基准见 §38，P50 hostpath `BenchmarkMatchTCPLocalPrefix` 与 P51 的 `BenchmarkCollectorSnapshotWithFIFO`/`BenchmarkTupleReverse`/`BenchmarkEngineMatch` 基准见 §39，P52 的转发引擎 IPv4/IPv6 入口、`SendUDP` 与 CLI UDP echo 回环 4 项基准见 §41；P53 的直接 IPv6 两片重组（1,270 ns/op、832 B/op、12 allocs/op）与 IPv4/IPv6 两片转发入站（1,691/1,616 ns/op、832/856 B/op、13 allocs/op）3 项基准见 §43，相关报告与入口见 §44） |
 | [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
 | [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
 | [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |

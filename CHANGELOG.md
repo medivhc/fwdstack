@@ -5,6 +5,24 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P53 分片重组与本地终结跨包契约及基准：新增
+  `internal/contracts/forward_reassembly_contract_test.go`，固定 3 条 P52-next
+  合入后的跨包边界：配置/路由 → `forward.Engine.Ingest` 的 IPv6 乱序分片转发与
+  本地 UDP 交付/`Engine.SendUDP` 回包（未完成分片只缓冲并返回 `VerdictDrop`、
+  无 egress/无 malformed drop，完成后去 Fragment 头、hop limit-1、UDPv6
+  校验和与 payload 保持）；IPv4 三片乱序转发与冲突重叠片拒绝（只记 1 次
+  malformed drop、无新 egress，后续有效包仍可转发）；`hostpath` +
+  `tcpterm/native` 经 `forward.Engine.Ingest` 的非本机 SYN 转发、本地 SYN
+  拦截并返回 `VerdictTerminated` 兼由 native sink 产出 SYN-ACK、坏 TCP
+  校验和转为 forward drop。新增 `internal/ip/bench_test.go` 的
+  `BenchmarkReassembleIPv6OutOfOrder` 与 `internal/forward/bench_test.go` 的
+  `BenchmarkForwardIngestIPv4Fragments`/`BenchmarkForwardIngestIPv6Fragments`，
+  3×5 合并中位数分别为 1,270 ns/op（832 B/op、12 allocs/op）、1,691 ns/op
+  （832 B/op、13 allocs/op）与 1,616 ns/op（856 B/op、13 allocs/op），记录在
+  `docs/benchmarks.md` §43（相关报告与入口顺延为 §44）；新增
+  `docs/CONTRACT-MATRIX.md` §3.24 并同步 §1/§4、顶部历史、README、docs/README
+  与 `docs/CONFIG.md` 引用。仅改测试、基准与文档，不改生产代码。
+
 - P52 IPv6 分片重组：`internal/ip` 的 `Reassembler` 在 IPv4 之外支持 IPv6
   Fragment 头（RFC 8200）：`Info` 记录 Fragment 头位置、前驱 Next Header 位置
   与 Fragment Next Header；按 version/src/dst/id/FragNext 建键缓存乱序分片，

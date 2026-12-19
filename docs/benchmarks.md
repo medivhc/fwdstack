@@ -66,7 +66,10 @@
 > 的 `BenchmarkEngineMatch` 三项 3×5 基线（§39）；P52 为 P51 合入的转发引擎与
 > CLI UDP 数据面新增 4 项 3×5 基线：`BenchmarkForwardIngestUDP`（IPv4）、
 > `BenchmarkForwardIngestUDPIPv6`、`BenchmarkForwardSendUDP` 与
-> `BenchmarkDaemonUDPEchoRoundTrip`（§41），相关报告与入口顺延为 §42。
+> `BenchmarkDaemonUDPEchoRoundTrip`（§41）；P53 在 `origin/main@175814d` 上为
+> P52-next 的 IPv6 分片重组与分片转发入站路径新增 3 项 3×5 基线：
+> `BenchmarkReassembleIPv6OutOfOrder`、`BenchmarkForwardIngestIPv4Fragments`
+> 与 `BenchmarkForwardIngestIPv6Fragments`（§43），相关报告与入口顺延为 §44。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4588,7 +4591,7 @@ allocs/op 均为 13；B/op 中位 656，部分轮首样本因预热/运行时分
 
 - 四项基准只覆盖已验证的 P51 数据路径：转发引擎同步写出口（未启用 `Run`
   异步 egress owner）、IPv4/IPv6 简单单播转发、本地 UDP 回包与 CLI 单接口
-  UDP echo；不包含真实 TUN/网卡、分片重组、conntrack/NAT、FIFO 队列挂载、
+  UDP echo；不包含真实 TUN/网卡、分片重组（另见 §43）、conntrack/NAT、FIFO 队列挂载、
   TCP 终结或 trace 落盘。
 - `BenchmarkForwardIngestUDP*` 的异步 `Run` 路径另外由
   `TestContractDataplaneMultiIfaceForwardAndICMP` 与 `TestRunReadsDeviceAndForwards`
@@ -4598,7 +4601,75 @@ allocs/op 均为 13；B/op 中位 656，部分轮首样本因预热/运行时分
   三项引擎基准的 B/op/allocs/op 与上表一致，再看共享宿主上 CLI 回环是否仍
   在个位数微秒量级。
 
-## 42. 相关报告与入口
+## 43. P53 IPv6 分片重组与转发入站基准（2026-12-19）
+
+> P53（分支 `p53-par-contract`，基于 `origin/main@175814d`）只新增契约测试、
+> 基准与文档，不改生产代码。P52-next 已在 `internal/ip` 与 `internal/forward`
+> 落地 IPv6 分片重组并接入 `Engine.Ingest`，但 §41 的转发引擎基准只覆盖未分片
+> 的 IPv4/IPv6 UDP 入口和本地 `SendUDP`。本节为新的分片数据路径新增 3 项包级
+> 基准：直接 `ip.Reassembler` 的 IPv6 乱序两片重组，以及经
+> `forward.Engine.Ingest` 的 IPv4/IPv6 乱序两片转发全路径。所有基准固定单核
+> 运行、逐项单独执行，不加入既有 `TestHotPathPerformanceGate`、
+> `TestDataPlaneMedianGate` 或 `TestPerformanceGate`，也不改动任何门禁预算或
+> 参考值。
+
+### 43.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkReassembleIPv6OutOfOrder` | `[2001:db8:1::2]:40000 → [2001:db8:2::2]:5353` 的 64 B UDPv6 payload（IPv6 包 112 B，L4 72 B）；按 24 B / 48 B 切成两片后，每次迭代用 `pkt.Pool` 拷贝并 `ip.Parse` 第二片（偏移 24，M=0）与第一片（偏移 0，M=1），依次 `Feed` 到 `NewReassemblerWithPool`；断言先到的第二片未完成、后到的第一片完成，随后把新所有权的重组缓冲归还池。构包/切片在 `ResetTimer` 前完成，计时覆盖两次解析与 `Feed`、乱序重组表、Fragment 头去除、IPv6 载荷长度回填、UDPv6 校验和保持与池归还 |
+| `BenchmarkForwardIngestIPv4Fragments` | 两台丢弃式假 TUN（tun0/tun1）与 `10.0.1.0/24 → tun1` 路由；64 B UDP payload 的 IPv4/UDP 报文按 24 B / 48 B 切成两片。每次迭代先从 `pkt.Pool` 取包拷贝第二片并调用 `Engine.Ingest(0, buf, now)`，断言返回 `VerdictDrop`（缓冲但未完成、不计 malformed drop）；再取包拷贝第一片完成重组，断言返回 `VerdictForward`；覆盖 IPv4 解析/首部校验和、乱序重组、路由查找、TTL 递减、同步出口写与池归还。`ns/op` 是“一对分片（两次 Ingest）”的耗时 |
+| `BenchmarkForwardIngestIPv6Fragments` | 同上但使用 `[2001:db8:1::2]:40000 → [2001:db8:2::2]:5353` 与 `2001:db8:2::/64 → tun1` 路由；完整 IPv6/UDP 包 112 B，按 24 B / 48 B 切成带 8 B Fragment 头的 72 B / 96 B 分片，同样先第二片后第一片。覆盖 IPv6 解析、Fragment 头去除、IPv6 载荷长度更新、hop-limit 递减、UDPv6 校验和保持与同步出口写；每轮结束断言 `pool.Outstanding() == 0` |
+
+命令（逐项单独运行；固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/ip -run '^$' \
+  -bench '^BenchmarkReassembleIPv6OutOfOrder$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardIngestIPv4Fragments$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardIngestIPv6Fragments$' -benchmem -benchtime=2s -count=5
+```
+
+采集在共享开发机上进行，三项基准与重负载测试分开执行；每项共 15 个样本，
+三项的 B/op 与 allocs/op 在各自 15 个样本内完全一致。
+
+### 43.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkReassembleIPv6OutOfOrder` | 1,272 | 1,257 | 1,309 | **1,270 ns/op** | 1,213–1,351 | 832 | 12 |
+| `BenchmarkForwardIngestIPv4Fragments` | 1,613 | 1,560 | 1,765 | **1,691 ns/op** | 1,551–2,556 | 832 | 13 |
+| `BenchmarkForwardIngestIPv6Fragments` | 1,594 | 1,579 | 1,734 | **1,616 ns/op** | 1,568–1,788 | 856 | 13 |
+
+`BenchmarkReassembleIPv6OutOfOrder` 的 3 轮中位数波动约 4%，直接覆盖 IPv6
+分片解析、乱序缓存与完成包重写，832 B/op、12 allocs/op 来自每轮构造池化输入
+副本与重组器内部表项/输出缓冲路径。两项 `Engine.Ingest` 基准均包含同步路径
+的两次 `Ingest` 调用（第二片返回 `VerdictDrop`、第一片返回
+`VerdictForward`），轮间中位数受共享宿主负载影响约 ±10%；IPv4 与 IPv6 的
+合并中位数相差约 4.6%，IPv6 每次迭代多出的 24 B/op 与更长的 IPv6 基础首部
+及两片 Fragment 头拷贝有关，两者 allocs/op 同为 13。
+
+### 43.3 判读与边界
+
+- 三项基准只覆盖已验证的库级同步路径：`ip.Reassembler` 直接两片乱序重组，
+  以及 `Engine.Ingest` 的 IPv4/IPv6 两片转发（未启用 `Run` 异步 egress
+  owner、`Interface.Queue`、conntrack/NAT、本地 UDP 交付/回包、TCP 终结、
+  多片重组、重叠/畸形分片拒绝或超时压力）；对应的跨包正确性断言见
+  `docs/CONTRACT-MATRIX.md` §3.24。
+- `BenchmarkForwardIngestIPv4Fragments` / `IPv6Fragments` 的 `ns/op` 以一对
+  分片（两次 Ingest）为单位，不能与 §41 的单包 `BenchmarkForwardIngestUDP*`
+  直接相减当作重组开销；两者还包含池化拷贝、首片未完成路径和每次迭代的
+  重组表建删。直接测量重组器本身的基准是
+  `BenchmarkReassembleIPv6OutOfOrder`，但它同样包含两次 `ip.Parse` 与池化
+  拷贝，不是纯重组算法微基准。
+- 复跑时保持 `GOMAXPROCS=1`、CPU 亲和性与 `-benchtime=2s -count=5`，先确认
+  B/op 与 allocs/op 是否仍为 832 B/op/12 allocs/op（`internal/ip`）与
+  832/856 B/op、13 allocs/op（`internal/forward`），并检查每轮结束时
+  `pool.Outstanding() == 0` 且无非法 verdict。
+
+## 44. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

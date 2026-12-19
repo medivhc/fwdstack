@@ -3,11 +3,13 @@ package forward
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"io"
 	"net/netip"
 	"testing"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/tunio"
@@ -99,23 +101,105 @@ func newIngestBenchEngine(b *testing.B, v6 bool) (*Engine, *pkt.Pool, []byte) {
 	return eng, pool, raw
 }
 
+func pooledBenchBuffer(pool *pkt.Pool, raw []byte) *pkt.Buffer {
+	buf := pool.Get()
+	if cap(buf.B) < len(raw) {
+		buf.B = make([]byte, len(raw))
+	} else {
+		buf.B = buf.B[:len(raw)]
+	}
+	copy(buf.B, raw)
+	buf.Len = len(raw)
+	return buf
+}
+
 func runIngestBench(b *testing.B, eng *Engine, pool *pkt.Pool, raw []byte) {
 	b.Helper()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		buf := pool.Get()
-		if cap(buf.B) < len(raw) {
-			buf.B = make([]byte, len(raw))
-		} else {
-			buf.B = buf.B[:len(raw)]
-		}
-		copy(buf.B, raw)
-		buf.Len = len(raw)
+		buf := pooledBenchBuffer(pool, raw)
 		if got := eng.Ingest(0, buf, int64(i+1)); got != VerdictForward {
 			b.Fatalf("Ingest verdict = %v, want VerdictForward", got)
 		}
 	}
+}
+
+func benchIPv4Fragments(raw []byte, firstLen int, id uint16) (first, second []byte) {
+	makeFrag := func(offset, n int, more bool) []byte {
+		frag := make([]byte, 20+n)
+		copy(frag[:20], raw[:20])
+		binary.BigEndian.PutUint16(frag[2:4], uint16(len(frag)))
+		binary.BigEndian.PutUint16(frag[4:6], id)
+		flags := uint16(offset / 8)
+		if more {
+			flags |= 0x2000
+		}
+		binary.BigEndian.PutUint16(frag[6:8], flags)
+		ip.UpdateChecksum(frag, ip.Info{Version: ip.V4, IHL: 20})
+		copy(frag[20:], raw[20+offset:20+offset+n])
+		return frag
+	}
+	l4Len := len(raw) - 20
+	return makeFrag(0, firstLen, true), makeFrag(firstLen, l4Len-firstLen, false)
+}
+
+func benchIPv6Fragments(raw []byte, firstLen int, id uint32) (first, second []byte) {
+	makeFrag := func(offset, n int, more bool) []byte {
+		frag := make([]byte, 40+8+n)
+		copy(frag[:40], raw[:40])
+		binary.BigEndian.PutUint16(frag[4:6], uint16(8+n))
+		frag[6] = 44 // Fragment header
+		frag[40] = raw[6]
+		off := uint16(offset)
+		if more {
+			off |= 0x1
+		}
+		binary.BigEndian.PutUint16(frag[42:44], off)
+		binary.BigEndian.PutUint32(frag[44:48], id)
+		copy(frag[48:], raw[40+offset:40+offset+n])
+		return frag
+	}
+	l4Len := len(raw) - 40
+	return makeFrag(0, firstLen, true), makeFrag(firstLen, l4Len-firstLen, false)
+}
+
+func runFragmentIngestBench(b *testing.B, eng *Engine, pool *pkt.Pool, first, second []byte) {
+	b.Helper()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got := eng.Ingest(0, pooledBenchBuffer(pool, second), int64(i*2+1)); got != VerdictDrop {
+			b.Fatalf("partial fragment verdict = %v, want VerdictDrop", got)
+		}
+		if got := eng.Ingest(0, pooledBenchBuffer(pool, first), int64(i*2+2)); got != VerdictForward {
+			b.Fatalf("completing fragment verdict = %v, want VerdictForward", got)
+		}
+	}
+	b.StopTimer()
+	if got := pool.Outstanding(); got != 0 {
+		b.Fatalf("pool outstanding after fragment forwarding = %d, want 0", got)
+	}
+}
+
+// BenchmarkForwardIngestIPv4Fragments measures a two-fragment IPv4 UDP pair
+// (second fragment first, then the first fragment) through Engine.Ingest,
+// including IPv4 reassembly, route lookup, TTL decrement, synchronous egress
+// write and buffer release.
+func BenchmarkForwardIngestIPv4Fragments(b *testing.B) {
+	eng, pool, raw := newIngestBenchEngine(b, false)
+	first, second := benchIPv4Fragments(raw, 24, 0x5151)
+	runFragmentIngestBench(b, eng, pool, first, second)
+}
+
+// BenchmarkForwardIngestIPv6Fragments measures the P52 IPv6 fragment
+// reassembly path through Engine.Ingest for an out-of-order two-fragment pair,
+// including Fragment-header removal, hop-limit decrement and synchronous
+// egress write.
+func BenchmarkForwardIngestIPv6Fragments(b *testing.B) {
+	eng, pool, raw := newIngestBenchEngine(b, true)
+	first, second := benchIPv6Fragments(raw, 24, 0x5252)
+	runFragmentIngestBench(b, eng, pool, first, second)
 }
 
 // BenchmarkForwardIngestUDP measures the P51 hot forwarding path for an IPv4

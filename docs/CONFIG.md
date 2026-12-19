@@ -277,8 +277,11 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   FIFO → `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的跨包边界已由
   P51 固定（§3.21），P51-next 落地 `forward` 真实转发引擎（§3.22），P52 已
   固定库级 `Interface.Queue` → FIFO → 统计生命周期与配置/路由 → 转发/本地
-  UDP/ICMP、CLI 双接口转发契约（§3.23）；CLI 尚未从 `queues[]` 自动创建并
-  挂载队列，`conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
+  UDP/ICMP、CLI 双接口转发契约（§3.23），P53 补固定配置/路由 → `forward` 的
+  IPv4/IPv6 乱序分片转发/本地 UDP 交付与回包、IPv4 重叠冲突拒绝及
+  `hostpath`+native 本地 TCP 终结跨包契约（§3.24）；CLI 尚未从 `queues[]`
+  自动创建并挂载队列，`conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径
+  仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和
