@@ -28,8 +28,8 @@ versioning; dates are UTC.
   `forward.Engine.Run`→stats）与 `cmd/fwdstack/aqm_contract_test.go`（三类
   CLI 真实 timer 数据面/trace），并扩充 `cmd/fwdstack/queue_wiring_test.go`
   合法挂载与非法 raw（负数/非整数/超 limit）用例；同步 CHANGELOG、README、
-  docs/README、CONFIG/ DESIGN/ CONTRACT-MATRIX（追加 §7 P60 续记）/FAQ/
-  DEPLOYMENT/RELEASE/TRACE/api-contract/benchmarks（§53 无新增基准）、
+  docs/README、CONFIG/ DESIGN/ CONTRACT-MATRIX（追加 §8 P60 续记）/FAQ/
+  DEPLOYMENT/RELEASE/TRACE/api-contract/benchmarks（§54 无新增基准）、
   examples/fwdstack.yaml 注释示例。未新增依赖，docs 仅追加不重写既有编号。
 
 - P58 fair 阈值 ECN 标记：`internal/queue/shaper` 的 flow-fair DRR 出口队列
