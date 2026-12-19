@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/medivhc/fwdstack/internal/ip"
+	"github.com/medivhc/fwdstack/internal/tcpterm"
 )
 
 // newBenchStack builds an engine without registering test cleanup so a
@@ -164,6 +165,29 @@ func BenchmarkParseSegment(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if _, err := parseSegment(raw, info); err != nil {
 			b.Fatalf("parseSegment: %v", err)
+		}
+	}
+}
+
+// BenchmarkEngineMatch measures the termination-plane ownership check for an
+// inbound TCP tuple that hits a registered listener. It covers the local
+// hostpath -> tcpterm dispatch decision without packet parsing.
+func BenchmarkEngineMatch(b *testing.B) {
+	st := newTestStack(b, nil)
+	l, err := st.e.Listen(serverAddr)
+	if err != nil {
+		b.Fatalf("Listen: %v", err)
+	}
+	defer l.Close()
+	tuple := tcpterm.Tuple{Src: clientAddr, Dst: serverAddr, Proto: protoTCP}
+	if !st.e.Match(tuple) {
+		b.Fatal("listener tuple did not match")
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !st.e.Match(tuple) {
+			b.Fatal("listener tuple stopped matching")
 		}
 	}
 }

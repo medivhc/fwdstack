@@ -268,8 +268,10 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
 - `queues` 与 `port_map` 尚未接入转发运行时：`internal/queue` 的 FIFO 与
-  注册表已实现（见 `CONTRACT-MATRIX.md` §3.18），`tuncake` 适配器与
-  `port_map` 仍为 stub。
+  注册表已实现（见 `CONTRACT-MATRIX.md` §3.18）；配置 `queues[]` → FIFO →
+  `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的跨包边界已由 P51
+  固定（§3.21），但 `forward` 仍不驱动队列，`conntrack`/`nat`/`port_map`/
+  gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和
