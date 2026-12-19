@@ -5,6 +5,22 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P58 fair 阈值 ECN 标记：`internal/queue/shaper` 的 flow-fair DRR 出口队列
+  `fair` 新增可选 raw 参数 `ecn_threshold`（共享总排队包数阈值）与
+  `flow_ecn_threshold`（DRR 选中 flow 排队包数阈值），均为整数 0..`limit`，
+  默认 0 关闭。`Fair.Dequeue` 在共享令牌足够后、弹出选中 flow 队头前判断
+  总包数或选中 flow 包数是否达阈值（计数含将出队包），命中时通过共享
+  `markECN`（原 `markPrioECN`）将 ECT(0)=2/ECT(1)=1 改为 CE=3：IPv4 更新
+  TOS 低 2 位、`Meta.ECN` 并重算首部校验和，IPv6 更新 traffic class ECN 位
+  与 `Meta.ECN`，DSCP 保持；Not-ECT/已 CE/畸形包不改写，仅实际转换计入
+  `Fair.Stats().ECNMarks` 与转发队列快照；令牌不足返回 nil、默认阈值 0 时
+  不标记不计数，DRR 顺序、共享桶、`NextDeadline`、丢弃原因与 `Close`
+  排空回收不变，`fair` 仍不做 AQM 丢弃。补充 `fair` 校验/标记/阻塞/畸形包
+  单元测试、`forward` 真实转发集成测试、CLI 合法与非法阈值（打开设备前
+  失败）测试及配置→注册表 raw 透传契约测试；同步 README、CHANGELOG、
+  examples/fwdstack.yaml 示例与 CONFIG/DESIGN/CONTRACT-MATRIX（新增 §3.33）
+  /FAQ/TRACE/DEPLOYMENT/RELEASE/api-contract/xplat-smoke/文档索引。
+
 - P57 prio 跨包/CLI 契约补齐、4 项包级基准与编号修复：新增
   `internal/contracts/p57_prio_contract_test.go`，固定 `config.Parse` prio
   （`rate=800`/`burst=35b`/`bands=2`/`dscp=46=0`/`default_band=1`，limit=4）→

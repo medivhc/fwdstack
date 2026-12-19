@@ -63,15 +63,19 @@
 > 原文在 `ff48d67`，后被 P56-par 合并覆盖，P57 恢复）；P57 补齐 `prio` 从
 > 配置 → 注册表 → `forward.Engine.Run` 虚拟时钟严格优先级/deadline/丢弃/
 > 关闭排空与 CLI `runDataplane` 真实严格优先级转发契约，并新增 4 项 prio
-> 包级基准（§3.32，基准数字见 `docs/benchmarks.md` §49，相关报告与入口见 §50）。
+> 包级基准（§3.32，基准数字见 `docs/benchmarks.md` §49，相关报告与入口见 §50）；
+> P58 在 P57 的 `prio` 阈值 ECN 基础上，为 flow-fair DRR 队列 `fair` 增加可选的
+> 共享总排队包数阈值 `ecn_threshold` 与 DRR 选中 flow 阈值 `flow_ecn_threshold`，
+> 成功出队前按阈值把 ECT(0)/ECT(1) 标为 CE 并更新 IPv4 校验和/`ECNMarks`，补齐
+> 包级、`forward` 集成、CLI 非法参数与配置→注册表契约（§3.33）。
 > 日期：2026-12-20
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter 仍是 stub
 > （P51 已在 §3.21 固定其配置映射与显式 `ErrNotImplemented` 边界）；
 > `queue` 类型注册表、`queue/fifo` 与 `queue/shaper`（`shaper`/`fair`/`prio`）已实现并在
 > §3.18/§3.26/§3.29/§3.31 固定契约，P53 起由 CLI 按配置自动挂载出口队列（§3.24），
-> P54/P55/P56/P57 依次补齐 `shaper`/`fair`/`prio` 的挂载、跨包与 CLI 数据面契约
-> （§3.26–§3.32）；
+> P54/P55/P56/P57/P58 依次补齐 `shaper`/`fair`/`prio` 的挂载、跨包与 CLI 数据面
+> 契约（§3.26–§3.33）；
 > `hostpath`/`stats`/`clock` 已实现并在 §3.20 固定契约，P51 起已接入 `forward`
 > 数据面循环和 CLI 生命周期。
 > 编号说明：P54 两条并行分支曾分别占用 §3.25，合并冲突使 `shaper` 小节丢失
@@ -80,7 +84,8 @@
 > `fair` 小节随后被 P55-par 合并（`04032bb`）覆盖（其矩阵行仍在），P56 依据
 > `2446d56` 原文恢复为 §3.29，并把本轮补测与文档校正编号为 §3.30；P56-next
 > 的 `prio` 小节随后被 P56-par 合并（`3f041bd`）覆盖（其矩阵行仍在），P57 依据
-> `ff48d67` 原文恢复为 §3.31，并把本轮补测与文档校正编号为 §3.32。
+> `ff48d67` 原文恢复为 §3.31，并把本轮补测与文档校正编号为 §3.32；P58 新增
+> `fair` 阈值 ECN 小节编号为 §3.33。
 
 ## 1. 边界矩阵
 
@@ -106,11 +111,12 @@
 | 链路 → TCP | `tunio.Device` | `tcpterm/native` | 对端消失时 `Read` 返回 `io.EOF`，`Write` 返回错误；非法批次返回 `errBadBuffer` | 既有 `internal/tunio` 契约测试 |
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
 | 出口队列 → 出口 owner/writer | `queue.Registry` / `fifo.FIFO` | `forward`（可经 `Interface.Queue` 挂载）、库级调用方 | FIFO 保序、满队列丢新并归还池；`Close` 排空归还全部缓冲且幂等；关闭后 `Enqueue` 返回 `ResultClosed` 并消费包；`DequeueBatch` 保持顺序；注册表规范化 kind 并拒绝 nil/空/重复/未知 kind | `TestRegistryRegisterAndNew`、`TestRegistryRejectsInvalidRegistrations`、`TestRegistryNewErrors`、`TestFIFOOrderAndStats`、`TestFIFOFullDropsNewestAndRecycles`、`TestFIFOCloseDrainsAndRejects`、`TestFIFODequeueBatch`、`TestFIFORegisterFactory` |
-| CLI 配置 → 出口队列 → 接口挂载 | `config.Parse` `queues[]`/`ifaces[].queue` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | 启动时按 `queues[]`（对该接口权威）与 `ifaces[].queue`（无 `queues[]` 条目时回退）为每个接口至多构造一个配置队列（`fifo`/`shaper`/`fair`/`prio`）；默认 limit 10240、显式 limit 成为硬上限并共享 `pkt.Pool`；`shaper`/`fair`/`prio` 的非法/缺失 `raw.rate` 与调度参数在打开设备前失败；成功挂载写 `queue.attach(iface,ifindex,kind,limit)` 且启动行含 `queues=N`；配置有效但运行时未知的 kind（如 `tuncake`）在打开设备前以 `exit 1`/`stage=queue` 失败并刷新 `trace.stop`；关闭与部分启动失败回收全部队列缓冲 | `TestRunDataplaneMountsConfiguredQueues`、`TestRunDataplaneQueueFailureBeforeDeviceOpen`、`TestRunDataplaneUDPBusinessPathPersistsTrace`、`TestRunDataplaneMountsShaperQueue`、`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneMountsFairQueue`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneMountsPrioQueue`、`TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen` |
-| 配置 → prio 严格优先级整形与阈值 ECN 标记 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper.Prio` / `forward.Engine` | `prio` 的 `raw.rate` 必填、`burst` 可选，`bands` 1..8、`dscp` 0..63→band、`default_band` 0..`bands-1`，新增可选 `ecn_threshold` 为整数 0..`limit`（默认 0 关闭），未知/重复键与非法值返回 `ErrInvalidConfig`；阈值按所有 band 共享总包数在成功出队前判断，命中时 `markPrioECN` 将 ECT(0)/ECT(1) 改写为 CE=3：IPv4 更新 TOS 低 2 位、`Meta.ECN` 并重算首部校验和，IPv6 更新 traffic class ECN 位与 `Meta.ECN`，DSCP 保持；Not-ECT/已 CE/畸形包不改写，实际转换计入 `ECNMarks`；`forward.Ingest`/`Send` 经挂载 `prio` 的转发包保持 TTL 与有效校验和，优先队列/共享桶/deadline 与关闭排空行为不变 | `TestNewPrioConfigValidation`、`TestPrioECNThresholdMarkingIPv4AndIPv6`、`TestForwardPrioQueueMarksECTOnCongestion`、`TestContractConfigQueuesFeedPrioRegistry` |
+| CLI 配置 → 出口队列 → 接口挂载 | `config.Parse` `queues[]`/`ifaces[].queue` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | 启动时按 `queues[]`（对该接口权威）与 `ifaces[].queue`（无 `queues[]` 条目时回退）为每个接口至多构造一个配置队列（`fifo`/`shaper`/`fair`/`prio`）；默认 limit 10240、显式 limit 成为硬上限并共享 `pkt.Pool`；`shaper`/`fair`/`prio` 的非法/缺失 `raw.rate` 与调度/ECN 阈值参数在打开设备前失败；成功挂载写 `queue.attach(iface,ifindex,kind,limit)` 且启动行含 `queues=N`；配置有效但运行时未知的 kind（如 `tuncake`）在打开设备前以 `exit 1`/`stage=queue` 失败并刷新 `trace.stop`；关闭与部分启动失败回收全部队列缓冲 | `TestRunDataplaneMountsConfiguredQueues`、`TestRunDataplaneQueueFailureBeforeDeviceOpen`、`TestRunDataplaneUDPBusinessPathPersistsTrace`、`TestRunDataplaneMountsShaperQueue`、`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneMountsFairQueue`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneMountsPrioQueue`、`TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen` |
+| 配置 → prio 严格优先级整形与阈值 ECN 标记 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper.Prio` / `forward.Engine` | `prio` 的 `raw.rate` 必填、`burst` 可选，`bands` 1..8、`dscp` 0..63→band、`default_band` 0..`bands-1`，新增可选 `ecn_threshold` 为整数 0..`limit`（默认 0 关闭），未知/重复键与非法值返回 `ErrInvalidConfig`；阈值按所有 band 共享总包数在成功出队前判断，命中时 `markECN` 将 ECT(0)/ECT(1) 改写为 CE=3：IPv4 更新 TOS 低 2 位、`Meta.ECN` 并重算首部校验和，IPv6 更新 traffic class ECN 位与 `Meta.ECN`，DSCP 保持；Not-ECT/已 CE/畸形包不改写，实际转换计入 `ECNMarks`；`forward.Ingest`/`Send` 经挂载 `prio` 的转发包保持 TTL 与有效校验和，优先队列/共享桶/deadline 与关闭排空行为不变 | `TestNewPrioConfigValidation`、`TestPrioECNThresholdMarkingIPv4AndIPv6`、`TestForwardPrioQueueMarksECTOnCongestion`、`TestContractConfigQueuesFeedPrioRegistry` |
 | 配置 → 出口队列 | `config.Parse` `queues[]` | `queue.Registry` / `fifo` | 配置接受的 FIFO 条目可经 `fifo.Register` 构造 `*fifo.FIFO` 与 `BatchDequeuer`；`iface` 保持配置的 0-based 索引；kind 归一化、默认 limit 10240 与负 limit 拒绝在两层一致；显式 limit 是运行时硬上限；配置接受 `tuncake` 名称但仅注册 fifo 的注册表返回 `ErrUnknownKind`，`tuncake.New` 返回 `ErrNotImplemented` | `TestContractConfigQueuesFeedFIFORegistry`、`TestContractConfigAndQueueAgreeOnBoundaries` |
-| 配置 → fair 流公平整形队列 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper.Fair`、`forward.Engine` FlowHash | `fair` 是配置层可接受 kind；`raw.rate` 必填（同 `shaper` 速率语法），`raw.burst` 可选默认 65536，`raw.flows` 为 1..4096（默认 256）、`raw.quantum` 为 1..65535（默认 1500）、`raw.flow_limit` 为 0..`limit`（默认 0，仅受总 limit），未知/重复键与非法值返回 `ErrInvalidConfig`；注册表构造 `*shaper.Fair` 与 `BatchDequeuer`；`forward.Ingest`/`Send` 以无分配 FNV-1a 按 IPv4/IPv6 5 元组（TCP/UDP 端口、ICMP/ICMPv6 type/code/id）标注非零 `FlowHash`；per-flow FIFO 按 DRR quantum 轮转并共享 token bucket，满队列/超桶/flow 超限/flow 表满分别记 `queue_full`/`exceeds_burst`/`flow_full`/`flow_table_full`；令牌不足时 `Dequeue` 返回 nil 且保留 DRR 状态、`NextDeadline` 给出精确重填时间，`Close` 排空全部 flow 并归还池 | `TestContractConfigQueuesFeedFairRegistry`、`TestFairDRRRoundRobinAndBatch`、`TestFairDropsOversizedFullAndNil`、`TestFairFlowLimitAndFlowTableDrops`、`TestFlowHashStablePerFiveTuple`、`TestIngestAnnotatesFlowHashForFairQueue`、`TestRunEgressLoopHonorsFairDeadline`、`TestContractFairForwardRunDRRDeadlineDropsAndClose`、`TestContractDataplaneFairDRRRoundRobin` |
-| CLI 配置 → fair 队列挂载与真实 DRR 转发 | `config.Parse` `queues[]` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | CLI 注册 `fair` 工厂，解析 `rate`/`burst`/`flows`/`quantum`/`flow_limit`，挂载后写 `queue.attach(iface,ifindex,kind=fair,limit=...)` 并计入 `queues=N`；非法 `fair` 参数（缺 rate、坏 rate、flows=0 等）在打开设备前以 `exit 1`/`stage=queue` 失败、无 `iface.open`/`queue.attach` 且刷新 `trace.stop`；真实 800 bits/s/35 B 桶下 tun0 首包立即从 tun1 写出，随后 FlowHash A 两包与 B 一包按 DRR 以 A2/B1/A3 顺序转发（非 FIFO A2/A3/B1），首延迟包至少等待 180 ms（理论 270 ms），TTL=63、IPv4/UDP 校验和与 payload 保持、tun0 无写，SIGTERM 退出 0 且 stderr 空、设备关闭 | `TestRunDataplaneMountsFairQueue`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestContractDataplaneFairDRRRoundRobin` |
+| 配置 → fair 流公平整形队列 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper.Fair`、`forward.Engine` FlowHash | `fair` 是配置层可接受 kind；`raw.rate` 必填（同 `shaper` 速率语法），`raw.burst` 可选默认 65536，`raw.flows` 为 1..4096（默认 256）、`raw.quantum` 为 1..65535（默认 1500）、`raw.flow_limit` 为 0..`limit`（默认 0，仅受总 limit），可选 `raw.ecn_threshold`/`raw.flow_ecn_threshold` 为整数 0..`limit`（默认 0 关闭），未知/重复键与非法值返回 `ErrInvalidConfig`；注册表构造 `*shaper.Fair` 与 `BatchDequeuer`；`forward.Ingest`/`Send` 以无分配 FNV-1a 按 IPv4/IPv6 5 元组（TCP/UDP 端口、ICMP/ICMPv6 type/code/id）标注非零 `FlowHash`；per-flow FIFO 按 DRR quantum 轮转并共享 token bucket，满队列/超桶/flow 超限/flow 表满分别记 `queue_full`/`exceeds_burst`/`flow_full`/`flow_table_full`；令牌不足时 `Dequeue` 返回 nil 且保留 DRR 状态、`NextDeadline` 给出精确重填时间，`Close` 排空全部 flow 并归还池；P58 阈值 ECN 标记仅在成功出队前发生且不改变 DRR/桶/丢弃行为（见下一条） | `TestContractConfigQueuesFeedFairRegistry`、`TestFairDRRRoundRobinAndBatch`、`TestFairDropsOversizedFullAndNil`、`TestFairFlowLimitAndFlowTableDrops`、`TestFlowHashStablePerFiveTuple`、`TestIngestAnnotatesFlowHashForFairQueue`、`TestRunEgressLoopHonorsFairDeadline`、`TestContractFairForwardRunDRRDeadlineDropsAndClose`、`TestContractDataplaneFairDRRRoundRobin` |
+| 配置 → fair 阈值 ECN 标记 | `config.Parse` `queue.Config.Raw` / `shaper.Fair` | `shaper.Fair` / `forward.Engine` / `stats.Collector` | `ecn_threshold`（共享总排队包数阈值）与 `flow_ecn_threshold`（DRR 选中 flow 的排队包数阈值）均为整数 0..`limit`（默认 0 关闭）；`Dequeue` 在共享令牌足够、即将返回选中 flow 队头前判断总包数 ≥ `ecn_threshold` 或选中 flow 包数 ≥ `flow_ecn_threshold`（任一阈值 > 0 且计数含将出队包），命中时经共享 `markECN` 将 ECT(0)=2/ECT(1)=1 改为 CE=3：IPv4 更新 TOS 低 2 位、`Meta.ECN` 并重算首部校验和（DSCP 保持），IPv6 更新 traffic class ECN 位与 `Meta.ECN`；Not-ECT/已 CE/畸形包不改写；仅实际转换使 `Fair.Stats().ECNMarks` 与转发队列快照 `ECNMarks` 加一；令牌不足返回 nil 或默认阈值 0 时既不标记也不计数；不改变 DRR 顺序、共享桶、`NextDeadline`、丢弃原因或 `Close` 排空 | `TestNewFairConfigValidation`、`TestFairECNThresholdMarkingIPv4AndIPv6`、`TestFairFlowECNThresholdBlockedAndMalformed`、`TestForwardFairQueueMarksECTOnCongestion` |
+| CLI 配置 → fair 队列挂载与真实 DRR 转发 | `config.Parse` `queues[]` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | CLI 注册 `fair` 工厂，解析 `rate`/`burst`/`flows`/`quantum`/`flow_limit`/`ecn_threshold`/`flow_ecn_threshold`，挂载后写 `queue.attach(iface,ifindex,kind=fair,limit=...)` 并计入 `queues=N`；非法 `fair` 参数（缺 rate、坏 rate、flows=0、阈值负值/超 limit/非整数等）在打开设备前以 `exit 1`/`stage=queue` 失败、无 `iface.open`/`queue.attach` 且刷新 `trace.stop`；真实 800 bits/s/35 B 桶下 tun0 首包立即从 tun1 写出，随后 FlowHash A 两包与 B 一包按 DRR 以 A2/B1/A3 顺序转发（非 FIFO A2/A3/B1），首延迟包至少等待 180 ms（理论 270 ms），TTL=63、IPv4/UDP 校验和与 payload 保持、tun0 无写，SIGTERM 退出 0 且 stderr 空、设备关闭 | `TestRunDataplaneMountsFairQueue`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestContractDataplaneFairDRRRoundRobin` |
 | 配置 → prio 多 band 严格优先级整形队列 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper.Prio`、`forward.Engine` DSCP/ECN | `prio` 是配置层可接受 kind；`raw.rate` 必填（同 `shaper` 速率语法），`raw.burst` 可选默认 65536，`raw.bands` 为 1..8（默认 4）、`raw.dscp` 为逗号分隔 `dscp=band`（DSCP 0..63、band 0..`bands-1`、重复 DSCP 非法）、`raw.default_band` 为 0..`bands-1`（默认 `bands-1`），未知/重复键与非法值返回 `ErrInvalidConfig`；注册表构造 `*shaper.Prio` 与 `BatchDequeuer`；`forward.Ingest`（重组后）/`Send` 从 IP 首部标注 `Meta.DSCP`/`Meta.ECN`；band 0 严格优先于低 band、同 band FIFO、所有 band 共享总 limit 与同一个 token bucket，令牌不足时低 band 不得绕过且 `NextDeadline` 给出精确重填时间；丢弃记 `queue_full`/`exceeds_burst`/`nil_buffer`/`closed`，`Close` 排空全部 band 并归还池；配置/注册表构造的队列经 `forward.Engine.Run` 在虚拟时钟下按精确 deadline 唤醒并按严格优先级写出 | `TestContractConfigQueuesFeedPrioRegistry`、`TestNewPrioConfigValidation`、`TestPrioStrictPriorityAndBatch`、`TestPrioSharedBucketDeadline`、`TestPrioDropsFullOversizedNilAndClosed`、`TestPrioCloseDrainsAllBands`、`TestPrioBandCompactionKeepsFIFO`、`TestIngestAndSendAnnotateTrafficClassForPrioQueue`、`TestContractPrioForwardRunStrictPriorityDeadlineDropsAndClose` |
 | CLI 配置 → prio 队列挂载与真实严格优先级转发 | `config.Parse` `queues[]` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | CLI 注册 `prio` 工厂，解析 `rate`/`burst`/`bands`/`dscp`/`default_band`，挂载后写 `queue.attach(iface,ifindex,kind=prio,limit=...)` 并计入 `queues=N`；缺失/非法 rate、越界 bands 或非法 dscp 在打开设备前以 `exit 1`/`stage=queue` 失败、无 `iface.open`/`queue.attach` 且刷新 `trace.stop`；真实 800 bits/s/35 B 桶下 tun0 首包立即从 tun1 写出，随后低/高/高入队按严格优先级以 高/高/低 顺序转发（非 FIFO 低/高/高），首延迟包至少等待 180 ms（理论 270 ms），TTL=63、DSCP/ECN、IPv4/UDP 校验和与 payload/端口保持、tun0 无写，SIGTERM 退出 0 且 stderr 空、设备关闭 | `TestRunDataplaneMountsPrioQueue`、`TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen`、`TestContractDataplanePrioStrictPriorityForward` |
 | 配置 → shaper 整形队列 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper` | `shaper` 是配置层可接受 kind；`raw.rate` 必填且解析为 bits/s（十进制后缀，上限 1 Tbit/s），`raw.burst` 可选并解析为字节（默认 65536，二进制后缀，上限 1 GiB），未知/重复键与非法值返回 `ErrInvalidConfig`；注册表构造 `*shaper.Shaper` 与 `BatchDequeuer`；满队列丢新记 `queue_full`，超桶深丢包记 `exceeds_burst`；令牌不足时 `Dequeue` 返回 nil 且 `NextDeadline` 给出精确重填时间，`Close` 排空并归还池 | `TestContractConfigQueuesFeedShaperRegistry`、`TestShaperRateLimitAndDeadline`、`TestShaperDropsOversizedFullAndNil` |
@@ -1278,11 +1284,55 @@ git diff --check
 `docs/benchmarks.md` §49；`go test ./... -count=1 -p 1` 全包 PASS。
 `conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
 
+### 3.33 P58 fair 阈值 ECN 标记（2026-12-20）
+
+分支 `p58-next`，基于 `origin/main@90087e2`。在 P57 `prio` 阈值 ECN 标记
+（§3.32）与 P55 flow-fair DRR 整形队列 `fair`（§3.29）基础上，把共享
+`markECN`（原 `markPrioECN`，`internal/queue/shaper/ecn.go`）扩展到 `fair`：
+`Fair` 新增可选 raw 参数 `ecn_threshold`（共享总排队包数阈值）与
+`flow_ecn_threshold`（DRR 选中 flow 的排队包数阈值），均为整数 0..`limit`，
+默认 0 关闭；`Dequeue` 在共享令牌足够后、弹出选中 flow 队头前判断
+`ecn_threshold > 0 && count >= ecn_threshold` 或
+`flow_ecn_threshold > 0 && f.count >= flow_ecn_threshold`（计数包含即将出队的
+包），任一成立且报文为 ECT(0)=2/ECT(1)=1 时改写为 CE=3，同步 `Meta.ECN`、
+重算 IPv4 首部校验和或改写 IPv6 traffic class ECN 位并保留 DSCP；实际转换
+计入 `Fair.Stats().ECNMarks` 并透出到 `forward` 队列快照。令牌不足返回 nil、
+Not-ECT、已 CE 与畸形包均不标记不计数；两个阈值均为 0 时默认行为、DRR
+顺序、共享桶、`NextDeadline`、丢弃原因与 `Close` 排空回收保持不变；`fair`
+仍不做 AQM 丢弃，`shaper` 仍不含 ECN 标记。`NewFair` 校验两个阈值为
+0..`limit` 整数，CLI 与 `fair` 注册表同步拒绝非法值（打开设备前
+`stage=queue`）。
+
+| 契约测试 | 固定行为 |
+|---|---|
+| `TestNewFairConfigValidation` | 默认 `ecnThreshold`/`flowECNThreshold` 均为 0；接受合法 raw 值并解析到 `Fair`；两参数负数、超 `limit` 与非整数均返回 `ErrInvalidConfig`；未知/重复/空 raw 键仍拒绝 |
+| `TestFairECNThresholdMarkingIPv4AndIPv6` | 共享阈值 3 下，两个 flow 合计 3 包，仅首包在成功出队时由 ECT(0) 标为 CE 并保持 DSCP 10、更新 `Meta.ECN=3` 与 IPv4 校验和，剩余两包低于阈值保持原 ECN；`ECNMarks=1`；两阈值均为 0 时同形包不变且 `ECNMarks=0` |
+| `TestFairFlowECNThresholdBlockedAndMalformed` | 单流阈值 2 只按选中 flow 包数判断：共享队列 3 包时仅 flow 1 首包被标记，第二包与单包 flow 2 保持；令牌不足的 `Dequeue(0)` 返回 nil 且不标记不计数，`NextDeadline(0)=280000000`，在精确 280,000,000 ns 成功出队时才标记 ECT(0)→CE；IPv6 ECT(1) 保持 DSCP 46 并标 CE；单字节畸形包原样出队不改写 `Meta.ECN`、不计入 `ECNMarks` |
+| `TestForwardFairQueueMarksECTOnCongestion` | `forward.Engine` 挂载 `NewFair`（`flow_ecn_threshold=1`，共享阈值 8 不触发）：`Ingest` 与 `Send` 三包经真实转发路径出队，IPv4 ECT(0)→CE、ECT(1)→CE 且 DSCP 分别保持 46/34，IPv4 首部校验和有效，Not-ECT 保持 0；`fair.Stats()` 为 3 包/0 drop/0 backlog/`ECNMarks=2`，`Snapshot().Queues[1].ECNMarks=2`，池无泄漏 |
+| CLI 配置 → fair 队列挂载 | `TestRunDataplaneMountsFairQueue` 在 fair mount 配置中加入 `ecn_threshold`/`flow_ecn_threshold` 合法 raw 值；`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen` 覆盖两阈值负值与非整数（并在超 `limit` 场景）在打开设备前以 `exit 1`/`stage=queue` 失败且无 `iface.open`/`queue.attach` |
+| `TestContractConfigQueuesFeedFairRegistry` | `config.Parse` fair raw 保留 `ecn_threshold=4`/`flow_ecn_threshold=2` 并透传到注册表构造 `*shaper.Fair`；`flow_ecn_threshold` 超 `limit` 的注册表构造返回 `ErrInvalidConfig` |
+
+复验命令：
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./internal/queue/shaper ./internal/config ./internal/forward ./internal/contracts ./cmd/fwdstack -count=1 -race
+go test ./... -count=1 -p 1
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+git diff --check
+```
+
+结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与 `git diff --check`
+通过；目标 5 包 `-race` 全 PASS；`go test ./... -count=1 -p 1` 全包 PASS；
+示例配置 `-check-config` 输出 `fwdstack: configuration OK`。
+
 ## 4. 未覆盖边界
 
 - P51 已落地 `forward.Engine` 的解析/重组/本地/转发/路由总顺序与 CLI UDP 数据面（§3.22），P52 补上 IPv6 分片重组入站路径（§3.23），P53 固定配置/路由 → `Ingest` 的 IPv4/IPv6 乱序分片转发、本地 UDP 交付/回包、IPv4 重叠冲突拒绝与 `hostpath`+native 本地 TCP 终结实路径（§3.25），P54 固定 token-bucket `shaper` 与出口 deadline 调度（§3.26）、补全库级本机 TCP 完整流/未分片 IPv6 本地/错误边界/CLI IPv6 数据面（§3.27），P55 补齐 `shaper` 在 `forward.Engine.Run` 精确 deadline 唤醒/超桶丢弃/关闭排空与 CLI 真实整形转发契约（§3.28），并行补齐 `fair` 流公平 DRR 队列/FlowHash/CLI 挂载（§3.29），P56 固定 `fair` 经 `forward.Engine.Run` 虚拟时钟 DRR/deadline/flow 与桶上限丢弃/关闭排空及 CLI 真实 DRR 转发契约（§3.30），P57 恢复并固定 `prio` 经 `forward.Engine.Run` 虚拟时钟严格优先级/deadline/丢弃/关闭排空及 CLI 真实严格优先级转发契约（§3.31/§3.32）；但 `forward` 的 conntrack/NAT 运行路径仍由 stub 占位，完整的“有状态 NAT + 出口队列 + NAT 后校验和改写”尚无端到端契约。
 - `conntrack`/`nat` 是 stub：§3.21 已固定配置归一化到 typed 规则的映射、`Tuple.Reverse`/`IsZero`、NAT 零 `Stats` 与未实现入口的显式失败，但 NAT 校验和改写、连接表查找/更新/GC 与端口耗尽仍没有可执行契约。
-- `queue/tuncake` 仍是 stub：FIFO、`shaper`、`fair`、`prio` 与注册表已可用并有 §3.18/§3.26/§3.29/§3.31 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约；CLI 自 P53 起自动创建并挂载 `fifo`/`shaper`/`fair`/`prio`（§3.24、§3.29、§3.31），P54 另补挂载 FIFO 的转发基准（`BenchmarkForwardIngestUDPWithQueue`），P55 固定 `shaper` 经 `Run` 与 CLI 数据面的真实整形延迟并补 3 项 shaper 基准（§3.28），P56 固定 `fair` 经 `Run` 与 CLI 的真实 DRR 转发并补 4 项 fair 基准（§3.30），P57 固定 `prio` 经 `Run` 与 CLI 的真实严格优先级转发并补 4 项 prio 基准（§3.31/§3.32）；`shaper`/`fair`/`prio` 不含 AQM/ECN 标记、多队列或 tun-cake 语义，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
-- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环，P53 固定 `hostpath`+native 经 `forward` 的本地 TCP 拦截/转发/坏校验和拒绝边界（§3.25），P54 固定库级完整本地 TCP 流（§3.27）与 `shaper` 整形/egress deadline 调度（§3.26），P55 补齐 `shaper` 跨包与 CLI 实路径（§3.28）并固定 `fair` 流公平 DRR 队列/CLI 挂载（§3.29），P56 补齐 `fair` 跨包与 CLI DRR 实路径（§3.30），P57 恢复并补齐 `prio` 跨包与 CLI 严格优先级实路径（§3.31/§3.32）；但 CLI 数据面仍只装配 `forwarding=udp`（未接 TCP 终结），portmap 运行路径也未接入。
+- `queue/tuncake` 仍是 stub：FIFO、`shaper`、`fair`、`prio` 与注册表已可用并有 §3.18/§3.26/§3.29/§3.31/§3.33 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约；CLI 自 P53 起自动创建并挂载 `fifo`/`shaper`/`fair`/`prio`（§3.24、§3.29、§3.31、§3.33），P54 另补挂载 FIFO 的转发基准（`BenchmarkForwardIngestUDPWithQueue`），P55 固定 `shaper` 经 `Run` 与 CLI 数据面的真实整形延迟并补 3 项 shaper 基准（§3.28），P56 固定 `fair` 经 `Run` 与 CLI 的真实 DRR 转发并补 4 项 fair 基准（§3.30），P57 固定 `prio` 经 `Run` 与 CLI 的真实严格优先级转发并补 4 项 prio 基准（§3.31/§3.32），P58 为 `fair`/`prio` 增加阈值 ECN CE 标记（§3.33/§3.32）；`prio`/`fair` 仍不做 AQM 丢弃，`shaper` 不含 ECN 标记，均不含多队列或 tun-cake 语义，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
+- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环，P53 固定 `hostpath`+native 经 `forward` 的本地 TCP 拦截/转发/坏校验和拒绝边界（§3.25），P54 固定库级完整本地 TCP 流（§3.27）与 `shaper` 整形/egress deadline 调度（§3.26），P55 补齐 `shaper` 跨包与 CLI 实路径（§3.28）并固定 `fair` 流公平 DRR 队列/CLI 挂载（§3.29），P56 补齐 `fair` 跨包与 CLI DRR 实路径（§3.30），P57 恢复并补齐 `prio` 跨包与 CLI 严格优先级实路径（§3.31/§3.32），P58 补齐 `fair` 阈值 ECN 标记的包级/`forward`/CLI 参数校验边界（§3.33）；但 CLI 数据面仍只装配 `forwarding=udp`（未接 TCP 终结），portmap 运行路径也未接入。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

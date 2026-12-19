@@ -1742,9 +1742,11 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   所需的绝对时间，由 `forward` egress owner 的 `clock.Timer` 唤醒。
 - 丢弃分类：`queue_full`、`exceeds_burst`、`flow_full`、`flow_table_full`、
   `nil_buffer`、`closed`；`Close` 无视 token 与 deficit 排空全部 flow 并归还池；
-  `DequeueBatch` 按 DRR 顺序取出当前可发送的报文。
+  `DequeueBatch` 按 DRR 顺序取出当前可发送的报文。`Fair` 在 P58 增加可选
+  `ecn_threshold`/`flow_ecn_threshold` 阈值 ECN 标记（见 §8.4.5），不做 AQM 丢弃。
 - CLI 注册 `fifo`/`shaper`/`fair`；`fair` 配置错误（缺 rate、非法
-  flows/quantum/flow_limit 等）在打开设备前以 `stage=queue` 失败。
+  flows/quantum/flow_limit/ecn_threshold/flow_ecn_threshold 等）在打开设备前以
+  `stage=queue` 失败。
 
 ### 8.4.3 多 band 严格优先级整形队列 `prio`（P56）
 
@@ -1778,7 +1780,8 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   所有 band 共享的总排队包数 `count >= ecn_threshold`；仅此时尝试 ECN 标记。
   阈值不按 band、flow 或字节计算，启用时对所有 band 生效，严格优先级、令牌桶
   与 `NextDeadline` 调度保持不变。
-- `markPrioECN`（`internal/queue/shaper/ecn.go`）用 `ip.Parse` 解析包：IPv4 将
+- `markECN`（`internal/queue/shaper/ecn.go`，P57 起由 `prio` 使用，P58 起由
+  `fair` 共用）用 `ip.Parse` 解析包：IPv4 将
   TOS 低 2 位从 ECT(0)=2 或 ECT(1)=1 改为 CE=3，同步 `Buffer.Meta.ECN=3`，
   再用 `ip.UpdateChecksum(raw, info)` 重算 IPv4 首部校验和（DSCP 位保持）；
   IPv6 改写第二个首部字节的 ECN 位（traffic class 低 2 位）并同步元数据，
@@ -1789,7 +1792,31 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
 - `NewPrio` 校验 `ecn_threshold` 为 0..`limit` 的整数（未知/重复 raw 键仍拒绝）；
   CLI 注册/挂载与非法值在打开设备前 `stage=queue` 失败的边界沿用 P56。
 - 该能力是“阈值 ECN 标记”，不是基于队列时延/概率的 AQM 丢弃；`prio` 仍不做
-  AQM 丢包，`shaper`/`fair` 仍不含 ECN 标记。
+  AQM 丢包，`shaper` 仍不含 ECN 标记（`fair` 自 P58 起支持阈值 ECN 标记，见
+  §8.4.5）。
+
+### 8.4.5 fair 阈值 ECN 标记（P58）
+
+`fair` 增加可选 raw 参数 `ecn_threshold`（共享总排队包数阈值）与
+`flow_ecn_threshold`（DRR 选中 flow 的排队包数阈值），均为整数 0..`limit`，
+默认 0 关闭：
+
+- `Fair.Dequeue` 在共享 token bucket 足够、即将成功返回 DRR 选中 flow 的队头
+  报文之前判断：`ecn_threshold > 0 && count >= ecn_threshold` 或
+  `flow_ecn_threshold > 0 && f.count >= flow_ecn_threshold`（计数均包含即将出队
+  的包）任一成立时尝试 ECN 标记。阈值不改变 DRR 游标、per-flow FIFO、共享桶
+  或 `NextDeadline` 调度。
+- 标记复用 `markECN`（`internal/queue/shaper/ecn.go`）：IPv4 将 TOS 低 2 位从
+  ECT(0)=2/ECT(1)=1 改为 CE=3，同步 `Meta.ECN=3` 并重算 IPv4 首部校验和
+  （DSCP 保持）；IPv6 改写 traffic class ECN 位并同步元数据，无首部校验和。
+- 仅实际成功出队才尝试并计数；令牌不足返回 nil 时既不标记也不计数。
+  Not-ECT(0)、已 CE(3)、非 IP/畸形/空包不改写且不计入；每次实际 ECT→CE 转换
+  使 `Fair.Stats().ECNMarks`（及 `forward` 队列快照）加一。两个阈值均为 0（默认）
+  时行为与 P55 完全一致。
+- `NewFair` 校验两个阈值为 0..`limit` 的整数（未知/重复 raw 键仍拒绝）；CLI
+  注册/挂载与非法阈值在打开设备前 `stage=queue` 失败的边界沿用 P55。
+- 该能力是“共享总阈值或单流阈值”的 ECN 标记，不是 AQM/概率丢弃；`fair` 仍不做
+  AQM 丢包，`shaper` 仍不含 ECN 标记。
 
 ### 8.5 tun-cake 适配
 

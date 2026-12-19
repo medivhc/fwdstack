@@ -32,8 +32,9 @@
 > 范围：IP 解析、ICMP、UDP、TCP native 终结、路由查找、TUN/adapter 适配层与
 > 跨平台契约。P51 起 `forward.Engine` 已有基础 IPv4/IPv6 转发并接入
 > `hostpath`/`stats`/`clock`/UDP mux/ICMP；`conntrack`、`nat`、`portmap` 仍是
-> stub，`queue/fifo`、`queue/shaper`（`shaper`/`fair`/`prio`，`prio` 支持可选
-> `ecn_threshold` 阈值 ECN 标记）可由 CLI 按配置自动挂载，`queue/tuncake` 仍为 stub，
+> stub，`queue/fifo`、`queue/shaper`（`shaper`/`fair`/`prio`；`fair` 支持可选
+> `ecn_threshold`/`flow_ecn_threshold`，`prio` 支持可选 `ecn_threshold` 阈值
+> ECN 标记）可由 CLI 按配置自动挂载，`queue/tuncake` 仍为 stub，
 > 不属于本轮平台冒烟范围。
 > 完整发布门禁见
 > [release-e2e.md](release-e2e.md)，平台差异见 [PLATFORMS.md](PLATFORMS.md)。

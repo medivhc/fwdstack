@@ -420,7 +420,7 @@ func TestPrioRegistry(t *testing.T) {
 	}
 }
 
-func newIPv4PriorityPacket(t *testing.T, dscp, ecn uint8, payload string) *pkt.Buffer {
+func newIPv4ECNPacket(t *testing.T, dscp, ecn uint8, payload string) *pkt.Buffer {
 	t.Helper()
 	b := testutil.BuildIPv4UDP(
 		netip.MustParseAddrPort("10.0.0.1:1234"),
@@ -434,7 +434,7 @@ func newIPv4PriorityPacket(t *testing.T, dscp, ecn uint8, payload string) *pkt.B
 	return b
 }
 
-func newIPv6PriorityPacket(dscp, ecn uint8) *pkt.Buffer {
+func newIPv6ECNPacket(dscp, ecn uint8) *pkt.Buffer {
 	tc := dscp<<2 | ecn
 	raw := make([]byte, 40)
 	raw[0] = 0x60 | tc>>4
@@ -479,9 +479,9 @@ func TestPrioECNThresholdMarkingIPv4AndIPv6(t *testing.T) {
 	// packet reach the shared threshold of 3. The high-priority head is
 	// marked CE when dequeued while the later lower-band packets are below
 	// the threshold and stay ECT(0).
-	high := newIPv4PriorityPacket(t, 46, 2, "high")
-	low1 := newIPv4PriorityPacket(t, 0, 2, "low1")
-	low2 := newIPv4PriorityPacket(t, 0, 2, "low2")
+	high := newIPv4ECNPacket(t, 46, 2, "high")
+	low1 := newIPv4ECNPacket(t, 0, 2, "low1")
+	low2 := newIPv4ECNPacket(t, 0, 2, "low2")
 	for _, p := range []*pkt.Buffer{low1, low2, high} {
 		if got := q.Enqueue(p, 0); got != queue.ResultQueued {
 			t.Fatalf("Enqueue %q = %v", p.Bytes(), got)
@@ -522,10 +522,10 @@ func TestPrioECNThresholdMarkingIPv4AndIPv6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notECT := newIPv4PriorityPacket(t, 46, 0, "not-ect")
-	alreadyCE := newIPv4PriorityPacket(t, 46, 3, "ce")
-	ect0 := newIPv4PriorityPacket(t, 46, 2, "ect0")
-	ect1 := newIPv4PriorityPacket(t, 34, 1, "ect1")
+	notECT := newIPv4ECNPacket(t, 46, 0, "not-ect")
+	alreadyCE := newIPv4ECNPacket(t, 46, 3, "ce")
+	ect0 := newIPv4ECNPacket(t, 46, 2, "ect0")
+	ect1 := newIPv4ECNPacket(t, 34, 1, "ect1")
 	for _, p := range []*pkt.Buffer{notECT, alreadyCE, ect0, ect1} {
 		if got := q.Enqueue(p, 0); got != queue.ResultQueued {
 			t.Fatalf("Enqueue = %v", got)
@@ -563,7 +563,7 @@ func TestPrioECNThresholdMarkingIPv4AndIPv6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v6 := newIPv6PriorityPacket(46, 1)
+	v6 := newIPv6ECNPacket(46, 1)
 	bad := &pkt.Buffer{B: []byte{0x60}, Len: 1, Meta: pkt.Meta{ECN: 2}}
 	if got := q.Enqueue(v6, 0); got != queue.ResultQueued {
 		t.Fatalf("Enqueue IPv6 = %v", got)

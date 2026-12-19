@@ -257,7 +257,7 @@ func (s *Prio) Dequeue(now int64) *pkt.Buffer {
 		return nil
 	}
 	s.tokens -= milliBits(b.Len)
-	if s.ecnThreshold > 0 && s.count >= s.ecnThreshold && markPrioECN(b) {
+	if s.ecnThreshold > 0 && s.count >= s.ecnThreshold && markECN(b) {
 		s.ecnMarks++
 	}
 	s.popHead(pb)

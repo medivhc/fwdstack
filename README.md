@@ -50,7 +50,8 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 > 历史小节，并补齐 `prio` 配置 → 注册表 → `forward.Engine.Run` 虚拟时钟严格
 > 优先级/deadline/丢弃/关闭排空与 CLI `runDataplane` 真实严格优先级转发契约
 > （§3.32），新增 4 项 prio 包级基准（`benchmarks.md` §49，相关报告与入口现见
-> §50）。`conntrack`/
+> §50）；P58 为 flow-fair DRR 队列 `fair` 增加可选共享总阈值 `ecn_threshold` 与
+> 单流阈值 `flow_ecn_threshold` 的阈值 ECN 标记（§3.33）。`conntrack`/
 > `nat`/`portmap` 的运行路径仍是 stub（§3.21 已固定显式
 > `ErrNotImplemented` 与配置映射边界）。
 > **当前版本已经可以运行基础 IPv4/IPv6 转发 daemon，但还不是完整 NAT 网关；
@@ -115,14 +116,14 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
 | FIFO 出口队列与类型注册表 | 可用（P48；P53 起 CLI 按 `queues[]`/`ifaces[].queue` 自动挂载） | `internal/queue`、`internal/queue/fifo` |
 | 出口整形队列（token bucket） | 可用（P54；`kind: shaper` + raw `rate`/`burst`，CLI 自动挂载并由 `NextDeadline` 定时发包） | `internal/queue/shaper` |
-| 流公平 DRR 整形队列 | 可用（P55；`kind: fair` + raw `rate`/`burst`/`flows`/`quantum`/`flow_limit`，按 5 元组 `FlowHash` 分流并与 `shaper` 共享 token bucket，CLI 自动挂载） | `internal/queue/shaper` |
+| 流公平 DRR 整形队列 | 可用（P55；`kind: fair` + raw `rate`/`burst`/`flows`/`quantum`/`flow_limit`/`ecn_threshold`/`flow_ecn_threshold`，按 5 元组 `FlowHash` 分流并与 `shaper` 共享 token bucket，P58 起可选总阈值或单流阈值 ECN 标记 ECT(0)/ECT(1)→CE 并更新 IPv4 校验和与 `ECNMarks`，CLI 自动挂载） | `internal/queue/shaper` |
 | 多 band 严格优先级整形队列 | 可用（P56；`kind: prio` + raw `rate`/`burst`/`bands`/`dscp`/`default_band`/`ecn_threshold`，按 DSCP 映射 band，band 0 最高、同 band FIFO、共享 token bucket，可选阈值 ECN 标记 ECT(0)/ECT(1)→CE 并更新 IPv4 校验和与 `ECNMarks`，CLI 自动挂载） | `internal/queue/shaper` |
 | 本机地址/监听/已终结 TCP 匹配 | 可用（P49/P51；已接入 `forward`） | `internal/hostpath` |
 | 运行计数快照聚合 | 可用（P49/P51；已接入 `forward`，无指标端点） | `internal/stats` |
 | 可注入单调时钟与定时器 | 可用（P49/P51；已接入 `forward`） | `internal/clock` |
 | tun-cake 队列适配器 | 未实现 | `internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
-| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP + FIFO/shaper/fair/prio 出口队列） | 可用（P51；P52 分片重组、P53 队列挂载、P54 整形队列与 deadline 调度、P55 flow-fair DRR 调度、P56 DSCP 严格优先级调度、P57 阈值 ECN 标记；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
+| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP + FIFO/shaper/fair/prio 出口队列） | 可用（P51；P52 分片重组、P53 队列挂载、P54 整形队列与 deadline 调度、P55 flow-fair DRR 调度、P56 DSCP 严格优先级调度、P57 prio/阈值 ECN 标记、P58 fair 阈值 ECN 标记；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
 
 “可用”表示有实现和测试，不表示已经达到生产强度；完整状态与已知限制见
 [docs/FAQ.md](docs/FAQ.md) 和 [docs/TCP-TERM.md](docs/TCP-TERM.md)。
@@ -131,7 +132,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 
 - 需要 conntrack/NAT44/端口映射/`-L/-R` 的真实转发行为（当前仅基础 IPv4/IPv6
   路由转发，不处理有状态 NAT/映射）。
-- 需要完整网关容量承诺或 AQM/tun-cake 整形（FIFO、token-bucket `shaper`、flow-fair DRR `fair` 与多 band 严格优先级 `prio` 出口队列已可由 CLI 自动挂载，`tuncake` 仍是 stub；`shaper`/`fair` 不含 AQM/ECN 标记，`prio` 仅在设置 `ecn_threshold` 时做阈值 ECN CE 标记、仍不做 AQM 丢弃）。
+- 需要完整网关容量承诺或 AQM/tun-cake 整形（FIFO、token-bucket `shaper`、flow-fair DRR `fair` 与多 band 严格优先级 `prio` 出口队列已可由 CLI 自动挂载，`tuncake` 仍是 stub；`shaper` 不含 AQM/ECN 标记，`fair` 仅在设置 `ecn_threshold`/`flow_ecn_threshold` 时做阈值 ECN CE 标记，`prio` 仅在设置 `ecn_threshold` 时做阈值 ECN CE 标记，二者仍不做 AQM 丢弃）。
 - 需要 IPv6 转发面 NAT66/NAT64（IPv6 分片重组已由 P52 支持）。
 - 需要多节点/集群能力：没有 daemon、节点间控制面、集群编排或高可用选主，
   当前验证范围是单进程内的数据面算子、跨平台契约和部署前配置。
@@ -285,9 +286,11 @@ RELEASE_E2E_SKIP_TUN=1 ./scripts/release-e2e.sh
 > conntrack/NAT44/端口映射；配置的 `queues[]` 或 `ifaces[].queue` 会自动挂载
 > 为有界 FIFO、整形 `shaper`、流公平 DRR `fair` 或多 band 严格优先级 `prio`
 > 出口队列（`queues[]` 优先；`shaper` 用 raw `rate`/`burst` 限速，`fair` 另支持
-> `flows`/`quantum`/`flow_limit`，`prio` 另支持 `bands`/`dscp`/`default_band`/
-> `ecn_threshold`（0 关闭；>0 时共享排队包数达阈值将 ECT(0)/ECT(1) 标 CE）；
-> `tuncake` 运行时仍不可用，会在打开设备前以 `stage=queue` 失败）。
+> `flows`/`quantum`/`flow_limit`/`ecn_threshold`/`flow_ecn_threshold`，`prio`
+> 另支持 `bands`/`dscp`/`default_band`/`ecn_threshold`；ECN 阈值默认 0 关闭，
+> >0 时 `fair` 按共享总包数或选中 flow 包数、`prio` 按共享总包数达阈值将
+> ECT(0)/ECT(1) 标 CE；`tuncake` 运行时仍不可用，会在打开设备前以
+> `stage=queue` 失败）。
 
 ## 4. 配置
 
@@ -330,11 +333,13 @@ tcp:
 `forward.Interface.Queue`（`queues[]` 对该接口权威，缺省时回退到
 `ifaces[].queue`，默认 limit 10240；`shaper` 需要 raw `rate`，可选 `burst`，
 默认 64 KiB；`fair` 同样需要 `rate`，可选 `burst`/`flows`（默认 256）/
-`quantum`（默认 1500 字节）/`flow_limit`，按 5 元组 FlowHash 做 DRR 公平调度；
-`prio` 同样需要 `rate`，可选 `burst`/`bands`（默认 4，1..8）/`dscp` 映射/
-`default_band`/`ecn_threshold`（默认 0，0..limit；>0 时共享排队包数达阈值将
-ECT(0)/ECT(1) 标 CE 并更新 IPv4 校验和/`ECNMarks`），按 DSCP 分 band 做严格
-优先级调度；参数非法会在打开设备前以
+`quantum`（默认 1500 字节）/`flow_limit`/`ecn_threshold`/`flow_ecn_threshold`
+（ECN 阈值默认 0，0..limit；>0 时按共享总排队包数或 DRR 选中 flow 的排队包数
+达阈值将 ECT(0)/ECT(1) 标 CE 并更新 IPv4 校验和/`ECNMarks`），按 5 元组
+FlowHash 做 DRR 公平调度；`prio` 同样需要 `rate`，可选 `burst`/`bands`
+（默认 4，1..8）/`dscp` 映射/`default_band`/`ecn_threshold`（默认 0，0..limit；
+>0 时共享排队包数达阈值将 ECT(0)/ECT(1) 标 CE 并更新 IPv4 校验和/`ECNMarks`），
+按 DSCP 分 band 做严格优先级调度；参数非法会在打开设备前以
 `stage=queue` 失败；`tuncake` 仍只是配置层可识别名称，运行时会失败）。
 
 ### 4.2 默认值与有效配置回显
@@ -656,8 +661,9 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
   `errs.ErrNotImplemented`，部分方法直接 panic）；`internal/hostpath`、
   `internal/stats`、`internal/clock` 已接入 `forward`。`internal/queue` 与
   `internal/queue/fifo` 已实现有界 FIFO/注册表，`internal/queue/shaper` 实现
-  token-bucket 限速整形（P54）、flow-fair DRR 整形（P55）与多 band 严格优先级
-  整形（P56；P57 起支持可选 `ecn_threshold` 阈值 ECN 标记），CLI 按 `queues[]`
+  token-bucket 限速整形（P54）、flow-fair DRR 整形（P55；P58 起支持可选
+  `ecn_threshold`/`flow_ecn_threshold` 阈值 ECN 标记）与多 band 严格优先级整形
+  （P56；P57 起支持可选 `ecn_threshold` 阈值 ECN 标记），CLI 按 `queues[]`
   （权威）与 `ifaces[].queue`（回退）自动构造并挂载到
   `forward.Interface.Queue`；`internal/queue/tuncake` 仍为 stub，配置
   `tuncake` 会在打开设备前失败。

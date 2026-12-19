@@ -343,6 +343,8 @@ queues:
       flows: 8
       quantum: 1500
       flow_limit: 4
+      ecn_threshold: 4
+      flow_ecn_threshold: 2
 `)
 
 	signals := make(chan os.Signal, 1)
@@ -395,6 +397,10 @@ func TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
 		{"missing rate", "", "rate"},
 		{"bad rate", "    raw:\n      rate: fast\n", "invalid rate"},
 		{"bad flows", "    raw:\n      rate: 8mbit\n      flows: 0\n", "flows"},
+		{"bad ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: -1\n", "ecn_threshold"},
+		{"ecn threshold above limit", "    raw:\n      rate: 8mbit\n      ecn_threshold: 20000\n", "ecn_threshold"},
+		{"bad flow ecn threshold", "    raw:\n      rate: 8mbit\n      flow_ecn_threshold: -1\n", "flow_ecn_threshold"},
+		{"flow ecn threshold above limit", "    raw:\n      rate: 8mbit\n      flow_ecn_threshold: 20000\n", "flow_ecn_threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

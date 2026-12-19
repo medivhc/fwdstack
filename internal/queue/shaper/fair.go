@@ -34,25 +34,28 @@ const (
 // while a shared byte token bucket enforces the overall egress rate. Like the
 // FIFO and Shaper queues it is single-owner and not safe for concurrent use.
 type Fair struct {
-	limit      int
-	pool       *pkt.Pool
-	maxFlows   int
-	quantum    int
-	flowLimit  int
-	closed     bool
-	flows      map[uint32]*fairFlow
-	active     *fairFlow
-	count      int
-	rateBits   uint64
-	maxTokens  uint64
-	tokens     uint64
-	lastRefill int64
-	refillRem  uint64
+	limit            int
+	pool             *pkt.Pool
+	maxFlows         int
+	quantum          int
+	flowLimit        int
+	ecnThreshold     int
+	flowECNThreshold int
+	closed           bool
+	flows            map[uint32]*fairFlow
+	active           *fairFlow
+	count            int
+	rateBits         uint64
+	maxTokens        uint64
+	tokens           uint64
+	lastRefill       int64
+	refillRem        uint64
 
 	backlogBytes int
 	packets      uint64
 	bytes        uint64
 	drops        uint64
+	ecnMarks     uint64
 	reasons      map[string]uint64
 }
 
@@ -81,6 +84,14 @@ var (
 //	quantum    - optional DRR quantum in bytes, 1..65535 (default 1500)
 //	flow_limit - optional per-flow queued packet cap, 0..limit (default 0,
 //	             meaning only the queue-wide limit applies)
+//	ecn_threshold - optional total queued-packet threshold, 0..limit
+//	                (default 0, disabled). When > 0 and the shared queue
+//	                holds at least this many packets before a successful
+//	                dequeue, ECT(0)/ECT(1) packets are marked CE.
+//	flow_ecn_threshold - optional selected-flow queued-packet threshold,
+//	                     0..limit (default 0, disabled). When > 0 and the
+//	                     DRR-selected flow holds at least this many packets,
+//	                     ECT(0)/ECT(1) packets are marked CE.
 //
 // Unknown parameters, missing/invalid rate and out-of-range values are
 // rejected with queue.ErrInvalidConfig.
@@ -102,10 +113,10 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 			return nil, fmt.Errorf("%w: fair duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "flows", "quantum", "flow_limit":
+		case "rate", "burst", "flows", "quantum", "flow_limit", "ecn_threshold", "flow_ecn_threshold":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: fair unknown raw parameter %q (want rate, burst, flows, quantum or flow_limit)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: fair unknown raw parameter %q (want rate, burst, flows, quantum, flow_limit, ecn_threshold or flow_ecn_threshold)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -144,17 +155,33 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	ecnThreshold := 0
+	if raw, ok := params["ecn_threshold"]; ok {
+		ecnThreshold, err = parseRawInt(raw, "ecn_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
+		}
+	}
+	flowECNThreshold := 0
+	if raw, ok := params["flow_ecn_threshold"]; ok {
+		flowECNThreshold, err = parseRawInt(raw, "flow_ecn_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Fair{
-		limit:     limit,
-		pool:      cfg.Pool,
-		maxFlows:  maxFlows,
-		quantum:   quantum,
-		flowLimit: flowLimit,
-		flows:     make(map[uint32]*fairFlow),
-		rateBits:  rateBits,
-		maxTokens: maxTokens,
-		tokens:    maxTokens,
+		limit:            limit,
+		pool:             cfg.Pool,
+		maxFlows:         maxFlows,
+		quantum:          quantum,
+		flowLimit:        flowLimit,
+		ecnThreshold:     ecnThreshold,
+		flowECNThreshold: flowECNThreshold,
+		flows:            make(map[uint32]*fairFlow),
+		rateBits:         rateBits,
+		maxTokens:        maxTokens,
+		tokens:           maxTokens,
 	}, nil
 }
 
@@ -223,7 +250,18 @@ func (s *Fair) Dequeue(now int64) *pkt.Buffer {
 		return nil
 	}
 	s.tokens -= cost
+	if s.shouldMarkECN(f) && markECN(b) {
+		s.ecnMarks++
+	}
 	return s.popFlowHead(f)
+}
+
+// shouldMarkECN reports whether the packet selected for a successful dequeue
+// is over the shared queue threshold or over the selected flow's threshold.
+// Both thresholds count queued packets including the packet about to leave.
+func (s *Fair) shouldMarkECN(f *fairFlow) bool {
+	return (s.ecnThreshold > 0 && s.count >= s.ecnThreshold) ||
+		(s.flowECNThreshold > 0 && f.count >= s.flowECNThreshold)
 }
 
 // NextDeadline reports when the DRR-selected head packet will have enough
@@ -259,6 +297,7 @@ func (s *Fair) Stats() queue.Stats {
 		Packets:        s.packets,
 		Bytes:          s.bytes,
 		Drops:          s.drops,
+		ECNMarks:       s.ecnMarks,
 		BacklogPackets: s.count,
 		BacklogBytes:   s.backlogBytes,
 	}

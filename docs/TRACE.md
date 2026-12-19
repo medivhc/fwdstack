@@ -75,8 +75,8 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 | tracer 关闭 | `trace.stop` | 无 |
 
 启动阶段会先构造配置的 FIFO/`shaper`/`fair`/`prio` 出口队列再打开设备；运行时未知的
-queue kind（如 `tuncake`）或非法 `shaper`/`fair`/`prio` 参数（含 `prio` 的
-`ecn_threshold`）以
+queue kind（如 `tuncake`）或非法 `shaper`/`fair`/`prio` 参数（含 `fair` 的
+`ecn_threshold`/`flow_ecn_threshold` 与 `prio` 的 `ecn_threshold`）以
 `dataplane.start.error stage=queue` 失败，不产生 `iface.open`/`queue.attach`。
 启动行包含 `queues=N`。
 

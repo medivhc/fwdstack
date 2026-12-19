@@ -16,7 +16,8 @@
 > 落地多 band 严格优先级整形队列 `prio` 与 DSCP/ECN 标注/CLI 挂载（§3.31）；
 > P57 补齐 `prio` 配置 → 注册表 → `forward.Engine.Run` 虚拟时钟严格优先级/
 > deadline/丢弃/关闭排空与 CLI 真实严格优先级转发契约（§3.32），并新增 4 项
-> prio 基准（`benchmarks.md` §49）。
+> prio 基准（`benchmarks.md` §49）；P58 为 `fair` 增加可选 `ecn_threshold`/
+> `flow_ecn_threshold` 阈值 ECN 标记、跨包/CLI 校验与文档（§3.33）。
 > fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在
@@ -353,7 +354,7 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] trace 路径可写；启动探针或运行期写失败时降级为内存 ring 并告警。
 - [x] `cmd/fwdstack` 能启动数据面生命周期、处理信号并优雅关闭（trace/路由/TUN）。
 - [x] `forward.Engine.Ingest/Run`、接口读循环、出口通道、本地 UDP/ICMP 与 `hostpath`/`stats`/`clock` 已接入。
-- [x] CLI 按 `queues[]`/`ifaces[].queue` 自动挂载 FIFO/`shaper`/`fair`/`prio` 出口队列（启动前校验运行时 kind 与整形/DRR/严格优先级/`ecn_threshold` 参数、关闭/失败回收、`queue.attach` trace）。
+- [x] CLI 按 `queues[]`/`ifaces[].queue` 自动挂载 FIFO/`shaper`/`fair`/`prio` 出口队列（启动前校验运行时 kind 与整形/DRR/严格优先级/`ecn_threshold`/`flow_ecn_threshold` 参数、关闭/失败回收、`queue.attach` trace）。
 - [ ] conntrack、NAT44、portmap 运行时实现。
 - [x] IPv4/IPv6 分片重组与 IPv4 校验和回归测试已覆盖。
 - [ ] 出口 MTU/ICMP 错误路径与真实网卡承载经过压测。

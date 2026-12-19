@@ -330,6 +330,8 @@ queues:
       flows: 4
       quantum: 2
       flow_limit: 2
+      ecn_threshold: 4
+      flow_ecn_threshold: 2
   - iface: 1
     kind: fair
     limit: 6
@@ -352,7 +354,8 @@ queues:
 	if cfg.Queues[0].Kind != shaper.FairKind || cfg.Queues[0].Limit != 4 {
 		t.Fatalf("queues[0] = %+v", cfg.Queues[0])
 	}
-	if cfg.Queues[0].Raw["quantum"] != "2" || cfg.Queues[0].Raw["flow_limit"] != "2" {
+	if cfg.Queues[0].Raw["quantum"] != "2" || cfg.Queues[0].Raw["flow_limit"] != "2" ||
+		cfg.Queues[0].Raw["ecn_threshold"] != "4" || cfg.Queues[0].Raw["flow_ecn_threshold"] != "2" {
 		t.Fatalf("queues[0].Raw = %v", cfg.Queues[0].Raw)
 	}
 
@@ -381,6 +384,13 @@ queues:
 	}
 	if _, err := reg.New(queue.Config{Kind: cfg.Queues[2].Kind, Raw: cfg.Queues[2].Raw}); !errors.Is(err, queue.ErrInvalidConfig) {
 		t.Fatalf("registry New(invalid fair raw) = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := reg.New(queue.Config{
+		Kind:  shaper.FairKind,
+		Limit: 4,
+		Raw:   map[string]string{"rate": "1000", "flow_ecn_threshold": "5"},
+	}); !errors.Is(err, queue.ErrInvalidConfig) {
+		t.Fatalf("registry New(fair flow_ecn_threshold above limit) = %v, want ErrInvalidConfig", err)
 	}
 
 	// DRR: with quantum 2 and 2-byte packets, flows alternate A, B, A, B.

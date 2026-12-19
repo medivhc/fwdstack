@@ -234,11 +234,16 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 | `flows` | 否 | 同时活跃的最大 flow 数，整数 1..4096，默认 256；活跃 flow 排空后释放槽位 |
 | `quantum` | 否 | DRR 每轮给每个 flow 的字节配额，整数 1..65535，默认 1500 |
 | `flow_limit` | 否 | 单个 flow 的排队包数上限，整数 0..`limit`，默认 0（只受队列总 `limit` 限制） |
+| `ecn_threshold` | 否 | 共享总排队包数阈值，整数 0..`limit`，默认 0（关闭）；>0 时成功出队前若全部 flow 总排队包数 ≥ 阈值，ECT(0)=2/ECT(1)=1 报文标为 CE=3，同步 `Meta.ECN`、重算 IPv4 首部校验和并改写 IPv6 traffic class ECN 位，DSCP 保持 |
+| `flow_ecn_threshold` | 否 | DRR 选中 flow 的排队包数阈值，整数 0..`limit`，默认 0（关闭）；>0 时成功出队前若选中 flow 排队包数 ≥ 阈值，同样执行 ECT→CE 标记；与 `ecn_threshold` 任一满足即标记，计数包含即将出队的包 |
 
 `fair` 的 `rate` 必填；`Dequeue` 只在共享桶足够支付 DRR 选中的队头报文时返回包，
 否则返回 nil 并由 `NextDeadline` 给出精确重填时间。丢弃原因：`queue_full`
 （总包数满）、`exceeds_burst`（单包大于桶深）、`flow_full`（单 flow 超限）、
-`flow_table_full`（活跃 flow 已满）、`nil_buffer` 与 `closed`。
+`flow_table_full`（活跃 flow 已满）、`nil_buffer` 与 `closed`。可选
+`ecn_threshold`/`flow_ecn_threshold` 仅在成功出队前判断（令牌不足返回 nil 时不
+标记也不计数）：Not-ECT/已 CE/畸形包保持原样，每次实际 ECT→CE 转换计入
+`Stats().ECNMarks`；两个阈值均为 0 时行为与 P55 一致，`fair` 仍不做 AQM 丢弃。
 
 `prio` 是多 band 严格优先级整形队列：`forward` 在 `Ingest` 重组后与 `Send` 从 IP
 首部标注 `Meta.DSCP`（0..63）与 `Meta.ECN`，队列按 DSCP 选择 band，band 0 优先级
@@ -279,6 +284,8 @@ queues:
       flows: 256
       quantum: 1500
       flow_limit: 64
+      ecn_threshold: 4
+      flow_ecn_threshold: 2
   - iface: 2
     kind: prio
     limit: 4096
@@ -373,8 +380,10 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   P56 并行落地 `prio` 多 band 严格优先级队列并固定配置/注册表/标注/CLI 挂载
   （§3.31），P57 恢复 `prio` 历史小节并固定 `prio` 经 `forward.Engine.Run` 虚拟
   时钟严格优先级/deadline/丢弃/关闭排空与 CLI 真实严格优先级转发契约及 4 项
-  prio 基准（§3.31/§3.32，基准见 `docs/benchmarks.md` §49）；
-  `conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
+  prio 基准（§3.31/§3.32，基准见 `docs/benchmarks.md` §49）；P58 为 `fair` 增加
+  可选总阈值 `ecn_threshold`/单流阈值 `flow_ecn_threshold` 的阈值 ECN 标记
+  测试与文档（§3.33）；`conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径
+  仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和

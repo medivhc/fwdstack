@@ -100,6 +100,8 @@ queues:
   #     flows: 256
   #     quantum: 1500
   #     flow_limit: 64
+  #     ecn_threshold: 8        # shared total backlog >= 8 marks ECT -> CE
+  #     flow_ecn_threshold: 4   # selected flow backlog >= 4 marks ECT -> CE
   # Strict-priority bands by DSCP (band 0 highest, shared token bucket):
   # - iface: 2
   #   kind: prio

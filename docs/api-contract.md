@@ -152,7 +152,8 @@ fwdstack 目前没有 HTTP 管理端点、指标端点或 gRPC 服务；`stats.C
 - 不把“配置校验通过”表述为“具备完整 NAT 网关能力”：E08 已启动基础数据面
   （IPv4/IPv6 路由转发、UDP mux、ICMP）并固定输出 `forwarding=udp`；P53 起
   CLI 按配置自动挂载 FIFO/`shaper`/`fair`/`prio` 出口队列并输出 `queues=N`，
-  P57 起 `prio` 的 `ecn_threshold` 可在出队时做阈值 ECN 标记，但队列内部统计与
+  P57 起 `prio` 的 `ecn_threshold`、P58 起 `fair` 的 `ecn_threshold`/
+  `flow_ecn_threshold` 可在出队时做阈值 ECN 标记，但队列内部统计与
   conntrack/NAT44/portmap 仍不是端点契约范围。
 - 不覆盖真实 TUN、权限、跨平台二进制执行；这些见
   [xplat-smoke.md](xplat-smoke.md) 与 [E2E.md](E2E.md)。

@@ -5,12 +5,13 @@ import (
 	"github.com/medivhc/fwdstack/internal/pkt"
 )
 
-// markPrioECN rewrites the ECN field of an ECN-capable transport packet
-// (ECT(0) or ECT(1)) to Congestion Experienced (CE) in place. It updates the
-// packet metadata and recomputes the IPv4 header checksum; IPv6 has no header
+// markECN rewrites the ECN field of an ECN-capable transport packet (ECT(0)
+// or ECT(1)) to Congestion Experienced (CE) in place. It updates the packet
+// metadata and recomputes the IPv4 header checksum; IPv6 has no header
 // checksum. Non-ECT, already-CE and malformed packets are left unchanged and
-// return false.
-func markPrioECN(b *pkt.Buffer) bool {
+// return false. It is shared by the threshold ECN marking paths of the prio
+// and fair queues.
+func markECN(b *pkt.Buffer) bool {
 	if b == nil || b.Len <= 0 {
 		return false
 	}
