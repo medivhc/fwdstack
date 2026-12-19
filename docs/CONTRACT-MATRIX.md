@@ -1363,6 +1363,7 @@ git diff --check
 | `TestContractShaperECNThresholdForwardRunAndStats` | `config.Parse` 解析 `queues[1]` `kind=shaper`/`limit=4`/`rate=800`/`burst=35b`/`ecn_threshold=2` → `shaper.Register` 注册表构造 `*shaper.Shaper` 且实现 `BatchDequeuer` → `forward.New`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；首包 ECT(0) 在 `count=1 < 2` 时立即写出不变；4 个 FIFO 排队包（a01 ECT(0) DSCP 10、b01 Not-ECT、c01 ECT(1) DSCP 34、d01 ECT(1) DSCP 34）在虚拟 deadline 270 ms 后首包写出、其后每 310 ms 一包（每个 deadline 前 1 ns 不写、到达写 1 包），仅 a01（count 4）与 c01（count 2）标 CE，b01/d01 保持；写出 TTL=63、DSCP/ECN、IPv4/UDP 校验和与 payload/端口保持；`shaper`/collector/engine 快照均为 5 包/155 B/0 drop/2 ECN marks，取消并 `Close` 后 backlog 0、`pool.Outstanding()==0` |
 | `TestContractDataplaneShaperECNThresholdMarking` | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`；tun1 挂载 `kind=shaper`/`limit=8`/`rate=800`/`burst=35b`/`ecn_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=shaper,limit=8)` 且 stdout 含 `queues=1`；tun0 注入首包 31 B ECT(0) 立即由 tun1 写出不变，随后四包 FIFO 入队，首个延迟包经真实 egress timer 至少等 180 ms（理论 270 ms）后写出，输出顺序 i01/a01/b01/c01/d01，a01 与 c01 在阈值内标 CE、b01 与 d01 不标；5 包均 31 B、TTL=63、IPv4/UDP 校验和与 payload/端口保持，tun0 无写；SIGTERM 退出 0、stderr 空、两设备关闭 |
 | CLI 配置 → shaper 队列挂载 | `TestRunDataplaneMountsShaperQueue` 在 shaper raw 中加入 `ecn_threshold: 4` 并验证挂载成功；`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen` 覆盖 `ecn_threshold` 负值、非整数与超 `limit`，均在打开设备前以 `exit 1`/`stage=queue` 失败且无 `iface.open`/`queue.attach` |
+
 ## 6. P59 fair 阈值 ECN 跨包/CLI 契约补齐与 3 项包级基准（2026-12-20）
 
 > 追加节：不改既有 §1–§4 与既有 §3.x 编号。分支 `p59-par-contract`，基于
@@ -1398,6 +1399,9 @@ git diff --check
 结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与 `git diff --check`
 通过；目标 4 包 `-race` 全 PASS；`go test ./... -count=1 -p 1` 全包 PASS；
 示例配置 `-check-config` 输出 `fwdstack: configuration OK`。
+复验命令：
+
+```sh
 go test ./internal/contracts -run '^TestContractFairECNThresholdForwardRunAndStats$' -count=1 -v
 go test ./cmd/fwdstack -run '^TestContractDataplaneFairECNThresholdMarking$' -count=1 -v
 gofmt -l .
