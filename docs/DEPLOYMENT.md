@@ -9,8 +9,10 @@
 > 为 FIFO 出口队列（§3.24），P54 增加 token-bucket 整形 `shaper` 队列并让
 > 出口 owner 按 `NextDeadline` 定时唤醒（§3.26）；P55 固定 `shaper` 经
 > `forward.Engine.Run` 虚拟时钟 deadline/超桶丢弃/关闭排空与 CLI 真实整形
-> 转发延迟契约（§3.28）；P56 新增按 DSCP 分 band 的多 band 严格优先级整形
-> 队列 `prio`、DSCP/ECN 标注与 CLI 挂载（§3.29）。
+> 转发延迟契约（§3.28），并固定 flow-fair DRR 出口整形队列 `fair`、`FlowHash`
+> 标注与 CLI 挂载（§3.29）；P56 补齐 `fair` 配置 → 注册表 →
+> `forward.Engine.Run` 虚拟时钟 DRR/deadline/丢弃/关闭排空与 CLI 真实 DRR
+> 转发契约（§3.30），并新增 4 项 fair 基准（`benchmarks.md` §48）。
 > fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在

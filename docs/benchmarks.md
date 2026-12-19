@@ -73,7 +73,10 @@
 > 上为 IPv6 `SendUDP`、挂载 FIFO 的同步 `Ingest` 与本地 ICMPv4 echo
 > （handler+`Engine.Send`）新增 3 项 3×5 基线，见 §45；P55 在 `origin/main@6f9fba3`
 > 上为 `internal/queue/shaper` 的入出队、阻塞出队与 `NextDeadline` 新增 3 项
-> 3×5 基线（123.1/3.803/5.922 ns/op），见 §47，相关报告与入口顺延为 §48。
+> 3×5 基线（123.1/3.803/5.922 ns/op），见 §47；P56 在 `origin/main@04032bb`
+> 上为同一包 flow-fair DRR 出口队列 `fair` 的入出队、A/B 轮转、阻塞出队与
+> `NextDeadline` 新增 4 项 3×5 基线（257.6/944.4/5.174/7.537 ns/op），见 §48，
+> 相关报告与入口顺延为 §49。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4811,7 +4814,81 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
   allocs/op 仍为 104/2、0/0、0/0，并检查 `NextDeadline(0)` 仍精确等于
   640,000,000 ns。
 
-## 48. 相关报告与入口
+## 48. P56 fair DRR 入出队、轮转、阻塞出队与 NextDeadline 基准（2026-12-19）
+
+> P56（分支 `p56-par-contract`，基于 `origin/main@04032bb`）只新增契约测试、
+> 基准与文档，不改生产代码。P55-next 已合入 `internal/queue/shaper/fair.go`
+> flow-fair DRR 出口整形队列与 `forward` FlowHash 标注，但 `docs/benchmarks.md`
+> 没有 fair 数字；§38 只覆盖 FIFO，§47 只覆盖 token-bucket `shaper`。本节为
+> `internal/queue/shaper` 的 `fair` 队列新增 4 项包级基准：满桶下的池化入出队
+> （单 flow 生命周期）、两个活跃 flow 的 DRR 轮转、800 bits/s + 64 B 桶耗尽后的
+> 阻塞 `Dequeue` 与同一阻塞状态的精确 `NextDeadline`。所有基准固定单核、逐项
+> 执行，不加入 `TestHotPathPerformanceGate`、`TestDataPlaneMedianGate`、
+> `TestPerformanceGate` 或任何门禁预算。
+
+### 48.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkFairEnqueueDequeue` | `Limit=queue.DefaultLimit`、共享 `pkt.Pool`、`raw.rate="1gbit"`、`raw.burst="64kb"`、`raw.flows="8"`、`raw.quantum="1500"`；每次迭代把 `now` 推进 1 ms（1 Gbit/s 下重填 125 kB，足以保持满桶），执行 `pkt.Pool.Get` → 拷贝 64 B payload → 设置 `Meta.FlowHash=1` → `Enqueue(buf, now)` → `Dequeue(now)` → `Pool.Put`。覆盖 fair raw 解析后的 token/millibit 记账、满桶封顶、map/flow 槽建立与释放、per-flow 切片入出队及池归还；断言 `ResultQueued` 且出队非 nil |
+| `BenchmarkFairDRRRoundRobin` | 同 1 Gbit/s + 64 KiB 桶配置，`raw.quantum="64"`；每次迭代在同一 `now` 先入队 4 个 64 B 包（FlowHash 顺序 A、A、B、B），再逐个 `Dequeue(now)` 4 次并归还池；断言出队 FlowHash 必须为 A、B、A、B（若退化为 FIFO 则为 A、A、B、B），覆盖两个活跃 flow 的 deque/quantum 扣减与 A/B 轮转指针推进 |
+| `BenchmarkFairBlockedDequeue` | `Limit=8`、`raw.rate="800"`、`raw.burst="64b"`、`raw.flows="4"`、`raw.quantum="64"`；`ResetTimer` 前先入队 FlowHash=1 的 64 B 包并在 `t=0` 出队耗尽整桶，再入队 FlowHash=2 的第二个 64 B 包（令牌为 0）。每次迭代调用 `Dequeue(0)` 并断言返回 nil；覆盖令牌不足时 DRR 候选选择/状态保留与 nil 返回路径，计时内不推进时间 |
+| `BenchmarkFairNextDeadline` | 与阻塞基准相同的 800 bits/s + 64 B 桶初始化（首包已出队、第二包 64 B 在 `t=0` 阻塞）；每次迭代调用 `NextDeadline(0)` 并断言返回 `(640000000, true)`：64 B = 512 bit，512 / 800 = 0.64 s = 640 ms。覆盖 DRR candidate 选择阻塞队头、令牌缺口换算 millibit 与绝对纳秒 deadline 计算，不破坏调度状态 |
+
+命令（固定单核，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkFair(EnqueueDequeue|DRRRoundRobin|BlockedDequeue|NextDeadline)$' \
+  -benchmem -benchtime=2s -count=5
+```
+
+上述命令连续执行 3 轮。采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、
+绑定 CPU 19）上进行，4 项基准与重负载测试分开执行；每项共 15 个样本，B/op
+与 allocs/op 在各自 15 个样本内完全一致。
+
+### 48.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkFairEnqueueDequeue` | 260.1 | 260.0 | 255.1 | **257.6 ns/op** | 250.2–269.2 | 192 | 4 |
+| `BenchmarkFairDRRRoundRobin` | 933.2 | 948.4 | 941.9 | **944.4 ns/op** | 922.1–958.5 | 624 | 14 |
+| `BenchmarkFairBlockedDequeue` | 5.139 | 5.234 | 5.237 | **5.174 ns/op** | 5.037–5.268 | 0 | 0 |
+| `BenchmarkFairNextDeadline` | 7.415 | 7.560 | 7.576 | **7.537 ns/op** | 6.974–7.768 | 0 | 0 |
+
+`BenchmarkFairEnqueueDequeue` 每次迭代只入队/出队一个包并完全释放该 flow，
+合并中位数 257.6 ns/op 约为 §47 `BenchmarkShaperEnqueueDequeue`（123.1 ns/op）
+的 2.1 倍，B/op 与 allocs/op 为 192/4（§47 为 104/2）：差额主要来自 fair 的
+flow map 查找/建立/删除、per-flow 切片 append 与 DRR deficit/活跃环维护，且该
+用例每次迭代都会新建并删除 flow，衡量的是单包单 flow 生命周期成本，而不是长期
+活跃 flow 的稳态入出队；`pkt.Pool.Get/Put` 与 64 B 拷贝夹具与 §47 相同。
+`BenchmarkFairDRRRoundRobin` 每次迭代处理 4 个包（A、A、B、B）并强制校验输出
+顺序 A、B、A、B，合并中位数 944.4 ns/op 约合 236 ns/包；624 B/op、14 allocs/op
+来自两个活跃 flow 的建立/切片扩容/删除与 map 操作。两项阻塞基准均为 0 B/op、
+0 allocs/op：`Dequeue` 在令牌不足时保留 DRR 状态并返回 nil 为 5.174 ns/op，
+`NextDeadline` 精确算出 640 ms 为 7.537 ns/op；较 §47 `shaper` 的
+3.803/5.922 ns/op 高约 1.4/1.6 ns，对应 fair 的 DRR candidate/deficit 与
+token 缺口计算。
+
+### 48.3 判读与边界
+
+- 4 项只覆盖 `internal/queue/shaper` 内 `Fair` 的包级路径，不含 `config.Parse`
+  → 注册表构造、`forward.Engine.Run` 出口 timer 布防、CLI `runDataplane`
+  真实等待/设备写、`flow_full`/`flow_table_full`/`exceeds_burst`/`queue_full`
+  丢弃、`Close` 排空或 `DequeueBatch`；这些由 `docs/CONTRACT-MATRIX.md`
+  §3.29/§3.30 的契约测试固定。
+- `BenchmarkFairEnqueueDequeue` 每次迭代都保持满桶并新建/删除一个 flow，不覆盖
+  多包 flow 的稳态入出队、突发排队深度、尾延迟或 CLI 出口写背压；
+  `BenchmarkFairDRRRoundRobin` 只验证 2 个 flow 各 2 包、quantum 恰好等于包长
+  时的 A/B 轮转，不覆盖多 quantum 小包/大包混合或 flow_limit 边界。
+- 两项阻塞基准的队列构造、首包出队和阻塞包入队都在 `ResetTimer` 前完成；
+  计时内反复读取同一阻塞状态，不推进虚拟时钟，也不测量真实定时器到期延迟。
+- 本轮不改 `internal/config` 或 `bench/` 性能门禁；复跑保持 `GOMAXPROCS=1`、
+  CPU 亲和性与 `-benchtime=2s -count=5`，先确认 B/op 与 allocs/op 仍为
+  192/4、624/14、0/0、0/0，`BenchmarkFairDRRRoundRobin` 输出顺序仍为 A/B/A/B，
+  且 `NextDeadline(0)` 仍精确等于 640,000,000 ns。
+
+## 49. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

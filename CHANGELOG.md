@@ -5,21 +5,27 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
-- P56 多 band 严格优先级出口整形队列 `prio`：在 `internal/queue/shaper` 新增
-  `prio.go`，按 `pkt.Buffer.Meta.DSCP` 映射到默认 4（1..8）个 band，band 0
-  最高、同 band FIFO、所有 band 共享总 limit 与 token bucket；raw 支持必填
-  `rate`、可选 `burst`（默认 64 KiB）、`bands`、`dscp`（`"46=0,34=1"`，
-  DSCP 0..63、重复拒绝）与 `default_band`（默认 `bands-1`），非法/未知/重复键
-  返回 `ErrInvalidConfig`；较低优先级 band 不得绕过令牌不足的高优先级队头，
-  `NextDeadline` 给出精确重填时间，丢弃原因 `queue_full`/`exceeds_burst`/
-  `nil_buffer`/`closed`，`Close` 排空所有 band 并回收池，实现 `BatchDequeuer`
-  与 `RegisterPrio` 工厂。`forward.Engine.Ingest`（重组后）与 `Send` 从 IP
-  首部标注 `Meta.DSCP`/`Meta.ECN`；`config` 接受 `prio` kind，CLI 注册并自动
-  挂载 `prio`（非法参数在打开设备前以 `stage=queue` 失败）。新增
-  `prio_test.go`、`forward` DSCP/ECN 标注测试、配置→registry 契约与 CLI
-  挂载/失败测试，并同步 README、CONFIG、DESIGN、FAQ、TRACE、DEPLOYMENT、
-  RELEASE、api-contract、xplat-smoke、示例配置、文档索引与 CONTRACT-MATRIX
-  §3.29。
+- P56 fair 跨包/CLI 契约补齐、4 项包级基准与编号修复：新增
+  `internal/contracts/p56_fair_contract_test.go`，固定 `config.Parse` fair
+  （`rate=800`/`burst=35b`/`flows=2`/`quantum=31`/`flow_limit=2`，limit=6）→
+  `shaper.RegisterFair` 注册表 → `forward.Engine.Run` + `clock.VirtualClock` +
+  `stats.Collector`：首包立即写出，FlowHash A/B 各 2 包留队，A04/C01/36 B 包
+  分别记 `flow_full`/`flow_table_full`/`exceeds_burst`，Run 后按 DRR 在 270 ms
+  与连续 310 ms 精确 deadline 依次写出 B1/A2/B2/A3（各 deadline 前 1 ns 不写），
+  TTL/校验和/payload 保持，取消 + `Close` 排空阻塞包并保证池零泄漏；新增
+  `cmd/fwdstack/fair_contract_test.go`，固定 CLI `runDataplane` 挂载 fair
+  （trace `queue.attach(kind=fair,limit=8)`、`queues=1`）及真实 800 bits/s/35 B
+  桶下 A/A/B 入队输出 A2/B1/A3（非 FIFO），首延迟包至少等待 180 ms，SIGTERM
+  退出 0、stderr 空且设备关闭。新增 `internal/queue/shaper/fair_bench_test.go` 的
+  `BenchmarkFairEnqueueDequeue`、`BenchmarkFairDRRRoundRobin`、
+  `BenchmarkFairBlockedDequeue` 与 `BenchmarkFairNextDeadline`，3×5 合并中位数
+  分别为 257.6 ns/op（192 B/op、4 allocs/op）、944.4 ns/op（624 B/op、
+  14 allocs/op）、5.174 ns/op（0/0）与 7.537 ns/op（0/0），记录在
+  `docs/benchmarks.md` §48（相关报告与入口顺延为 §49）。从 `2446d56` 恢复
+  被 P55-par 合并覆盖的 P55 `fair` 历史小节为 `docs/CONTRACT-MATRIX.md`
+  §3.29，新增本轮 §3.30，同步顶部历史、§1 fair 契约/CLI 行、§4 未覆盖边界、
+  README、docs/README、CONFIG、DEPLOYMENT 与本节引用并修正旧 §48/§3.26 指向。
+  仅改测试、基准与文档，不改生产代码。
 
 - P55 shaper 跨包契约、CLI 整形数据面与包级基准：新增
   `internal/contracts/p55_shaper_contract_test.go`，固定 `config.Parse`
@@ -35,7 +41,7 @@ versioning; dates are UTC.
   `BenchmarkShaperEnqueueDequeue`、`BenchmarkShaperBlockedDequeue` 与
   `BenchmarkShaperNextDeadline`，3×5 合并中位数分别为 123.1 ns/op
   （104 B/op、2 allocs/op）、3.803 ns/op（0/0）与 5.922 ns/op（0/0），记录在
-  `docs/benchmarks.md` §47（相关报告与入口顺延为 §48）。修复 P54 并行合并
+  `docs/benchmarks.md` §47（相关报告与入口顺延为 §49）。修复 P54 并行合并
   遗留的重复 §3.24 与丢失 shaper 小节：P53 分片重组顺延为
   `docs/CONTRACT-MATRIX.md` §3.25、P54 shaper 恢复为 §3.26、P54-par 为
   §3.27、新增 P55 为 §3.28，并同步 §1/§4、顶部历史、README、docs/README、
@@ -53,7 +59,7 @@ versioning; dates are UTC.
   `BenchmarkForwardLocalICMPEcho`，3×5 合并中位数分别为 412.4 ns/op
   （240 B/op、4 allocs/op）、352.3 ns/op（128 B/op、3 allocs/op）与
   8,675 ns/op（约 65,907 B/op、8 allocs/op），记录在
-  `docs/benchmarks.md` §45（相关报告与入口现见 §48）；新增
+  `docs/benchmarks.md` §45（相关报告与入口现见 §49）；新增
   `docs/CONTRACT-MATRIX.md` §3.27 并同步 §1/§4、顶部历史、README、
   docs/README 与索引引用。仅改测试、基准与文档，不改生产代码。
 
@@ -71,7 +77,7 @@ versioning; dates are UTC.
   `BenchmarkForwardIngestIPv4Fragments`/`BenchmarkForwardIngestIPv6Fragments`，
   3×5 合并中位数分别为 1,270 ns/op（832 B/op、12 allocs/op）、1,691 ns/op
   （832 B/op、13 allocs/op）与 1,616 ns/op（856 B/op、13 allocs/op），记录在
-  `docs/benchmarks.md` §43（相关报告与入口现见 §48）；新增
+  `docs/benchmarks.md` §43（相关报告与入口现见 §49）；新增
   `docs/CONTRACT-MATRIX.md` §3.25 并同步 §1/§4、顶部历史、README、docs/README
   与 `docs/CONFIG.md` 引用。仅改测试、基准与文档，不改生产代码。
 
