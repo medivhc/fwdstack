@@ -83,6 +83,13 @@ queues:
   - iface: 1
     kind: fifo
     limit: 10240
+  # Traffic shaping example (token bucket; rate in bits/s, burst in bytes):
+  # - iface: 1
+  #   kind: shaper
+  #   limit: 2048
+  #   raw:
+  #     rate: 10mbit
+  #     burst: 64kb
 
 port_map:
   - id: local-web

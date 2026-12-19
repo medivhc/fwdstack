@@ -1592,7 +1592,7 @@ type BatchDequeuer interface {
 }
 
 type Config struct {
-    Kind  string // "fifo" | "tuncake" | ...
+    Kind  string // "fifo" | "shaper" | "tuncake" | ...
     Limit int    // 包数硬上限；0 表示默认 10240
     // Kind 专属参数放 Raw；由具体 Factory 解析并校验。
     Raw map[string]string
@@ -1701,10 +1701,27 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
 - 统计 accepted packets/bytes、drops、backlog；`Reason` 记录
   `queue_full`/`closed`/`nil_buffer`；`FlowHash` 不参与（单队列保序）。
 - 注册表 `queue.Registry` 拒绝 nil/空 kind、重复注册；kind 大小写不敏感并
-  去除首尾空白。`fifo.Register(r)` 注册默认 FIFO；`tuncake` 仍待公共 facade。
+  去除首尾空白。`fifo.Register(r)` 注册默认 FIFO，`shaper.Register(r)` 注册
+  整形队列；`tuncake` 仍待公共 facade。
 - 用途：确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）；CLI 总装
-  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO 并经 `forward.Interface.Queue`
-  挂载（P53），启动失败与关闭时回收缓冲并写 `queue.attach`。
+  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO/`shaper` 并经
+  `forward.Interface.Queue` 挂载（P53/P54），启动失败与关闭时回收缓冲并写
+  `queue.attach`。
+
+### 8.4.1 整形队列 `shaper`（P54）
+
+`internal/queue/shaper` 在同样的有界 FIFO 上挂一个字节 token bucket：
+
+- `raw.rate` 为 bits/s（必填，支持 `bps`/`kbit`/`mbit`/`gbit` 等十进制
+  后缀），`raw.burst` 为桶深字节数（可选，默认 65536，支持二进制 `kb`/`mb`）。
+- 入队满时仍丢新包并记 `queue_full`；单包大于桶深时以 `exceeds_burst` 丢弃；
+  token 不足时不丢包，`Dequeue` 返回 nil，`NextDeadline` 给出凑够队头报文
+  所需 token 的绝对时间。
+- token 以 millibit 整数计量并跨调用保留余数，避免高频轮询造成精度漂移；
+  初始桶为满，允许一次 burst；`Close` 无视 token 排空全部缓冲并归还池。
+- `forward` 的 egress owner 在无包可出时读取 `NextDeadline`，用注入的
+  `clock.Timer` 在到期时唤醒并重新尝试出队，因此整形在 `Run` 路径真实生效；
+  库级同步 `Ingest` 调用仍按调用方提供的 `now` 精确驱动。
 
 ### 8.5 tun-cake 适配
 

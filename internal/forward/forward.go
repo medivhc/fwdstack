@@ -515,32 +515,83 @@ func (e *Engine) writePacket(iface *Interface, b *pkt.Buffer) error {
 
 func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 	defer e.wg.Done()
+	var timer clock.Timer
+	armTimer := func(deadline int64) <-chan struct{} {
+		if timer == nil {
+			timer = e.clk.NewTimer(deadline)
+		} else {
+			timer.Reset(deadline)
+		}
+		return timer.C()
+	}
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+	}
+	defer stopTimer()
+
 	for {
+		// Drain every packet the queue can send at the current instant. A
+		// shaping queue stops returning packets once its tokens run out.
+		if iface.Queue != nil {
+			now := e.clk.Now()
+			for {
+				out := iface.Queue.Dequeue(now)
+				if out == nil {
+					break
+				}
+				_ = e.writeAndRelease(iface, out)
+			}
+		}
+
+		var deadlineC <-chan struct{}
+		if iface.Queue != nil {
+			if deadline, ok := iface.Queue.NextDeadline(e.clk.Now()); ok {
+				deadlineC = armTimer(deadline)
+			} else {
+				stopTimer()
+			}
+		} else {
+			stopTimer()
+		}
+
 		select {
 		case b := <-iface.egressCh:
 			if b == nil {
 				continue
 			}
 			if iface.Queue != nil {
-				if iface.Queue.Enqueue(b, e.clk.Now()) == queue.ResultQueued {
-					for {
-						out := iface.Queue.Dequeue(e.clk.Now())
-						if out == nil {
-							break
-						}
-						_ = e.writeAndRelease(iface, out)
-					}
-				}
+				// Enqueue consumes b on every result, including drops.
+				_ = iface.Queue.Enqueue(b, e.clk.Now())
 			} else {
 				_ = e.writeAndRelease(iface, b)
 			}
+		case <-deadlineC:
+			// The queue deadline expired; loop to dequeue due packets and
+			// re-arm the timer for the next head packet.
 		case <-ctx.Done():
+			stopTimer()
 			// Drain packets already handed to the owner so shutdown does not
 			// leak buffers or silently drop forwarded packets.
 			for {
 				select {
 				case b := <-iface.egressCh:
-					if b != nil {
+					if b == nil {
+						continue
+					}
+					if iface.Queue != nil {
+						if iface.Queue.Enqueue(b, e.clk.Now()) == queue.ResultQueued {
+							for {
+								out := iface.Queue.Dequeue(e.clk.Now())
+								if out == nil {
+									break
+								}
+								_ = e.writeAndRelease(iface, out)
+							}
+						}
+					} else {
 						_ = e.writeAndRelease(iface, b)
 					}
 				default:

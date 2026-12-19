@@ -5,6 +5,24 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P54 token-bucket 出口整形队列：新增 `internal/queue/shaper`，在 P48/P53 的
+  有界 FIFO 与 CLI 自动挂载之上实现确定性字节令牌桶（`kind: shaper`）。
+  `raw.rate` 为必填 bits/s（支持 `bit/s`/`bps`/`kbit`/`mbit`/`gbit` 等后缀，
+  上限 1 Tbit/s），`raw.burst` 为可选桶深字节数（默认 65536，支持
+  `b`/`kb`/`kib`/`mb`/`mib`/`gb`/`gib`，上限 1 GiB）；满队列仍丢新并记
+  `queue_full`，单包大于桶深记 `exceeds_burst`，`nil` 包记 `nil_buffer`；
+  令牌不足时不丢包，`Dequeue` 返回 nil 且 `NextDeadline` 给出凑够队头报文
+  所需令牌的绝对纳秒时刻。令牌以 millibit 整数计量并跨调用保留余数，初始
+  满桶，`Close` 无视令牌排空并归还缓冲池；实现 `BatchDequeuer` 与
+  `NewFactory`/`Register`。`forward.Engine.egressLoop` 改为在队列空闲时按
+  `NextDeadline` 布防注入的 `clock.Timer`，到期唤醒重新出队，使整形在 `Run`
+  路径真实生效，同时保留取消时无视 deadline 的排空行为。CLI 注册 `shaper`
+  工厂；配置校验接受 `fifo`/`shaper`/`tuncake`，`tuncake` 运行时仍为 stub。
+  新增 shaper 包级测试（参数解析/默认值/令牌重填/deadline 精度/丢弃/排空/
+  批量/注册表）、配置→registry 契约、CLI 挂载与非法 raw 启动失败测试，以及
+  virtual clock 下的出口 timer 集成测试；更新 README、CONFIG/DESIGN/FAQ/
+  CONTRACT-MATRIX/TRACE/DEPLOYMENT/RELEASE/api-contract/xplat-smoke 与示例配置。
+
 - P53 分片重组与本地终结跨包契约及基准：新增
   `internal/contracts/forward_reassembly_contract_test.go`，固定 3 条 P52-next
   合入后的跨包边界：配置/路由 → `forward.Engine.Ingest` 的 IPv6 乱序分片转发与

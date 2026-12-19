@@ -44,13 +44,17 @@
 > （§3.23）；P53 固定配置/路由 → `forward.Engine` 的 IPv6 乱序分片转发与本地
 > UDP 交付/回包、IPv4 乱序分片转发与重叠冲突拒绝，以及 `hostpath` +
 > `tcpterm/native` 经 `forward.Engine` 的本地 TCP 终结边界，并补 3 项 IPv6
-> 分片重组/转发基准（§3.24）。
+> 分片重组/转发基准（§3.24）；P54 新增 token-bucket 出口整形队列 `shaper`
+> （§3.25）：配置 `raw.rate`/`burst` 经注册表构造确定性字节令牌桶，
+> `Dequeue` 在令牌不足时返回 nil 并由 `NextDeadline` 给出精确重填时刻；
+> `forward.Engine.egressLoop` 按该 deadline 布防注入时钟的 timer，CLI 注册
+> `shaper` 并固定挂载/非法参数启动失败边界。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter 仍是 stub
 > （P51 已在 §3.21 固定其配置映射与显式 `ErrNotImplemented` 边界）；
-> `queue` 类型注册表与 `queue/fifo` 已实现并在 §3.18 固定契约，P53 起由 CLI
-> 按配置自动挂载出口队列（§3.24）；`hostpath`/`stats`/`clock` 已实现并在
+> `queue` 类型注册表、`queue/fifo` 与 `queue/shaper` 已实现并在 §3.18/§3.25
+> 固定契约，P53 起由 CLI 按配置自动挂载出口队列（§3.24）；`hostpath`/`stats`/`clock` 已实现并在
 > §3.20 固定契约，P51 起已接入 `forward` 数据面循环和 CLI 生命周期。
 
 ## 1. 边界矩阵
@@ -79,6 +83,7 @@
 | 出口队列 → 出口 owner/writer | `queue.Registry` / `fifo.FIFO` | `forward`（可经 `Interface.Queue` 挂载）、库级调用方 | FIFO 保序、满队列丢新并归还池；`Close` 排空归还全部缓冲且幂等；关闭后 `Enqueue` 返回 `ResultClosed` 并消费包；`DequeueBatch` 保持顺序；注册表规范化 kind 并拒绝 nil/空/重复/未知 kind | `TestRegistryRegisterAndNew`、`TestRegistryRejectsInvalidRegistrations`、`TestRegistryNewErrors`、`TestFIFOOrderAndStats`、`TestFIFOFullDropsNewestAndRecycles`、`TestFIFOCloseDrainsAndRejects`、`TestFIFODequeueBatch`、`TestFIFORegisterFactory` |
 | CLI 配置 → 出口队列 → 接口挂载 | `config.Parse` `queues[]`/`ifaces[].queue` | `cmd/fwdstack` `runDataplane` → `forward.Interface.Queue` | 启动时按 `queues[]`（对该接口权威）与 `ifaces[].queue`（无 `queues[]` 条目时回退）为每个接口至多构造一个 FIFO；默认 limit 10240、显式 limit 成为硬上限并共享 `pkt.Pool`；成功挂载写 `queue.attach(iface,ifindex,kind,limit)` 且启动行含 `queues=N`；配置有效但运行时未知的 kind（如 `tuncake`）在打开设备前以 `exit 1`/`stage=queue` 失败并刷新 `trace.stop`；关闭与部分启动失败回收全部队列缓冲 | `TestRunDataplaneMountsConfiguredQueues`、`TestRunDataplaneQueueFailureBeforeDeviceOpen`、`TestRunDataplaneUDPBusinessPathPersistsTrace` |
 | 配置 → 出口队列 | `config.Parse` `queues[]` | `queue.Registry` / `fifo` | 配置接受的 FIFO 条目可经 `fifo.Register` 构造 `*fifo.FIFO` 与 `BatchDequeuer`；`iface` 保持配置的 0-based 索引；kind 归一化、默认 limit 10240 与负 limit 拒绝在两层一致；显式 limit 是运行时硬上限；配置接受 `tuncake` 名称但仅注册 fifo 的注册表返回 `ErrUnknownKind`，`tuncake.New` 返回 `ErrNotImplemented` | `TestContractConfigQueuesFeedFIFORegistry`、`TestContractConfigAndQueueAgreeOnBoundaries` |
+| 配置 → shaper 整形队列 | `config.Parse` `queues[]` / `queue.Config.Raw` | `queue.Registry` / `shaper` | `shaper` 是配置层可接受 kind；`raw.rate` 必填且解析为 bits/s（十进制后缀，上限 1 Tbit/s），`raw.burst` 可选并解析为字节（默认 65536，二进制后缀，上限 1 GiB），未知/重复键与非法值返回 `ErrInvalidConfig`；注册表构造 `*shaper.Shaper` 与 `BatchDequeuer`；满队列丢新记 `queue_full`，超桶深丢包记 `exceeds_burst`；令牌不足时 `Dequeue` 返回 nil 且 `NextDeadline` 给出精确重填时间，`Close` 排空并归还池 | `TestContractConfigQueuesFeedShaperRegistry`、`TestShaperRateLimitAndDeadline`、`TestShaperDropsOversizedFullAndNil` |
 | 配置 → conntrack/NAT（stub 边界） | `config.Parse` | `conntrack.New` / `nat.New` | 归一化后的 `NAT.Mode`/DNAT proto 映射到 `nat.Config` 的映射模式与协议号；conntrack 超时/桶/开关与 SNAT/DNAT 规则、接口索引、地址与端口逐字段映射；`Tuple.Reverse` 交换源目的地址与端口并保留协议/Zone，`Tuple.IsZero` 区分零值；NAT `Stats` 为零快照；`Table.Create` 与 `nat.RewriteForward`/`RewriteReply` 返回 `ErrNotImplemented`，其余 `Table`/`TCPTracker` 未实现方法 panic `ErrNotImplemented` | `TestContractConfigConntrackNATStayExplicitStubs` |
 | 配置 → TCP 终结/portmap（stub 边界） | `config.Parse` / `config.Default().TCP` | `tcpterm/native.New` / `gvisor.New` / `portmap.NewManager` | `config.Default().TCP` 与 `native.DefaultConfig` 共享 maxConns/recv/send/idle/shutdown 默认值；归一化 congestion 映射到 `gvisor.Config`；配置派生的 native 引擎可构造、空 `Stats` 为零、未注册 tuple `Match=false` 且可关闭；`gvisor.New` 返回 `ErrNotImplemented`；`port_map` 的 L/R 方向、proto、bind 与可选字段映射为 `portmap.Spec`；`portmap.Manager.Apply`/`Close` 返回 `ErrNotImplemented`，`Status` panic | `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` |
 | forward 总装依赖 + 配置 queues → FIFO → 快照 | `config.Parse` / `forward.New` | `queue.Registry` / `stats.Collector` | 配置 `queues[]` 的显式 limit 与 `config.DefaultQueueLimit` 经 FIFO 注册表构造队列；超过 limit 丢新包并记 `queue_full`；`Collector.Snapshot` 聚合 accepted/bytes/drops/backlog 且 `Reason` 深拷贝，出队后 backlog 同步下降；`forward.New` 接受 clock/pool/NAT/routes/hostpath/icmp/udp/tcpterm/queues/stats 依赖并返回真实引擎；`Run`/`AddInterface`/`RemoveInterface`/`Close` 可用（无效接口返回 `ErrInvalidInterface`），`Ingest(nil)` 返回 `VerdictDrop`，`Snapshot` 返回队列快照 | `TestContractForwardAssemblyAndQueueStatsBoundary` |
@@ -948,13 +953,57 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' -bench '^Benchma
 全包 PASS；`-race ./internal/contracts ./internal/forward ./internal/ip` PASS；
 `internal/ip`、`internal/forward` 新增基准均 PASS，B/op 与 allocs/op 在 15 个
 样本内一致。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为
-stub，CLI 尚未从 `queues[]` 自动创建并驱动队列，这些边界仍留在 §4。
+stub，CLI 队列自动挂载已在 P53 完成（§3.24），这些边界仍留在 §4。
+
+### 3.25 P54 token-bucket 出口整形队列（2026-12-19）
+
+分支 `p54-next`，基于 `origin/main@b381b88`；在 P48 FIFO/注册表与 P53 CLI
+自动挂载之上新增 `internal/queue/shaper`。`shaper` 是带确定性字节令牌桶的
+有界 FIFO：`raw.rate` 必填（bits/s，支持 `bit/s`/`bps`/`kbit`/`mbit`/`gbit`
+等十进制后缀与 `k`/`m`/`g`，上限 1 Tbit/s），`raw.burst` 可选（字节，默认
+65536，支持 `b`/`kb`/`kib`/`mb`/`mib`/`gb`/`gib`，上限 1 GiB）。满队列丢新并
+记 `queue_full`，单包大于桶深记 `exceeds_burst`，`nil` 包记 `nil_buffer`；
+令牌不足时不丢包，`Dequeue` 返回 nil，`NextDeadline` 用整数 millibit 数学给出
+凑够队头报文所需令牌的绝对纳秒时刻。令牌初始为满桶，余数跨调用保留，
+`Close` 无视令牌排空全部缓冲并归还池。CLI 注册 `shaper` 工厂；配置校验接受
+`fifo`/`shaper`/`tuncake`（`tuncake` 运行时仍失败）。`forward.Engine.egressLoop`
+在无包可出时按 `NextDeadline` 布防注入的 `clock.Timer`，到期唤醒重新出队，
+保留取消时无视 deadline 的排空行为；库级同步 `Ingest` 仍由调用方 `now` 精确
+驱动。
+
+| 契约测试 | 固定行为 |
+|---|---|
+| `TestShaperRateLimitAndDeadline` / `TestShaperTokenRefillCapsAtBurst` | 800 bits/s + 30 B 桶：首包 29 B 立即通过，第二包需等 280 ms，`NextDeadline(0)=280000000` 且 279,999,999 ns 仍阻塞、280,000,000 ns 精确放行；空闲重填只到桶深（20 B），再发 1 B 包在 60 s 时刻仍需 1 ms |
+| `TestShaperDropsOversizedFullAndNil` | `limit=1` + 20 B 桶：21 B 包记 `exceeds_burst`，nil 记 `nil_buffer`，第二包记 `queue_full`，统计 `Packets/Bytes/Drops` 与深拷贝 `Reason` 精确 |
+| `TestShaperCloseDrainsBlockedPackets` | 被令牌阻塞的包在 `Close` 时无视令牌排空并归还池，重复 `Close` 幂等，关闭后 `Enqueue` 返回 `ResultClosed` 并消费缓冲 |
+| `TestShaperDequeueBatch` / `TestShaperRegisterFactory` | 批量出队受令牌上限约束且保序；`Register(nil)`/重复注册报错，注册表构造 `*Shaper` 与 `BatchDequeuer`，非法 raw 返回 `ErrInvalidConfig` |
+| `TestContractConfigQueuesFeedShaperRegistry` | 配置接受 `" Shaper "` 归一化并保留 `raw.rate`/`raw.burst`；配置→注册表构造真实整形队列；非法 raw 在工厂返回 `ErrInvalidConfig`；800 bits/s + 30 B 桶经 `NextDeadline` 在 280 ms 精确放行第二包，统计与池平衡 |
+| `TestRunEgressLoopHonorsShaperDeadline` | `forward.Engine.Run` 的 egress owner 在首包同步写出后，第二包保持入队，直到 virtual clock 推进 270 ms 命中 `NextDeadline` 才写出；快照统计 2 包/62 B/0 drop/0 backlog |
+| `TestRunDataplaneMountsShaperQueue` / `TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen` | CLI 按 `queues[]` 注册并挂载 `kind=shaper`、`limit=12`、`raw.rate=8mbit`/`burst=64kb`，写 `queue.attach`；缺失/非法 `rate` 在打开设备前以 `dataplane.start.error stage=queue` 失败且不产生 `iface.open`/`queue.attach` |
+
+复验命令：
+
+```sh
+go test ./internal/queue/shaper -count=1
+go test ./internal/contracts -run '^TestContractConfigQueuesFeedShaperRegistry$' -count=1 -v
+go test ./internal/forward -run '^TestRunEgressLoopHonorsShaperDeadline$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestRunDataplane(MountsShaperQueue|ShaperInvalidRawFailsBeforeDeviceOpen)$' -count=1 -v
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./... -count=1 -p 1
+```
+
+结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与
+`go test ./... -count=1 -p 1` 全包 PASS；`-race ./internal/queue/shaper
+./internal/forward ./cmd/fwdstack ./internal/contracts` PASS。`conntrack`/`nat`/
+`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
 
 ## 4. 未覆盖边界
 
-- P51 已落地 `forward.Engine` 的解析/重组/本地/转发/路由总顺序与 CLI UDP 数据面（§3.22），P52 补上 IPv6 分片重组入站路径（§3.23），P53 固定配置/路由 → `Ingest` 的 IPv4/IPv6 乱序分片转发、本地 UDP 交付/回包、IPv4 重叠冲突拒绝与 `hostpath`+native 本地 TCP 终结实路径（§3.24）；但 `forward` 的 conntrack/NAT 运行路径仍由 stub 占位，完整的“有状态 NAT + 出口队列 + NAT 后校验和改写”尚无端到端契约。
+- P51 已落地 `forward.Engine` 的解析/重组/本地/转发/路由总顺序与 CLI UDP 数据面（§3.22），P52 补上 IPv6 分片重组入站路径（§3.23），P53 固定配置/路由 → `Ingest` 的 IPv4/IPv6 乱序分片转发、本地 UDP 交付/回包、IPv4 重叠冲突拒绝与 `hostpath`+native 本地 TCP 终结实路径（§3.24），P54 新增 `shaper` token-bucket 出口整形与 egress deadline 定时唤醒（§3.25）；但 `forward` 的 conntrack/NAT 运行路径仍由 stub 占位，完整的“有状态 NAT + 出口队列 + NAT 后校验和改写”尚无端到端契约。
 - `conntrack`/`nat` 是 stub：§3.21 已固定配置归一化到 typed 规则的映射、`Tuple.Reverse`/`IsZero`、NAT 零 `Stats` 与未实现入口的显式失败，但 NAT 校验和改写、连接表查找/更新/GC 与端口耗尽仍没有可执行契约。
-- `queue/tuncake` 与 CLI `queues[]` 自动挂载尚未实现：FIFO/注册表已可用并有 §3.18 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约，`forward.Interface.Queue` 可挂载库级队列，但 CLI 仍不自动创建或驱动队列，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
-- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环，P53 另固定 `hostpath`+native 经 `forward` 的本地 TCP 拦截/转发/坏校验和拒绝边界（§3.24），但真实端到端 TCP 流与 portmap 运行路径仍未接入。
+- `queue/tuncake` 仍是 stub：FIFO、`shaper` 与注册表已可用并有 §3.18/§3.25 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约；CLI 自 P53 起自动创建并挂载 `fifo`/`shaper`（§3.24）；`shaper` 不含 AQM/ECN、多队列分类或 tun-cake 语义，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
+- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环，P53 另固定 `hostpath`+native 经 `forward` 的本地 TCP 拦截/转发/坏校验和拒绝边界（§3.24），P54 固定 `shaper` 整形与 egress deadline 调度（§3.25），但真实端到端 TCP 流与 portmap 运行路径仍未接入。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

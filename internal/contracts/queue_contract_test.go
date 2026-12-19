@@ -9,6 +9,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/queue/fifo"
+	"github.com/medivhc/fwdstack/internal/queue/shaper"
 	"github.com/medivhc/fwdstack/internal/queue/tuncake"
 )
 
@@ -196,4 +197,114 @@ func TestContractConfigAndQueueAgreeOnBoundaries(t *testing.T) {
 			t.Fatalf("tuncake.New = %v, want ErrNotImplemented", err)
 		}
 	})
+}
+
+// TestContractConfigQueuesFeedShaperRegistry fixes the config -> shaper
+// boundary: shaper is an accepted queue kind with raw rate/burst parameters,
+// the registry constructs a real token-bucket queue that paces the head
+// packet via NextDeadline, and invalid raw parameters are rejected by the
+// runtime factory with ErrInvalidConfig instead of silently degrading to FIFO.
+func TestContractConfigQueuesFeedShaperRegistry(t *testing.T) {
+	const doc = `
+ifaces:
+  - name: tun0
+  - name: tun1
+  - name: tun2
+queues:
+  - iface: 0
+    kind: " Shaper "
+    limit: 4
+    raw:
+      rate: 8mbit
+      burst: 64kb
+  - iface: 1
+    kind: shaper
+    limit: 8
+    raw:
+      rate: 800
+      burst: 30b
+  - iface: 2
+    kind: shaper
+    raw:
+      rate: fast
+`
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("config.Parse: %v", err)
+	}
+	if len(cfg.Queues) != 3 {
+		t.Fatalf("parsed %d queues, want 3", len(cfg.Queues))
+	}
+	if cfg.Queues[0].Kind != shaper.Kind || cfg.Queues[0].Limit != 4 {
+		t.Fatalf("queues[0] = %+v", cfg.Queues[0])
+	}
+	if cfg.Queues[0].Raw["rate"] != "8mbit" || cfg.Queues[0].Raw["burst"] != "64kb" {
+		t.Fatalf("queues[0].Raw = %v", cfg.Queues[0].Raw)
+	}
+
+	reg := queue.NewRegistry()
+	if err := fifo.Register(reg); err != nil {
+		t.Fatalf("fifo.Register: %v", err)
+	}
+	if err := shaper.Register(reg); err != nil {
+		t.Fatalf("shaper.Register: %v", err)
+	}
+	pool := pkt.NewPool(128)
+	constructed := make([]queue.Discipline, 0, 2)
+	for i := 0; i < 2; i++ {
+		qc := cfg.Queues[i]
+		q, err := reg.New(queue.Config{Kind: qc.Kind, Limit: qc.Limit, Raw: qc.Raw, Pool: pool})
+		if err != nil {
+			t.Fatalf("registry New(queues[%d]): %v", i, err)
+		}
+		if _, ok := q.(*shaper.Shaper); !ok {
+			t.Fatalf("queue %d constructed %T, want *shaper.Shaper", i, q)
+		}
+		if _, ok := q.(queue.BatchDequeuer); !ok {
+			t.Fatalf("queue %d (%T) does not implement BatchDequeuer", i, q)
+		}
+		constructed = append(constructed, q)
+	}
+	if _, err := reg.New(queue.Config{Kind: cfg.Queues[2].Kind, Raw: cfg.Queues[2].Raw}); !errors.Is(err, queue.ErrInvalidConfig) {
+		t.Fatalf("registry New(invalid shaper raw) = %v, want ErrInvalidConfig", err)
+	}
+
+	// Runtime pacing: 800 bits/s with a 30-byte bucket sends one 29-byte
+	// packet, then blocks the second until NextDeadline = 280 ms later.
+	q := constructed[1]
+	first := pool.Get()
+	first.Len = 29
+	second := pool.Get()
+	second.Len = 29
+	if got := q.Enqueue(first, 0); got != queue.ResultQueued {
+		t.Fatalf("Enqueue first = %v, want ResultQueued", got)
+	}
+	if got := q.Enqueue(second, 0); got != queue.ResultQueued {
+		t.Fatalf("Enqueue second = %v, want ResultQueued", got)
+	}
+	if got := q.Dequeue(0); got != first {
+		t.Fatal("first packet was throttled despite full burst")
+	}
+	if got := q.Dequeue(0); got != nil {
+		t.Fatal("second packet passed before refill")
+	}
+	if deadline, ok := q.NextDeadline(0); !ok || deadline != 280_000_000 {
+		t.Fatalf("NextDeadline(0) = (%d, %v), want (280000000, true)", deadline, ok)
+	}
+	if got := q.Dequeue(280_000_000); got != second {
+		t.Fatal("second packet did not pass at deadline")
+	}
+	pool.Put(first)
+	pool.Put(second)
+	if st := q.Stats(); st.Packets != 2 || st.Bytes != 58 || st.Drops != 0 || st.BacklogPackets != 0 {
+		t.Fatalf("shaper stats = %+v", st)
+	}
+	for _, q := range constructed {
+		if err := q.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	if got := pool.Outstanding(); got != 0 {
+		t.Fatalf("pool outstanding after Close = %d, want 0", got)
+	}
 }

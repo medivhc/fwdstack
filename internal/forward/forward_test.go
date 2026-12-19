@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/medivhc/fwdstack/internal/clock"
 	"github.com/medivhc/fwdstack/internal/config"
 	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/pkt"
+	"github.com/medivhc/fwdstack/internal/queue"
+	"github.com/medivhc/fwdstack/internal/queue/shaper"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/tunio"
 	"github.com/medivhc/fwdstack/internal/udp"
@@ -535,5 +538,129 @@ func TestIngestReassemblesIPv6FragmentsAndForwards(t *testing.T) {
 	}
 	if got := e.reasm.Stats().Reassembled; got != 1 {
 		t.Fatalf("reassembled IPv6 datagrams = %d, want 1", got)
+	}
+}
+
+// deadlineNotifyQueue wraps a queue and reports when NextDeadline asks the
+// egress owner to arm a timer, so the virtual-clock test can advance time
+// deterministically after the timer is in use.
+type deadlineNotifyQueue struct {
+	queue.Discipline
+	armed chan struct{}
+}
+
+func (q *deadlineNotifyQueue) NextDeadline(now int64) (int64, bool) {
+	deadline, ok := q.Discipline.NextDeadline(now)
+	if ok {
+		select {
+		case q.armed <- struct{}{}:
+		default:
+		}
+	}
+	return deadline, ok
+}
+
+func TestRunEgressLoopHonorsShaperDeadline(t *testing.T) {
+	clk := clock.NewVirtualClock(1_000)
+	pool := pkt.NewPool(65535)
+	shaped, err := shaper.New(queue.Config{
+		Kind:  shaper.Kind,
+		Limit: 8,
+		Pool:  pool,
+		Raw:   map[string]string{"rate": "800", "burst": "35b"},
+	})
+	if err != nil {
+		t.Fatalf("shaper.New: %v", err)
+	}
+	q := &deadlineNotifyQueue{Discipline: shaped, armed: make(chan struct{}, 4)}
+
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Clock: clk, Pool: pool, Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Queue: q, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each packet is 31 bytes: 20 IPv4 + 8 UDP + 3 payload. The 35-byte bucket
+	// sends the first immediately and leaves 4 bytes; the second needs 27
+	// bytes = 216 bits, which at 800 bits/s takes 270 ms.
+	raw1 := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("abc"))
+	raw2 := mustUDPPacket(t, "10.0.0.2:40001", "10.0.1.2:5354", []byte("def"))
+	if len(raw1) != 31 || len(raw2) != 31 {
+		t.Fatalf("packet lengths = %d, %d, want 31", len(raw1), len(raw2))
+	}
+	if v := e.Ingest(0, packetBuffer(raw1), 1_000); v != VerdictForward {
+		t.Fatalf("first Ingest verdict = %v, want VerdictForward", v)
+	}
+	select {
+	case <-outDev.writeCh:
+	default:
+		t.Fatal("first packet was not written synchronously")
+	}
+	if v := e.Ingest(0, packetBuffer(raw2), 1_000); v != VerdictForward {
+		t.Fatalf("second Ingest verdict = %v, want VerdictForward", v)
+	}
+	if got := len(outDev.written()); got != 1 {
+		t.Fatalf("writes before Run = %d, want 1", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+
+	select {
+	case <-q.armed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("egress loop did not arm a shaper deadline")
+	}
+	if got := len(outDev.written()); got != 1 {
+		t.Fatalf("writes before deadline = %d, want 1", got)
+	}
+	clk.Advance(270 * time.Millisecond)
+	select {
+	case got := <-outDev.writeCh:
+		info, err := ip.Parse(got)
+		if err != nil {
+			t.Fatalf("parse delayed packet: %v", err)
+		}
+		l4 := got[info.L4Off : info.L4Off+info.L4Len]
+		if info.Dst.String() != "10.0.1.2" || binary.BigEndian.Uint16(l4[2:4]) != 5354 ||
+			string(l4[8:]) != "def" {
+			t.Fatalf("delayed packet dst=%s port=%d payload=%q", info.Dst,
+				binary.BigEndian.Uint16(l4[2:4]), l4[8:])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for shaped packet after deadline")
+	}
+	snap := e.Snapshot()
+	qStats, ok := snap.Queues[1]
+	if !ok {
+		t.Fatal("shaper queue missing from snapshot")
+	}
+	if qStats.Packets != 2 || qStats.Bytes != 62 || qStats.BacklogPackets != 0 || qStats.Drops != 0 {
+		t.Fatalf("shaper stats = %+v", qStats)
+	}
+
+	_ = inDev.Close()
+	_ = outDev.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after cancellation")
 	}
 }

@@ -74,9 +74,10 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 | 生命周期结束 | `dataplane.stop` | `reason`、`uptime_ms`、`ifaces`、`routes` |
 | tracer 关闭 | `trace.stop` | 无 |
 
-启动阶段会先构造配置的 FIFO 出口队列再打开设备；运行时未知的 queue kind
-（如 `tuncake`）以 `dataplane.start.error stage=queue` 失败，不产生
-`iface.open`/`queue.attach`。启动行包含 `queues=N`。
+启动阶段会先构造配置的 FIFO/`shaper` 出口队列再打开设备；运行时未知的
+queue kind（如 `tuncake`）或非法 `shaper` 参数以
+`dataplane.start.error stage=queue` 失败，不产生 `iface.open`/`queue.attach`。
+启动行包含 `queues=N`。
 
 `-run-for <duration>` 只用于诊断/冒烟：到期后以
 `dataplane.stop reason=run_for_elapsed` 退出，不需要外部信号。正常 daemon

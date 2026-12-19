@@ -191,3 +191,132 @@ queues:
 		}
 	}
 }
+
+// TestRunDataplaneMountsShaperQueue pins the shaper queue wiring: the CLI
+// registers the shaper factory, parses raw rate/burst parameters from queues[],
+// attaches the shaping queue with its configured limit and records the
+// queue.attach event with kind=shaper.
+func TestRunDataplaneMountsShaperQueue(t *testing.T) {
+	dir := t.TempDir()
+	tracePath := filepath.Join(dir, "trace.ndjson")
+	cfg := parseDaemonConfig(t, tracePath, `
+ifaces:
+  - name: tun0
+    mtu: 1500
+    addrs: [10.0.0.1/24]
+    forward: true
+queues:
+  - iface: 0
+    kind: shaper
+    limit: 12
+    raw:
+      rate: 8mbit
+      burst: 64kb
+`)
+
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var stdout, stderr bytes.Buffer
+	code := runDataplane(context.Background(), cfg, 0, &stdout, &stderr, daemonOptions{
+		Signals: signals,
+		OpenDevice: func(tc tunio.Config) (tunio.Device, error) {
+			return &fakeDevice{name: tc.Name}, nil
+		},
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	for _, want := range []string{"queues=1", "data plane stopped (signal:terminated)"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+		}
+	}
+	events := queryTraceEvents(t, dir)
+	var attach tracekitEvent
+	found := false
+	for _, ev := range events {
+		if ev.Name == "queue.attach" {
+			if found {
+				t.Fatal("duplicate queue.attach event")
+			}
+			found = true
+			attach = tracekitEvent{Name: ev.Name, KV: ev.KV}
+		}
+	}
+	if !found {
+		t.Fatalf("missing queue.attach event (all: %v)", eventNames(events))
+	}
+	if fmt.Sprint(attach.KV["iface"]) != "tun0" || fmt.Sprint(attach.KV["ifindex"]) != "0" ||
+		fmt.Sprint(attach.KV["kind"]) != "shaper" || fmt.Sprint(attach.KV["limit"]) != "12" {
+		t.Fatalf("queue.attach = %+v", attach.KV)
+	}
+}
+
+type tracekitEvent struct {
+	Name string
+	KV   map[string]any
+}
+
+// TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen covers invalid shaper
+// parameters (missing rate and an unparsable rate): config validation is
+// queue-generic, so the runtime factory rejects the queue at stage=queue
+// before any TUN device is opened and still flushes trace.stop.
+func TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"missing rate", "", "rate"},
+		{"bad rate", "    raw:\n      rate: fast\n", "invalid rate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tracePath := filepath.Join(dir, "trace.ndjson")
+			cfg := parseDaemonConfig(t, tracePath, `
+ifaces:
+  - name: tun0
+    mtu: 1500
+    addrs: [10.0.0.1/24]
+    forward: false
+queues:
+  - iface: 0
+    kind: shaper
+`+tc.raw)
+
+			openCalls := 0
+			var stdout, stderr bytes.Buffer
+			code := runDataplane(context.Background(), cfg, 0, &stdout, &stderr, daemonOptions{
+				Signals: make(chan os.Signal, 1),
+				OpenDevice: func(tunio.Config) (tunio.Device, error) {
+					openCalls++
+					return nil, fmt.Errorf("device must not be opened")
+				},
+			})
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+			}
+			if openCalls != 0 {
+				t.Fatalf("OpenDevice calls = %d, want 0", openCalls)
+			}
+			if !strings.Contains(stderr.String(), "shaper") || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want shaper %q detail", stderr.String(), tc.want)
+			}
+			events := queryTraceEvents(t, dir)
+			counts := eventNames(events)
+			if counts["dataplane.start.error"] != 1 || counts["dataplane.stop"] != 1 ||
+				counts["trace.stop"] != 1 || counts["iface.open"] != 0 || counts["queue.attach"] != 0 {
+				t.Fatalf("unexpected event counts: %v", counts)
+			}
+			for _, ev := range events {
+				if ev.Name == "dataplane.start.error" && ev.KV["stage"] != "queue" {
+					t.Fatalf("startup error stage = %v, want queue", ev.KV["stage"])
+				}
+			}
+		})
+	}
+}

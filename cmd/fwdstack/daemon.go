@@ -29,6 +29,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/platform"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/queue/fifo"
+	"github.com/medivhc/fwdstack/internal/queue/shaper"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/trace"
 	"github.com/medivhc/fwdstack/internal/tunio"
@@ -244,13 +245,17 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}
 
 	// Build the configured egress queues before opening devices so an
-	// unsupported kind fails startup cleanly without touching the host links.
-	// queues[] entries are authoritative; ifaces[].queue is the shorthand
-	// fallback for an interface without an explicit queues[] entry.
+	// unsupported kind or invalid shaper parameters fail startup cleanly
+	// without touching the host links. queues[] entries are authoritative;
+	// ifaces[].queue is the shorthand fallback for an interface without an
+	// explicit queues[] entry.
 	pool := pkt.NewPool(65535)
 	registry := queue.NewRegistry()
 	if err := fifo.Register(registry); err != nil {
 		return fail("queue", fmt.Errorf("register fifo queue: %w", err))
+	}
+	if err := shaper.Register(registry); err != nil {
+		return fail("queue", fmt.Errorf("register shaper queue: %w", err))
 	}
 	addQueue := func(ifIndex int, kind string, limit int, raw map[string]string) error {
 		effective := limit
