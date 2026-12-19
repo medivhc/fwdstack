@@ -606,7 +606,7 @@ macOS、Windows 与 Android 为 Linux 上模拟 target 的 PASS(SIM)。性能数
 
 ### 4.10 P46 Windows/Android 四 target 矩阵补齐（Linux 本机 / 2026-12-19）
 
-分支：`p46-xplat-windows-android-matrix`，基于 `origin/main@5b95b7a`；只改
+分支：`p46-par-xplat-targets`，基于 `origin/main@5b95b7a`；只改
 `internal/contracts`、`scripts/smoke-xplat.sh` 与文档，不改生产代码。环境同
 §4.4（`xc-pc-linux`、Linux 5.15、amd64、Go 1.23.1、`CGO_ENABLED=0`）。
 

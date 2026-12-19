@@ -539,7 +539,7 @@ CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderCo
 
 ### 3.15 P46 Windows/Android 矩阵补齐（2026-12-19）
 
-分支 `p46-xplat-windows-android-matrix`，基于 `origin/main@5b95b7a`；只改跨平台
+分支 `p46-par-xplat-targets`，基于 `origin/main@5b95b7a`；只改跨平台
 契约测试、`scripts/smoke-xplat.sh` 与文档，不改生产代码。共享 `xplatTargets`
 从 linux/darwin 扩到 linux/darwin/android/windows：Android 使用 VpnService fd
 的整包语义，Windows 使用 Wintun 整包语义，均无 virtio-net headroom；
