@@ -30,11 +30,13 @@
 > （28 叶子）、IPv4 三层 24 叶子、UDP/TCP 转发与并发契约均在四侧执行并保持
 > 签名一致（§3.15）；P47 补齐 CLI 数据面生命周期失败/关闭边界契约，固定
 > 路由失败先于开设备、部分启动逆序清理、关闭失败仍退出 1 并刷新 trace 与上下文
-> 取消清理（§3.16）。
+> 取消清理（§3.16）；P48 落地有界 FIFO 出口队列与类型注册表，固定缓冲消费、
+> 满队列丢新、关闭排空、批量出队和 kind 解析契约（§3.17）。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
-> `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
-> `stats` 和 gVisor adapter 仍是 stub，不在本轮契约断言范围内。
+> `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`clock`、`stats`、
+> `queue/tuncake` 和 gVisor adapter 仍是 stub；`queue` 类型注册表与
+> `queue/fifo` 已实现并在 §3.17 固定契约。
 
 ## 1. 边界矩阵
 
@@ -60,6 +62,7 @@
 | 故障 → 告警 → trace | `resilience.Controller` | `alert.Deduper` → `alert.TracePublisher` → `trace.Tracer` | 一次状态迁移只产生一个事件；raised 是 error 级、cleared 是 info 级；去重窗口不得吞掉恢复告警 | `TestContractFaultRecoveryReachesTrace`、`TestContractAlertDeduperKeepsTransitionsDistinct` |
 | CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 25 个端点（E01–E15、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
 | CLI 数据面生命周期 → 运维/冒烟 | `cmd/fwdstack` `runDataplane` | 运维脚本、systemd、release smoke | 路由错误在打开设备前退出 1 并记录 `stage=route`；第 N 个接口打开失败时按逆序关闭已打开接口；关闭失败仍继续关闭全部接口、stderr 报错并退出 1，但保留 stop 行与 `trace.stop`；上下文取消以 `context_done` 退出并关闭设备 | `TestContractDataplaneRouteFailureBeforeDeviceOpen`、`TestContractDataplaneMultiInterfaceReverseCloseOrder`、`TestContractDataplanePartialStartupFailureClosesOpenedInReverse`、`TestContractDataplaneCloseFailureStillStopsAndExitsOne`、`TestContractDataplaneContextCancellationClosesDevice` |
+| 出口队列 → 出口 owner/writer | `queue.Registry` / `fifo.FIFO` | `forward`（待总装）、库级调用方 | FIFO 保序、满队列丢新并归还池；`Close` 排空归还全部缓冲且幂等；关闭后 `Enqueue` 返回 `ResultClosed` 并消费包；`DequeueBatch` 保持顺序；注册表规范化 kind 并拒绝 nil/空/重复/未知 kind | `TestRegistryRegisterAndNew`、`TestRegistryRejectsInvalidRegistrations`、`TestRegistryNewErrors`、`TestFIFOOrderAndStats`、`TestFIFOFullDropsNewestAndRecycles`、`TestFIFOCloseDrainsAndRejects`、`TestFIFODequeueBatch`、`TestFIFORegisterFactory` |
 | 故障 → 告警 | `resilience.Controller` | `alert.Publisher` | 每个故障迁移只发一次告警和 hook；恢复发送 Info；重复 raise 幂等 | 既有 `internal/resilience`、`internal/alert` 用例 |
 | trace 落盘失败 → 告警 | `trace.Tracer` | `resilience.Controller` + `alert` | 探针或运行时写失败降级为内存 ring，并在降级时调用一次 `OnStorageError` | 既有 `internal/trace`、`internal/chaos` 用例 |
 | 配置 → CLI | `config.Load/Parse` | `cmd/fwdstack` | 聚合校验错误稳定；退出码 0/1/2 固定；`-print-config` 回灌可再次通过校验 | 既有 `internal/config/contract_test.go`、`cmd/fwdstack/cli_contract_test.go` |
@@ -622,11 +625,40 @@ go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -race
 `docs/api-contract.md` §10 的 25 个端到端 CLI 端点互补：本节固定的是
 E08 数据面启动之后的失败/清理边界。
 
+### 3.17 P48 FIFO 出口队列与注册表（2026-12-19）
+
+分支 `p48-queue-fifo`，基于 `origin/main@085a960`；把 `internal/queue` 与
+`internal/queue/fifo` 从 stub 落地。`queue.Config` 新增可选 `Pool` 字段，
+丢弃/关闭时用它回收缓冲；`forward`、`tuncake` 与 CLI 队列挂载不在本轮范围。
+
+| 契约测试 | 固定的外部行为 |
+|---|---|
+| `TestRegistryRegisterAndNew` / `TestRegistryRejectsInvalidRegistrations` | kind 忽略大小写与首尾空白；nil/空 kind 返回 `ErrInvalidFactory`，重复注册返回 `ErrDuplicateKind`，`New` 把归一化 kind 传给 factory |
+| `TestRegistryNewErrors` / `TestRegistryPropagatesFactoryError` | 空/未知 kind 返回 `ErrUnknownKind`，factory 构造错误原样传播；并发 `New`/重复 `Register` 在 `-race` 下稳定 |
+| `TestNewDefaultAndInvalidLimit` | `Limit=0` 采用默认 10240；负数返回 `ErrInvalidConfig` |
+| `TestFIFOOrderAndStats` | 入队/出队严格 FIFO；`Stats` 固定 accepted packets/bytes、backlog 与 `NextDeadline=false`；空队列返回 nil |
+| `TestFIFOFullDropsNewestAndRecycles` | 满队列丢新包返回 `ResultDropped`、原因 `queue_full`，旧包保留且顺序不变；被拒 buffer 归还池；`Reason` 快照不与内部共享 map |
+| `TestFIFOEnqueueNil` / `TestFIFOCloseWithoutPoolResetsBuffers` | nil 包安全拒绝并记 `nil_buffer`；没有池时丢弃/关闭仍 `Reset` 缓冲 |
+| `TestFIFOCloseDrainsAndRejects` | `Close` 排空并回收全部缓冲、幂等；关闭后 `Dequeue` 返回 nil，`Enqueue` 返回 `ResultClosed` 并消费包，原因 `closed` |
+| `TestFIFODequeueBatch` | `DequeueBatch` 最多搬运 `min(max, backlog, cap(dst))` 个并写入 `dst[:n]`，顺序与 `Dequeue` 一致 |
+| `TestFIFORegisterFactory` | `Register(nil)` 被拒绝，重复 `fifo.Register` 返回 `ErrDuplicateKind`；经注册表构造的实例实现 `Discipline` 与 `BatchDequeuer`，负数 limit 返回 `ErrInvalidConfig` |
+
+复验命令：
+
+```sh
+go test ./internal/queue/... -count=1 -v
+go test ./internal/queue/... -count=1 -race
+go test ./internal/queue/fifo -run '^$' -bench . -benchmem -benchtime=100ms
+```
+
+包级用例全部 PASS；`tuncake` 适配器仍返回 `errs.ErrNotImplemented`，待
+tun-cake 导出公共 facade 后按 §8.5 接入。
+
 ## 4. 未覆盖边界
 
 - `forward.Ingest` 尚未实现，因此“解析 → 重组 → 本地/转发判定 → 路由”的总顺序只能由上述相邻边界的组合间接约束。
 - `conntrack`/`nat` 是 stub，NAT 校验和改写、双向 tuple 和端口耗尽没有可执行契约。
-- `queue` 是 stub，`Enqueue` 消费 buffer、满队列丢弃和 `NextDeadline` 语义尚未固定。
+- `forward` 的队列挂载与 `queue/tuncake` 尚未实现：FIFO/注册表已可用并有 §3.17 包级契约，但 `forward` 仍不创建或驱动队列，tuncake 待公共 facade。
 - `portmap`、`hostpath`、`stats` 和 gVisor adapter 仍是 stub；实现落地后应在本文矩阵中增加对应行和测试入口。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

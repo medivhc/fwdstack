@@ -1589,9 +1589,11 @@ type BatchDequeuer interface {
 
 type Config struct {
     Kind  string // "fifo" | "tuncake" | ...
-    Limit int    // 包数硬上限
+    Limit int    // 包数硬上限；0 表示默认 10240
     // Kind 专属参数放 Raw；由具体 Factory 解析并校验。
     Raw map[string]string
+    // Pool 回收满队列/已关闭丢弃或 Close 排空的 buffer；nil 表示只 Reset 交给 GC。
+    Pool *pkt.Pool
 }
 
 type Factory interface {
@@ -1683,12 +1685,21 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) error {
 
 ### 8.4 FIFO 默认实现
 
-MVP 自带一个简单 FIFO：
+MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
 
-- 侵入式单链表 + `head/tail`；`Limit` 包数；`Backlog` 字节数。
-- `Enqueue` O(1)，`Dequeue` O(1)，`NextDeadline` 返回 false。
-- 统计 packets/bytes/drops/backlog；`FlowHash` 不参与（单队列保序）。
-- 用途：W-02 骨架、确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）。
+- 定长环形数组 + `head/count`；`Limit` 包数（0 表示默认 10240）；
+  `Backlog` 字节数增量维护。
+- `Enqueue` O(1)，`Dequeue` O(1)，`NextDeadline` 返回 false；
+  `DequeueBatch` 按顺序写入 `dst[:n]`（受 `cap(dst)` 限制）。
+- 满队列丢新包并返回 `ResultDropped`；`Close` 排空并归还全部 buffer 后幂等；
+  关闭后 `Enqueue` 返回 `ResultClosed` 并消费包。丢弃/关闭回收通过
+  `Config.Pool` 完成，nil 时只 `Reset`。
+- 统计 accepted packets/bytes、drops、backlog；`Reason` 记录
+  `queue_full`/`closed`/`nil_buffer`；`FlowHash` 不参与（单队列保序）。
+- 注册表 `queue.Registry` 拒绝 nil/空 kind、重复注册；kind 大小写不敏感并
+  去除首尾空白。`fifo.Register(r)` 注册默认 FIFO；`tuncake` 仍待公共 facade。
+- 用途：确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）；`forward`
+  总装尚未创建或驱动队列。
 
 ### 8.5 tun-cake 适配
 
