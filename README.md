@@ -25,8 +25,9 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > 冒烟；P48 落地有界 FIFO 出口队列与类型注册表（满队列丢新、关闭排空并
 > 归还缓冲池），为后续转发总装提供可插拔队列实现；P49 补配置 `queues[]` →
 > FIFO 注册表跨包契约与 FIFO 队列 3 项基准，并把 P48 并行合并重复的 FIFO
-> 小节编号校正为 §3.18。
-> 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap` 仍是
+> 小节编号校正为 §3.18；P49 另落地 `hostpath`/`stats`/`clock` 运行时基础组件
+> 并补包级契约（§3.20），README 能力矩阵与已知限制同步更新。
+> 但 `forward.Engine`、`conntrack`、`nat`、`portmap` 仍是
 > 只有接口和类型的 stub。**当前版本还不能作为完整的转发守护进程运行，但已经
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
 > 并验证主要故障的降级路径。**
