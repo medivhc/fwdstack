@@ -417,3 +417,70 @@ queues:
 `NextDeadline`、丢弃原因与 `Close` 排空回收保持不变。详见
 [DESIGN.md](DESIGN.md) 附录 C 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
 末尾 P59 续记。
+
+## 9. P60 补充：三类队列的 AQM 早丢弃阈值
+
+P60 起 `kind: shaper`、`kind: fair`、`kind: prio` 的 `raw` 新增可选早丢弃阈值：
+
+| 队列 | 字段 | 必填 | 说明 |
+|---|---|---|---|
+| `shaper` | `drop_threshold` | 否 | 共享排队包数阈值，整数 `0..limit`，默认 0（关闭）；`Enqueue` 在 `queue_full`/`exceeds_burst` 硬检查后，若当前队列包数 `>=` 阈值，则消费并归还新包、记 `aqm_drop` 并返回 `queue.ResultAQMDropped` |
+| `fair` | `drop_threshold` | 否 | 共享总排队包数阈值，整数 `0..limit`，默认 0；在硬检查后、flow 查找/创建前判断，命中时整包丢弃并记 `aqm_drop` |
+| `fair` | `flow_drop_threshold` | 否 | 既有 flow 的排队包数阈值，整数 `0..limit`，默认 0；共享阈值未命中且 flow 已存在、通过 `flow_limit` 硬上限后判断该 flow 当前包数 `>=` 阈值时丢弃并记 `aqm_drop`；新 flow 不触发 per-flow 阈值 |
+| `prio` | `drop_threshold` | 否 | 共享排队包数阈值，整数 `0..limit`，默认 0；在硬检查后、按 DSCP 分 band 前判断，对高/低优先级包同样生效 |
+
+示例：
+
+```yaml
+queues:
+  - iface: 1
+    kind: shaper
+    limit: 8
+    raw:
+      rate: 800
+      burst: 35b
+      drop_threshold: 2
+  - iface: 2
+    kind: fair
+    limit: 6
+    raw:
+      rate: "800"
+      burst: "35b"
+      flows: 2
+      quantum: 31
+      flow_limit: 4
+      drop_threshold: 3
+      flow_drop_threshold: 2
+  - iface: 3
+    kind: prio
+    limit: 4
+    raw:
+      rate: "800"
+      burst: "35b"
+      bands: 2
+      dscp: "46=0"
+      default_band: 1
+      drop_threshold: 2
+```
+
+语义与校验：阈值为整数 `0..limit`，默认 0 保持旧行为；阈值等于 `limit` 时
+硬检查（`queue_full`）先执行，仍返回 `ResultDropped`/`queue_full`，`fair` 的
+`flow_full`/`flow_table_full` 与 `exceeds_burst` 也仍为 `ResultDropped` 与既有
+原因；只有 AQM 命中返回 `ResultAQMDropped` 且原因键为 `aqm_drop`，计入队列
+`Drops` 与 backlog/原因快照，不影响 accepted 的 `Packets`/`Bytes`。
+`shaper` 的 AQM 检查位于 `exceeds_burst` 之后，ECN 阈值标记仍只在成功出队时
+发生，被 AQM 丢弃的包不会标记；`fair` 共享检查先于 flow 创建，per-flow 检查
+仅在既有 flow 且通过 `flow_limit` 后执行；`prio` 维持严格优先级，不改变
+band 选择/出队顺序；所有队列的 `NextDeadline`、FIFO/DRR、`Close` 排空回收
+不变。非法值（负数、非整数、空值或超 `limit`）在 CLI 打开设备前以
+`stage=queue` 退出 1，不产生 `iface.open`/`queue.attach`，仍刷新 `trace.stop`。
+
+`forward` 侧：`ResultAQMDropped` 经 `recordQueueDrop` 映射为 `DropAQM`，
+`forward.drop` trace 写 `reason="aqm"`，`Ingest` 返回 `VerdictDrop`；直连
+`emitEgress`/`Send`/`SendUDP` 返回新增哨兵 `ErrAQMDropped`，硬丢弃仍返回
+`ErrEgressFull`。`Run` 的 egress owner 在入队返回非 `ResultQueued` 时记录一次
+forward 全局/接口 drop（`ifindex` 为 owner 的接口 ID；直连 `Ingest` 为入接口、
+`Send` 为目标接口），关闭排空拒绝同样记录；队列 `Drops`/`Reason["aqm_drop"]`
+由队列层计一次，forward 全局/接口 `Drops` 由转发层计一次，不双计。详见
+[DESIGN.md](DESIGN.md) 附录 D 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
+末尾 P60 续记。

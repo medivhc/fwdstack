@@ -103,8 +103,12 @@ var (
 	ErrAlreadyRunning = errors.New("forward: already running")
 	// ErrNoRoute reports that a locally generated packet has no route.
 	ErrNoRoute = errors.New("forward: no route")
-	// ErrEgressFull reports a full per-interface egress channel.
+	// ErrEgressFull reports a full per-interface egress channel or a queue
+	// rejection at the hard limit.
 	ErrEgressFull = errors.New("forward: egress queue full")
+	// ErrAQMDropped reports an egress queue early drop at a configured AQM
+	// threshold.
+	ErrAQMDropped = errors.New("forward: AQM drop")
 )
 
 // Interface is one configured link.
@@ -471,8 +475,13 @@ func (e *Engine) emitEgress(inIf int, iface *Interface, b *pkt.Buffer, now int64
 	e.runMu.RUnlock()
 
 	if iface.Queue != nil {
-		if res := iface.Queue.Enqueue(b, now); res != queue.ResultQueued {
-			e.recordDrop(inIf, b.Len, DropQueueFull)
+		size := b.Len
+		res := iface.Queue.Enqueue(b, now)
+		if res != queue.ResultQueued {
+			e.recordQueueDrop(inIf, size, res)
+			if res == queue.ResultAQMDropped {
+				return ErrAQMDropped
+			}
 			return ErrEgressFull
 		}
 		for {
@@ -480,8 +489,9 @@ func (e *Engine) emitEgress(inIf int, iface *Interface, b *pkt.Buffer, now int64
 			if out == nil {
 				break
 			}
+			size := out.Len
 			if err := e.writeAndRelease(iface, out); err != nil {
-				e.recordDrop(inIf, out.Len, DropQueueFull)
+				e.recordDrop(inIf, size, DropQueueFull)
 				return err
 			}
 		}
@@ -568,7 +578,8 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 			}
 			if iface.Queue != nil {
 				// Enqueue consumes b on every result, including drops.
-				_ = iface.Queue.Enqueue(b, e.clk.Now())
+				size := b.Len
+				e.recordQueueDrop(iface.ID, size, iface.Queue.Enqueue(b, e.clk.Now()))
 			} else {
 				_ = e.writeAndRelease(iface, b)
 			}
@@ -586,7 +597,9 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 						continue
 					}
 					if iface.Queue != nil {
-						if iface.Queue.Enqueue(b, e.clk.Now()) == queue.ResultQueued {
+						size := b.Len
+						res := iface.Queue.Enqueue(b, e.clk.Now())
+						if res == queue.ResultQueued {
 							for {
 								out := iface.Queue.Dequeue(e.clk.Now())
 								if out == nil {
@@ -594,6 +607,8 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 								}
 								_ = e.writeAndRelease(iface, out)
 							}
+						} else {
+							e.recordQueueDrop(iface.ID, size, res)
 						}
 					} else {
 						_ = e.writeAndRelease(iface, b)
@@ -972,6 +987,20 @@ func (e *Engine) isLocalAddr(dst netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// recordQueueDrop records a per-interface queue rejection. AQM threshold
+// drops are distinguished from hard-limit drops so forward.drop carries the
+// stable "aqm" reason instead of "queue_full".
+func (e *Engine) recordQueueDrop(ifIndex, size int, res queue.Result) {
+	if res == queue.ResultQueued {
+		return
+	}
+	reason := DropQueueFull
+	if res == queue.ResultAQMDropped {
+		reason = DropAQM
+	}
+	e.recordDrop(ifIndex, size, reason)
 }
 
 func (e *Engine) recordDrop(ifIndex int, size int, reason DropReason) {

@@ -34,22 +34,24 @@ const (
 // while a shared byte token bucket enforces the overall egress rate. Like the
 // FIFO and Shaper queues it is single-owner and not safe for concurrent use.
 type Fair struct {
-	limit            int
-	pool             *pkt.Pool
-	maxFlows         int
-	quantum          int
-	flowLimit        int
-	ecnThreshold     int
-	flowECNThreshold int
-	closed           bool
-	flows            map[uint32]*fairFlow
-	active           *fairFlow
-	count            int
-	rateBits         uint64
-	maxTokens        uint64
-	tokens           uint64
-	lastRefill       int64
-	refillRem        uint64
+	limit             int
+	pool              *pkt.Pool
+	maxFlows          int
+	quantum           int
+	flowLimit         int
+	ecnThreshold      int
+	flowECNThreshold  int
+	dropThreshold     int
+	flowDropThreshold int
+	closed            bool
+	flows             map[uint32]*fairFlow
+	active            *fairFlow
+	count             int
+	rateBits          uint64
+	maxTokens         uint64
+	tokens            uint64
+	lastRefill        int64
+	refillRem         uint64
 
 	backlogBytes int
 	packets      uint64
@@ -92,6 +94,16 @@ var (
 //	                     0..limit (default 0, disabled). When > 0 and the
 //	                     DRR-selected flow holds at least this many packets,
 //	                     ECT(0)/ECT(1) packets are marked CE.
+//	drop_threshold - optional shared early-drop threshold, 0..limit
+//	                (default 0, disabled). When > 0 and the shared queue
+//	                already holds at least this many packets, a newly
+//	                enqueued packet is dropped with ResultAQMDropped and the
+//	                aqm_drop reason.
+//	flow_drop_threshold - optional per-flow early-drop threshold, 0..limit
+//	                     (default 0, disabled). When > 0 and the packet's
+//	                     existing flow already holds at least this many
+//	                     packets, the new packet is dropped with
+//	                     ResultAQMDropped.
 //
 // Unknown parameters, missing/invalid rate and out-of-range values are
 // rejected with queue.ErrInvalidConfig.
@@ -113,10 +125,10 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 			return nil, fmt.Errorf("%w: fair duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "flows", "quantum", "flow_limit", "ecn_threshold", "flow_ecn_threshold":
+		case "rate", "burst", "flows", "quantum", "flow_limit", "ecn_threshold", "flow_ecn_threshold", "drop_threshold", "flow_drop_threshold":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: fair unknown raw parameter %q (want rate, burst, flows, quantum, flow_limit, ecn_threshold or flow_ecn_threshold)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: fair unknown raw parameter %q (want rate, burst, flows, quantum, flow_limit, ecn_threshold, flow_ecn_threshold, drop_threshold or flow_drop_threshold)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -169,19 +181,35 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	dropThreshold := 0
+	if raw, ok := params["drop_threshold"]; ok {
+		dropThreshold, err = parseRawInt(raw, "drop_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
+		}
+	}
+	flowDropThreshold := 0
+	if raw, ok := params["flow_drop_threshold"]; ok {
+		flowDropThreshold, err = parseRawInt(raw, "flow_drop_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Fair{
-		limit:            limit,
-		pool:             cfg.Pool,
-		maxFlows:         maxFlows,
-		quantum:          quantum,
-		flowLimit:        flowLimit,
-		ecnThreshold:     ecnThreshold,
-		flowECNThreshold: flowECNThreshold,
-		flows:            make(map[uint32]*fairFlow),
-		rateBits:         rateBits,
-		maxTokens:        maxTokens,
-		tokens:           maxTokens,
+		limit:             limit,
+		pool:              cfg.Pool,
+		maxFlows:          maxFlows,
+		quantum:           quantum,
+		flowLimit:         flowLimit,
+		ecnThreshold:      ecnThreshold,
+		flowECNThreshold:  flowECNThreshold,
+		dropThreshold:     dropThreshold,
+		flowDropThreshold: flowDropThreshold,
+		flows:             make(map[uint32]*fairFlow),
+		rateBits:          rateBits,
+		maxTokens:         maxTokens,
+		tokens:            maxTokens,
 	}, nil
 }
 
@@ -208,6 +236,11 @@ func (s *Fair) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		s.release(b)
 		return queue.ResultDropped
 	}
+	if s.dropThreshold > 0 && s.count >= s.dropThreshold {
+		s.recordDrop("aqm_drop")
+		s.release(b)
+		return queue.ResultAQMDropped
+	}
 	f := s.flows[b.Meta.FlowHash]
 	if f == nil {
 		if len(s.flows) >= s.maxFlows {
@@ -222,6 +255,10 @@ func (s *Fair) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		s.recordDrop("flow_full")
 		s.release(b)
 		return queue.ResultDropped
+	} else if s.flowDropThreshold > 0 && f.count >= s.flowDropThreshold {
+		s.recordDrop("aqm_drop")
+		s.release(b)
+		return queue.ResultAQMDropped
 	}
 	f.pkts = append(f.pkts, b)
 	f.count++

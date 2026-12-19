@@ -90,6 +90,7 @@ queues:
   #   raw:
   #     rate: 10mbit
   #     burst: 64kb
+  #     drop_threshold: 32      # early AQM drop when queued packets >= 32
   # Flow-fair DRR shaping (shared bucket, per-FlowHash FIFOs, DRR quantum):
   # - iface: 1
   #   kind: fair
@@ -102,6 +103,8 @@ queues:
   #     flow_limit: 64
   #     ecn_threshold: 8        # shared total backlog >= 8 marks ECT -> CE
   #     flow_ecn_threshold: 4   # selected flow backlog >= 4 marks ECT -> CE
+  #     drop_threshold: 64      # shared early AQM drop when queued packets >= 64
+  #     flow_drop_threshold: 16 # existing flow early AQM drop threshold
   # Strict-priority bands by DSCP (band 0 highest, shared token bucket):
   # - iface: 2
   #   kind: prio
@@ -113,6 +116,7 @@ queues:
   #     dscp: "46=0,34=1"
   #     default_band: 2
   #     ecn_threshold: 4   # mark ECT(0)/ECT(1) CE when shared backlog >= 4
+  #     drop_threshold: 32 # early AQM drop for any band when shared backlog >= 32
 
 port_map:
   - id: local-web

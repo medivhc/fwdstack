@@ -1418,3 +1418,51 @@ git diff --check
 目标 4 包 `-race` PASS；3 项 fair ECN 基准 3×5 PASS，B/op 与 allocs/op 在 15 个
 样本内稳定为 192/4，合并中位数与范围见 `docs/benchmarks.md` §52；`go test ./... -count=1 -p 1`
 全包 PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
+
+## 7. P60 续记：shaper/fair/prio 的 AQM 早丢弃阈值（2026-12-20）
+
+分支 `p60-next`，基于 `origin/main@4e9b819`。本轮在既有 `shaper`/`fair`/`prio`
+整形与调度队列上增加统一的阈值尾丢弃（AQM）边界，不新增依赖：
+
+- `internal/queue/queue.go` 新增 `ResultAQMDropped`；`shaper`/`prio` 的
+  `raw.drop_threshold` 与 `fair` 的 `raw.drop_threshold`/`flow_drop_threshold`
+  为整数 `0..limit`，默认 0 关闭。`Enqueue` 在 `closed`/`nil_buffer`/
+  `queue_full`/`exceeds_burst` 硬检查之后，若开启且当前排队包数 `>=` 阈值，
+  则消费并归还新包、记 `aqm_drop`、返回 `ResultAQMDropped`；阈值等于 `limit`
+  及硬上限仍保留原 `ResultDropped` 与既有原因；accepted 的 `Packets`/`Bytes`/
+  backlog 不变。`fair` 共享阈值在 flow 查找/创建前判断，per-flow 阈值仅对既有
+  flow 且在 `flow_limit` 检查后生效；`prio` 共享阈值先于 band 分类、对高低
+  优先级同等生效；`shaper` 的 AQM 位于超桶检查之后，ECN 标记仍只在成功出队时
+  发生，被丢弃包不标记。FIFO/DRR/严格优先级、`NextDeadline`、ECN 阈值标记与
+  `Close` 排空回收不变。
+- `internal/forward` 新增 `ErrAQMDropped` 与统一 `recordQueueDrop`：
+  `ResultAQMDropped` 映射 `DropAQM`（字符串 `"aqm"`），`Ingest` 返回
+  `VerdictDrop`，直连 `emitEgress`/`Send`/`SendUDP` 返回 `ErrAQMDropped`
+  （硬丢弃仍为 `ErrEgressFull`）；`Run` 的 egress owner 在入队非 `ResultQueued`
+  及取消排空拒绝时记录一次 forward 全局/接口 drop，trace `forward.drop` 写
+  `reason="aqm"`、`ifindex`、`bytes`；队列 `Drops`/`Reason["aqm_drop"]` 与
+  forward 全局/接口 `Drops` 各计一次，不双计。
+- CLI 启动校验新增参数，非法值（负数、非整数、空值、超 `limit`）在打开设备前
+  以 `stage=queue` 退出 1，不产生 `iface.open`/`queue.attach`，并刷新
+  `trace.stop`；合法挂载仍写 `queue.attach(kind=shaper|fair|prio,limit=N)` 与
+  `queues=N`。`examples/fwdstack.yaml` 追加注释示例，不改既有配置语义。
+
+| 契约测试 | 固定行为 |
+|---|---|
+| `TestNewShaperAQMDropThresholdValidation` | 默认阈值 0、合法值 4 与上界 `limit` 解析到 `Shaper.dropThreshold`；负数、超 `limit`、非整数与空值返回 `ErrInvalidConfig`；`shaper.Register` 构造 `*Shaper` 并透传/拒绝阈值 |
+| `TestShaperAQMDropThresholdEarlyDropAndHardLimit` | limit=4/threshold=2 下前两包入队、第三包返回 `ResultAQMDropped` 并记 1 次 `aqm_drop`/2 包 4 B backlog，归还出队包后池零泄漏；threshold=limit=2 与 threshold=0 时满队列仍返回 `ResultDropped` 且只记 `queue_full` |
+| `TestShaperAQMAndECNThresholdInterplay` | `ecn_threshold=2` 与 `drop_threshold=2` 并存时，两个包入队后第三包 AQM 丢弃不标记；前两包成功出队按既有 ECN 阈值标记（ECT(0)→CE、ECT(1) 保持），`Packets=2/Drops=1/ECNMarks=1/aqm_drop=1` |
+| `TestNewFairAQMDropThresholdValidation` | `fair` 默认两阈值 0；合法 `drop_threshold=5`/`flow_drop_threshold=3` 生效；两字段负数、超 limit、非整数均返回 `ErrInvalidConfig` |
+| `TestFairAQMSharedAndPerFlowThresholds` | 共享阈值 2 下前两包（flow 11/22）入队、第三包（flow 11）命中共享阈值丢弃并记 `aqm_drop`；`flow_drop_threshold=1` 时既有 flow 11 第二包丢弃，新 flow 22 仍可入队，出队保持 DRR/FIFO 且池平衡 |
+| `TestNewPrioAQMDropThresholdValidation` | `prio` 默认阈值 0、合法 5 与上界之外拒绝；负数、超 limit、非整数、空值返回 `ErrInvalidConfig` |
+| `TestPrioAQMDropThresholdKeepsStrictPriority` | `drop_threshold=2` 下低/高包入队后第三包（高优先级）命中共享阈值返回 `ResultAQMDropped`；出队仍先高后低、统计 2 包/1 drop/`aqm_drop=1`、池零泄漏 |
+| `TestForwardShaperAQMDropDirectPathAndSend` | `forward.Engine` 挂载 shaper（`drop_threshold=2`）并经 `Ingest`/`Send` 各触发一次 AQM：`Ingest` 返回 `VerdictDrop`，`Send` 返回 `ErrAQMDropped` 且非 `ErrEgressFull`，设备无写；队列 2 包/62 B/2 drops/`aqm_drop=2`、全局 drop=2、入接口/目标接口各 1；trace `forward.drop` 两条均 `reason="aqm"`/`bytes=31`，关闭后池 0 |
+| `TestRunEgressLoopAQMDropRecordsForwardDropAndKeepsDeadline` | 虚拟时钟 `Run` 出口 owner 入队时命中 shaper AQM：队列结果 `ResultAQMDropped`，不写设备，全局/出口接口各记录 1 drop 且 trace `forward.drop(reason="aqm")`；已队列包仍按精确 270 ms/310 ms deadline 写出且 payload 顺序正确，取消 + `Close` 后 3 包/93 B/1 drop/`aqm_drop=1`/0 backlog、池 0 |
+| `TestContractShaperAQMDropThresholdForwardRunAndStats` | `config.Parse` shaper `limit=4`/`rate=800`/`burst=35b`/`drop_threshold=2` → `shaper.Register` 注册表 → `forward.New`/`Ingest`/`Run` + `clock.VirtualClock` + `stats.Collector`：首包立即写出，随后两包排队到 count=2，第四包 AQM drop 记 `aqm_drop` 与 forward drop；`shaper`/collector/engine 三层快照在 Run 前 3 包/93 B/1 drop/2 backlog，精确 270/310 ms drain 后 0 backlog，关闭后仍 `aqm_drop=1` 且池 0 |
+| `TestContractFairAQMDropThresholdForwardRunAndStats` | `config.Parse` fair `limit=6`/`rate=800`/`burst=35b`/`flows=2`/`quantum=31`/`flow_limit=4`/`drop_threshold=3`/`flow_drop_threshold=2` → `shaper.RegisterFair` 注册表 → `forward.Run`：flow A 第三包命中 per-flow 阈值、flow B 第二包命中共享阈值，均不记 `flow_full`/`flow_table_full`；DRR 在精确 270/310/310 ms 写出 A1/A2/B1/A3，队列/collector/engine 快照 4 包/124 B/2 drop/`aqm_drop=2`，关闭后 backlog 0、池 0 |
+| `TestContractPrioAQMDropThresholdForwardRunAndStats` | `config.Parse` prio `limit=4`/`rate=800`/`burst=35b`/`bands=2`/`dscp=46=0`/`default_band=1`/`drop_threshold=2` → `shaper.RegisterPrio` 注册表 → `forward.Run`：低/高包入队后高/低两包均命中共享阈值丢弃；精确 270/310 ms 按严格优先级写出 H01/H02/L01，队列/collector/engine 快照 3 包/93 B/2 drop/`aqm_drop=2`，关闭后 backlog 0、池 0 |
+| `TestContractDataplaneShaperAQMDropThreshold` | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`：tun1 挂载 shaper `limit=4`/`rate=800`/`burst=35b`/`drop_threshold=2`；tun0 注入 p01 立即写出，p02/p03 排队、p04 触发 AQM；真实 timer 首延迟包 >=180 ms，tun1 依次写出 p01/p02/p03（TTL=63、校验和/payload/端口保持），p04 不写；trace `queue.attach(kind=shaper,limit=4)` 与 1 条 `forward.drop(reason=aqm,ifindex=1,bytes=31)`，tun0 无写，SIGTERM 退出 0、stderr 空、两设备关闭 |
+| `TestContractDataplaneFairAQMDropThreshold` | CLI fair `limit=6`/`rate=800`/`burst=35b`/`flows=2`/`quantum=31`/`flow_limit=4`/`drop_threshold=3`/`flow_drop_threshold=2`：flow A a04 命中 per-flow、flow B b02 命中共享阈值，均被丢弃；tun1 按 DRR 写出 a01/a02/b01/a03（真实首延迟 >=180 ms），trace 2 条 `forward.drop(reason=aqm,ifindex=1,bytes=31)` 与 `queue.attach(kind=fair,limit=6)`，退出 0、设备关闭 |
+| `TestContractDataplanePrioAQMDropThreshold` | CLI prio `limit=4`/`rate=800`/`burst=35b`/`bands=2`/`dscp=46=0`/`default_band=1`/`drop_threshold=2`：h03/l02 两包命中共享阈值丢弃，tun1 按严格优先级写出 h01/h02/l01（DSCP 46/46/0，真实首延迟 >=180 ms），trace 2 条 `forward.drop(reason=aqm,ifindex=1,bytes=31)` 与 `queue.attach(kind=prio,limit=4)`，退出 0、设备关闭 |
+| CLI 配置 → 队列挂载与非法 raw | `TestRunDataplaneMountsShaperQueue`/`TestRunDataplaneMountsFairQueue`/`TestRunDataplaneMountsPrioQueue` 的合法 raw 分别加入 `drop_threshold`（fair 另加 `flow_drop_threshold`）并验证挂载成功；`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen` 覆盖两字段负数、非整数与超 limit，均在打开设备前以退出 1/`stage=queue` 失败且无 `iface.open`/`queue.attach`、刷 `trace.stop` |
+| 文档与边界 | `docs/benchmarks.md` §53 记录本轮无新增基准；docs/CONFIG §9、docs/DESIGN 附录 D、docs/FAQ Q36、docs/DEPLOYMENT §10、docs/RELEASE §10、docs/TRACE P60、docs/api-contract §13、README/docs/README 只追加 P60 小节，`examples/fwdstack.yaml` 只追加注释示例；本文件既有编号与旧 P59 续记保留不变，旧节“仍不做 AQM 丢弃”由本节 P60 边界覆盖 |

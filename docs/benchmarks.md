@@ -5159,3 +5159,18 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
   保持 CE=3 且 `ECNMarks==b.N`，`BenchmarkFairECNMarkIPv6` 保持 CE=3 且
   `ECNMarks==b.N`，`BenchmarkFairECNBelowThreshold` 保持 ECT(0)=2 且
   `ECNMarks==0`。
+
+## 53. P60 队列 AQM 早丢弃阈值边界（无新增基准）
+
+P60 只新增 `shaper`/`fair`/`prio` `Enqueue` 在既有硬上限与超桶检查之后的
+`drop_threshold`/`flow_drop_threshold` 整数比较与早丢弃分支，以及 `forward`
+对 `queue.ResultAQMDropped` 的 `DropAQM`/`ErrAQMDropped` 映射与记账；未新增
+或修改基准夹具，也未更改既有 §47/§48/§49/§50/§52 的队列基准数字与门禁。
+该路径为每包一次 `dropThreshold > 0 && count >= dropThreshold` 分支（关闭时
+仅一次零值短路），尚未采集独立微基准；行为边界由
+`internal/queue/shaper/aqm_test.go`、`internal/forward/aqm_test.go`、
+`internal/contracts/p60_aqm_contract_test.go` 与
+`cmd/fwdstack/aqm_contract_test.go` 的单元/跨包/CLI 契约测试固定，见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。后续如为 AQM 早丢弃
+建立性能预算，应沿用 §48/§49/§52 的相同 CPU 亲和性、`GOMAXPROCS=1`、
+`-benchmem -benchtime=2s -count=5` 方法并另起新节，不改本轮及既有节号。

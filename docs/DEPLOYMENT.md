@@ -374,3 +374,16 @@ AQM 丢弃。启动前会校验该参数：负数、非整数或超过 `limit` �
 以退出码 1、`stage=queue` 失败，不写 `iface.open`/`queue.attach` 并刷新
 `trace.stop`。配置示例与字段说明见 [CONFIG.md](CONFIG.md) §8，契约测试见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。
+
+## 10. P60 补充：三类队列 AQM 早丢弃参数
+
+P60 起部署配置中的 `kind: shaper`/`kind: prio` 队列可在 `raw` 中追加可选
+`drop_threshold`，`kind: fair` 可追加共享 `drop_threshold` 与既有 flow 的
+`flow_drop_threshold`，均为整数 `0..limit`，默认 0 关闭。达到阈值时新包以
+`queue.ResultAQMDropped` 被消费回收并记 `aqm_drop`，`forward` 对应记录一次
+全局/接口 drop 与 `forward.drop(reason="aqm")`；硬上限/超桶与阈值等于 `limit`
+的旧丢弃原因、FIFO/DRR/严格优先级、`NextDeadline`、ECN 标记和关闭排空不变。
+CLI 启动前校验这些参数，非法值（负数、非整数、空值或超 `limit`）在打开 TUN
+设备前以退出码 1、`stage=queue` 失败，不写 `iface.open`/`queue.attach`，并
+刷新 `trace.stop`。配置示例与字段说明见 [CONFIG.md](CONFIG.md) §9，契约测试
+见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。

@@ -130,3 +130,14 @@ ECT(0)/ECT(1) 改写为 CE、同步 `Meta.ECN` 与 IPv4 校验和/IPv6 ECN 位�
 丢弃/关闭语义不变。配置说明见 [CONFIG.md](CONFIG.md) §8，设计见
 [DESIGN.md](DESIGN.md) 附录 C，跨包与 CLI 契约见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。
+
+## 8. P60 增补
+
+P60 为 `shaper`/`prio` 增加可选 raw `drop_threshold`、为 `fair` 增加共享
+`drop_threshold` 与既有 flow 的 `flow_drop_threshold`（整数 `0..limit`，默认 0
+关闭）：`Enqueue` 在硬上限/超桶检查后按队列占用提前丢弃并返回
+`queue.ResultAQMDropped`，记 `aqm_drop` 原因；`forward` 映射为 `DropAQM`/
+`ErrAQMDropped` 并记录既有全局/接口 drop 与 `forward.drop(reason="aqm")`，
+FIFO/DRR/严格优先级、`NextDeadline`、ECN 标记与关闭排空不变。配置见
+[CONFIG.md](CONFIG.md) §9，设计见 [DESIGN.md](DESIGN.md) 附录 D，契约见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。

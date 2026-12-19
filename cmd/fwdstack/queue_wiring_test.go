@@ -213,6 +213,7 @@ queues:
       rate: 8mbit
       burst: 64kb
       ecn_threshold: 4
+      drop_threshold: 3
 `)
 
 	signals := make(chan os.Signal, 1)
@@ -276,6 +277,9 @@ func TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
 		{"negative ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: -1\n", "ecn_threshold"},
 		{"non-integer ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: half\n", "ecn_threshold"},
 		{"ecn threshold above limit", "    raw:\n      rate: 8mbit\n      ecn_threshold: 20000\n", "ecn_threshold"},
+		{"negative drop threshold", "    raw:\n      rate: 8mbit\n      drop_threshold: -1\n", "drop_threshold"},
+		{"non-integer drop threshold", "    raw:\n      rate: 8mbit\n      drop_threshold: half\n", "drop_threshold"},
+		{"drop threshold above limit", "    raw:\n      rate: 8mbit\n      drop_threshold: 20000\n", "drop_threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,6 +353,8 @@ queues:
       flow_limit: 4
       ecn_threshold: 4
       flow_ecn_threshold: 2
+      drop_threshold: 6
+      flow_drop_threshold: 3
 `)
 
 	signals := make(chan os.Signal, 1)
@@ -405,6 +411,12 @@ func TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
 		{"ecn threshold above limit", "    raw:\n      rate: 8mbit\n      ecn_threshold: 20000\n", "ecn_threshold"},
 		{"bad flow ecn threshold", "    raw:\n      rate: 8mbit\n      flow_ecn_threshold: -1\n", "flow_ecn_threshold"},
 		{"flow ecn threshold above limit", "    raw:\n      rate: 8mbit\n      flow_ecn_threshold: 20000\n", "flow_ecn_threshold"},
+		{"bad drop threshold", "    raw:\n      rate: 8mbit\n      drop_threshold: -1\n", "drop_threshold"},
+		{"non-integer drop threshold", "    raw:\n      rate: 8mbit\n      drop_threshold: half\n", "drop_threshold"},
+		{"drop threshold above limit", "    raw:\n      rate: 8mbit\n      drop_threshold: 20000\n", "drop_threshold"},
+		{"bad flow drop threshold", "    raw:\n      rate: 8mbit\n      flow_drop_threshold: -1\n", "flow_drop_threshold"},
+		{"non-integer flow drop threshold", "    raw:\n      rate: 8mbit\n      flow_drop_threshold: half\n", "flow_drop_threshold"},
+		{"flow drop threshold above limit", "    raw:\n      rate: 8mbit\n      flow_drop_threshold: 20000\n", "flow_drop_threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -478,6 +490,7 @@ queues:
       dscp: "46=0,34=1"
       default_band: 2
       ecn_threshold: 4
+      drop_threshold: 5
 `)
 
 	signals := make(chan os.Signal, 1)
@@ -533,6 +546,9 @@ func TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
 		{"bad dscp", "    raw:\n      rate: 8mbit\n      dscp: \"64=0\"\n", "dscp"},
 		{"bad ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: -1\n", "ecn_threshold"},
 		{"ecn threshold above limit", "    raw:\n      rate: 8mbit\n      ecn_threshold: 20000\n", "ecn_threshold"},
+		{"bad drop threshold", "    raw:\n      rate: 8mbit\n      drop_threshold: -1\n", "drop_threshold"},
+		{"non-integer drop threshold", "    raw:\n      rate: 8mbit\n      drop_threshold: half\n", "drop_threshold"},
+		{"drop threshold above limit", "    raw:\n      rate: 8mbit\n      drop_threshold: 20000\n", "drop_threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

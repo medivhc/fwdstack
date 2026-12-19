@@ -2252,3 +2252,35 @@ P58 `fair` 复用共享 `markECN`（`internal/queue/shaper/ecn.go`），但调�
 - 默认 `ecn_threshold=0` 时行为与 P54/P55 完全一致；FIFO 顺序、`NextDeadline`
   精确 deadline、超桶/满队列/nil/关闭丢弃原因与 `Close` 排空回收不变。
   `shaper` 仍不做 AQM 丢弃，也未引入多队列或 tun-cake 语义。
+
+---
+
+## 附录 D：P60 三类队列 AQM 早丢弃阈值补充（2026-12-20）
+
+P60 在既有 `shaper`/`fair`/`prio` 整形与调度队列上增加统一的阈值早丢弃
+（AQM）边界，不新增依赖也不引入多队列/tun-cake 语义：
+
+- `queue.Result` 新增 `ResultAQMDropped`，与 `ResultDropped` 一样表示包已被
+  消费并归还池，仅区分丢弃原因来自配置阈值而非硬上限。
+- `shaper`、`prio` 新增 raw `drop_threshold`，`fair` 新增共享
+  `drop_threshold` 与既有 flow 的 `flow_drop_threshold`，均为整数 `0..limit`，
+  默认 0 关闭。`Enqueue` 顺序固定为：`closed` → `nil_buffer` → `queue_full` →
+  `exceeds_burst` →（`fair` 共享阈值）→（`fair` flow 表上限/创建 →
+  `flow_limit` → 既有 flow 的 per-flow 阈值，或 `prio`/`shaper` 阈值）→
+  入队。因此硬上限与阈值等于 `limit` 的情况仍保留既有 `ResultDropped` 与
+  `queue_full`/`flow_full`/`flow_table_full`/`exceeds_burst` 原因；阈值命中
+  记 `aqm_drop`、`Drops` 加一，不增加 accepted 的 `Packets`/`Bytes`/backlog。
+- 队列 AQM 只做尾丢弃，不改变 FIFO/DRR/严格优先级、token bucket 重填与
+  `NextDeadline` 精确 deadline，也不改变成功出队时的 ECN 阈值标记逻辑；被
+  AQM 丢弃的新包不会进入标记路径。`Close` 仍排空所有已接收包并归还池。
+- `forward` 的 `DropReason` 已有 `DropAQM`（字符串 `"aqm"`），P60 将
+  `ResultAQMDropped` 映射到它并新增 `ErrAQMDropped`：直连 `emitEgress`/`Send`
+  返回该哨兵（`ErrEgressFull` 仅对应硬丢弃/通道满），`Ingest` 仍返回
+  `VerdictDrop`；`Run`/egress owner 在 `Enqueue` 返回非 `ResultQueued` 时和
+  取消排空拒绝时调用统一 `recordQueueDrop` 记录一次全局/接口 drop，trace
+  `forward.drop` 携带 `reason="aqm"`、`ifindex`、`bytes`。队列 `Drops` 与
+  forward 全局/接口 `Drops` 仍按层各记一次，避免重复计数（§8.6）。
+- 边界：`fair` 共享阈值在 flow 查找/创建前判断，新 flow 不经过 per-flow 阈值；
+  per-flow 阈值仅在 flow 已存在且通过 `flow_limit` 硬上限后生效；`prio` 的
+  共享阈值先于 band 分类，对最高优先级包同样提前丢弃；`shaper` 阈值检查位于
+  超桶硬丢弃之后。非法阈值在 CLI 打开设备前以 `stage=queue` 失败退出 1。
