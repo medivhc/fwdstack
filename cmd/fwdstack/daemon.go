@@ -260,6 +260,9 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	if err := shaper.RegisterFair(registry); err != nil {
 		return fail("queue", fmt.Errorf("register fair queue: %w", err))
 	}
+	if err := shaper.RegisterPrio(registry); err != nil {
+		return fail("queue", fmt.Errorf("register prio queue: %w", err))
+	}
 	addQueue := func(ifIndex int, kind string, limit int, raw map[string]string) error {
 		effective := limit
 		if effective == 0 {

@@ -1592,7 +1592,7 @@ type BatchDequeuer interface {
 }
 
 type Config struct {
-    Kind  string // "fifo" | "shaper" | "tuncake" | ...
+    Kind  string // "fifo" | "shaper" | "fair" | "prio" | "tuncake" | ...
     Limit int    // 包数硬上限；0 表示默认 10240
     // Kind 专属参数放 Raw；由具体 Factory 解析并校验。
     Raw map[string]string
@@ -1702,11 +1702,12 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   `queue_full`/`closed`/`nil_buffer`；`FlowHash` 不参与（单队列保序）。
 - 注册表 `queue.Registry` 拒绝 nil/空 kind、重复注册；kind 大小写不敏感并
   去除首尾空白。`fifo.Register(r)` 注册默认 FIFO，`shaper.Register(r)` 注册
-  token-bucket 整形队列，`shaper.RegisterFair(r)` 注册 flow-fair DRR 队列；
-  `tuncake` 仍待公共 facade。
+  token-bucket 整形队列，`shaper.RegisterFair(r)` 注册 flow-fair DRR 队列，
+  `shaper.RegisterPrio(r)` 注册多 band 严格优先级整形队列；`tuncake` 仍待
+  公共 facade。
 - 用途：确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）；CLI 总装
-  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO/`shaper`/`fair` 并经
-  `forward.Interface.Queue` 挂载（P53/P54/P55），启动失败与关闭时回收缓冲并写
+  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO/`shaper`/`fair`/`prio` 并经
+  `forward.Interface.Queue` 挂载（P53/P54/P55/P56），启动失败与关闭时回收缓冲并写
   `queue.attach`。
 
 ### 8.4.1 整形队列 `shaper`（P54）
@@ -1744,6 +1745,29 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   `DequeueBatch` 按 DRR 顺序取出当前可发送的报文。
 - CLI 注册 `fifo`/`shaper`/`fair`；`fair` 配置错误（缺 rate、非法
   flows/quantum/flow_limit 等）在打开设备前以 `stage=queue` 失败。
+
+### 8.4.3 多 band 严格优先级整形队列 `prio`（P56）
+
+`prio` 在同一 `internal/queue/shaper` 包内增加按流量类别分 band 的调度策略，
+与 `shaper`/`fair` 共用令牌桶的 millibit 整数算术：
+
+- `forward.Engine.Ingest`（IPv4/IPv6 重组完成后）与 `Engine.Send` 在入队前从
+  解析后的 IP 首部标注 `Meta.DSCP`（0..63）与 `Meta.ECN`；IP 首部 TOS/TC 字节
+  仍是线格式的权威来源，队列只读取元数据。
+- `Prio` 用固定 `[64]int` 表把 DSCP 映射到 band，未映射值使用 `default_band`；
+  `bands` 默认 4、范围 1..8，band 0 最高，`default_band` 默认 `bands-1`。
+  每个 band 是有界 FIFO 切片（头指针 + 按需压缩），所有 band 共享总
+  `limit`、`backlogBytes` 与一个 token bucket。
+- `Enqueue` 在总包数满、单包超桶深、nil 或关闭时分别记
+  `queue_full`/`exceeds_burst`/`nil_buffer`/`closed` 并回收缓冲；`Dequeue`
+  只尝试最高优先级非空 band 的队头，共享 token 不足时返回 nil，低优先级 band
+  不得绕过，`NextDeadline` 精确给出凑够该队头所需的绝对纳秒时间。
+- `DequeueBatch` 按严格优先级/FIFO 顺序取出当前可发送的报文；`Close`
+  无视 token 排空所有 band 并归还池，且幂等。`Prio` 不做 AQM/ECN 标记，
+  不使用 `FlowHash`（那是 `fair` 的调度键）。
+- CLI 注册 `shaper.RegisterPrio`；`prio` 的缺 rate、坏 rate、越界
+  bands/default_band、非法/重复 dscp 映射等参数错误在打开设备前以
+  `stage=queue` 失败，不会创建 `iface.open`/`queue.attach`。
 
 ### 8.5 tun-cake 适配
 

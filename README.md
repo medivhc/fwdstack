@@ -41,7 +41,11 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 > 3 项基准（`benchmarks.md` §45）；P55 补齐 `shaper` 经 `forward.Engine.Run`
 > 虚拟时钟 deadline/超桶丢弃/关闭排空与 CLI `runDataplane` 真实整形转发延迟
 > 契约（§3.28），并新增 shaper 入出队、阻塞出队与 `NextDeadline` 3 项基准
-> （`benchmarks.md` §47，相关报告与入口现见 §48）。`conntrack`/
+> （`benchmarks.md` §47，相关报告与入口现见 §48）；P56 新增多 band 严格优先级
+> 整形队列 `prio`（按 DSCP 分 band、同 band FIFO、共享 token bucket，raw
+> `rate`/`burst`/`bands`/`dscp`/`default_band`），`forward.Ingest`/`Send`
+> 从 IP 首部标注 `DSCP`/`ECN`，CLI 注册并自动挂载 `prio`（§3.29）。
+> `conntrack`/
 > `nat`/`portmap` 的运行路径仍是 stub（§3.21 已固定显式
 > `ErrNotImplemented` 与配置映射边界）。
 > **当前版本已经可以运行基础 IPv4/IPv6 转发 daemon，但还不是完整 NAT 网关；
@@ -107,12 +111,13 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 | FIFO 出口队列与类型注册表 | 可用（P48；P53 起 CLI 按 `queues[]`/`ifaces[].queue` 自动挂载） | `internal/queue`、`internal/queue/fifo` |
 | 出口整形队列（token bucket） | 可用（P54；`kind: shaper` + raw `rate`/`burst`，CLI 自动挂载并由 `NextDeadline` 定时发包） | `internal/queue/shaper` |
 | 流公平 DRR 整形队列 | 可用（P55；`kind: fair` + raw `rate`/`burst`/`flows`/`quantum`/`flow_limit`，按 5 元组 `FlowHash` 分流并与 `shaper` 共享 token bucket，CLI 自动挂载） | `internal/queue/shaper` |
+| 多 band 严格优先级整形队列 | 可用（P56；`kind: prio` + raw `rate`/`burst`/`bands`/`dscp`/`default_band`，按 DSCP 映射 band，band 0 最高、同 band FIFO、共享 token bucket，CLI 自动挂载） | `internal/queue/shaper` |
 | 本机地址/监听/已终结 TCP 匹配 | 可用（P49/P51；已接入 `forward`） | `internal/hostpath` |
 | 运行计数快照聚合 | 可用（P49/P51；已接入 `forward`，无指标端点） | `internal/stats` |
 | 可注入单调时钟与定时器 | 可用（P49/P51；已接入 `forward`） | `internal/clock` |
 | tun-cake 队列适配器 | 未实现 | `internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
-| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP + FIFO/shaper/fair 出口队列） | 可用（P51；P52 分片重组、P53 队列挂载、P54 整形队列与 deadline 调度、P55 flow-fair DRR 调度；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
+| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP + FIFO/shaper/fair/prio 出口队列） | 可用（P51；P52 分片重组、P53 队列挂载、P54 整形队列与 deadline 调度、P55 flow-fair DRR 调度、P56 DSCP 严格优先级调度；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
 
 “可用”表示有实现和测试，不表示已经达到生产强度；完整状态与已知限制见
 [docs/FAQ.md](docs/FAQ.md) 和 [docs/TCP-TERM.md](docs/TCP-TERM.md)。
@@ -121,7 +126,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 
 - 需要 conntrack/NAT44/端口映射/`-L/-R` 的真实转发行为（当前仅基础 IPv4/IPv6
   路由转发，不处理有状态 NAT/映射）。
-- 需要完整网关容量承诺或 AQM/tun-cake 整形（FIFO、token-bucket `shaper` 与 flow-fair DRR `fair` 出口队列已可由 CLI 自动挂载，`tuncake` 仍是 stub；`shaper`/`fair` 不含 AQM/ECN 标记）。
+- 需要完整网关容量承诺或 AQM/tun-cake 整形（FIFO、token-bucket `shaper`、flow-fair DRR `fair` 与多 band 严格优先级 `prio` 出口队列已可由 CLI 自动挂载，`tuncake` 仍是 stub；`shaper`/`fair`/`prio` 不含 AQM/ECN 标记）。
 - 需要 IPv6 转发面 NAT66/NAT64（IPv6 分片重组已由 P52 支持）。
 - 需要多节点/集群能力：没有 daemon、节点间控制面、集群编排或高可用选主，
   当前验证范围是单进程内的数据面算子、跨平台契约和部署前配置。
@@ -273,9 +278,10 @@ RELEASE_E2E_SKIP_TUN=1 ./scripts/release-e2e.sh
 > 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验配置并启动
 > 数据面（trace、路由、TUN、基础转发、UDP mux/ICMP、信号关闭）；当前不包含
 > conntrack/NAT44/端口映射；配置的 `queues[]` 或 `ifaces[].queue` 会自动挂载
-> 为有界 FIFO、整形 `shaper` 或流公平 DRR `fair` 出口队列（`queues[]` 优先；
-> `shaper` 用 raw `rate`/`burst` 限速，`fair` 另支持 `flows`/`quantum`/
-> `flow_limit`；`tuncake` 运行时仍不可用，会在打开设备前以 `stage=queue` 失败）。
+> 为有界 FIFO、整形 `shaper`、流公平 DRR `fair` 或多 band 严格优先级 `prio`
+> 出口队列（`queues[]` 优先；`shaper` 用 raw `rate`/`burst` 限速，`fair` 另支持
+> `flows`/`quantum`/`flow_limit`，`prio` 另支持 `bands`/`dscp`/`default_band`；
+> `tuncake` 运行时仍不可用，会在打开设备前以 `stage=queue` 失败）。
 
 ## 4. 配置
 
@@ -314,13 +320,14 @@ tcp:
 顶层结构：`log_level`、`trace`/`trace_path`、`ifaces[]`、`routes[]`、
 `conntrack`、`nat`、`icmp`、`tcp`、`queues[]`、`port_map[]`。其中
 `conntrack`/`nat`/`port_map` 目前只被解析和校验，运行时尚未接通；
-`queues[]` 与 `ifaces[].queue` 的 FIFO/`shaper`/`fair` 队列已由 CLI 在启动时自动构造并挂载到
+`queues[]` 与 `ifaces[].queue` 的 FIFO/`shaper`/`fair`/`prio` 队列已由 CLI 在启动时自动构造并挂载到
 `forward.Interface.Queue`（`queues[]` 对该接口权威，缺省时回退到
 `ifaces[].queue`，默认 limit 10240；`shaper` 需要 raw `rate`，可选 `burst`，
 默认 64 KiB；`fair` 同样需要 `rate`，可选 `burst`/`flows`（默认 256）/
 `quantum`（默认 1500 字节）/`flow_limit`，按 5 元组 FlowHash 做 DRR 公平调度；
-参数非法会在打开设备前以 `stage=queue` 失败；`tuncake` 仍只是
-配置层可识别名称，运行时会失败）。
+`prio` 同样需要 `rate`，可选 `burst`/`bands`（默认 4，1..8）/`dscp` 映射/
+`default_band`，按 DSCP 分 band 做严格优先级调度；参数非法会在打开设备前以
+`stage=queue` 失败；`tuncake` 仍只是配置层可识别名称，运行时会失败）。
 
 ### 4.2 默认值与有效配置回显
 
@@ -393,7 +400,7 @@ $ echo $?
 不带 `-run-for` 时等待 `SIGINT`/`SIGTERM`，收到后先关闭接口以解除读循环阻塞，
 再停止 `forward.Engine`/UDP mux、排空出口缓冲并写 `dataplane.stop`，最后
 `trace.stop` 刷盘。启动阶段会按 `trace`/`trace_path` 初始化 tracer、安装
-`routes`、构造配置的 FIFO/`shaper`/`fair` 出口队列、打开 `ifaces`、装配 `forward.Engine`
+`routes`、构造配置的 FIFO/`shaper`/`fair`/`prio` 出口队列、打开 `ifaces`、装配 `forward.Engine`
 （每个接口的读循环/出口通道、本地 UDP mux、ICMP handler）并挂载队列；任何
 一步失败都会写 `dataplane.start.error` 并以退出码 1 结束。未实现的运行时队列
 kind（如 `tuncake`）会在打开设备前以 `stage=queue` 失败，已构造的队列在启动
@@ -402,7 +409,7 @@ kind（如 `tuncake`）会在打开设备前以 `stage=queue` 失败，已构造
 
 数据包按 `routes` 做 IPv4/IPv6 基础转发（递减 TTL、校验和、入口策略），本地
 目的 UDP/ICMP 可走 mux/handler；`forward.Snapshot()` 聚合全局/接口和子系统
-计数。`conntrack`/NAT44/portmap 仍未接入；配置的 FIFO/`shaper`/`fair` 出口队列会自动挂载，
+计数。`conntrack`/NAT44/portmap 仍未接入；配置的 FIFO/`shaper`/`fair`/`prio` 出口队列会自动挂载，
 每个成功挂载的接口写 `queue.attach` trace 事件。启动行固定标记
 `forwarding=udp` 与 `queues=N`（成功挂载的出口队列数）。trace 查询见 [docs/TRACE.md](docs/TRACE.md)，可用
 `./scripts/trace-query-smoke.sh` 复验（无需 root/TUN；同时查询 `dataplane.*`
@@ -641,8 +648,8 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
   `errs.ErrNotImplemented`，部分方法直接 panic）；`internal/hostpath`、
   `internal/stats`、`internal/clock` 已接入 `forward`。`internal/queue` 与
   `internal/queue/fifo` 已实现有界 FIFO/注册表，`internal/queue/shaper` 实现
-  token-bucket 限速整形（P54）与 flow-fair DRR 整形（P55），CLI 按
-  `queues[]`（权威）与 `ifaces[].queue`（回退）自动构造并挂载到
+  token-bucket 限速整形（P54）、flow-fair DRR 整形（P55）与多 band 严格优先级
+  整形（P56），CLI 按 `queues[]`（权威）与 `ifaces[].queue`（回退）自动构造并挂载到
   `forward.Interface.Queue`；`internal/queue/tuncake` 仍为 stub，配置
   `tuncake` 会在打开设备前失败。
 - `route.Lookup` 已改为不可变快照上的最长前缀索引，并按前缀长度分桶；尚未实现
@@ -785,7 +792,7 @@ internal/nat/              NAT44（stub）
 internal/portmap/          -L/-R 端口映射（stub）
 internal/forward/          转发总装（P51：读循环/路由转发/出口/本地 UDP/ICMP/统计）
 internal/hostpath/         本机地址与本地终结跟踪（P49，已接入 forward）
-internal/queue/            出口队列接口与注册表（FIFO 在 fifo/；shaper/fair 整形在 shaper/；tuncake/ 仍为 stub）
+internal/queue/            出口队列接口与注册表（FIFO 在 fifo/；shaper/fair/prio 整形在 shaper/；tuncake/ 仍为 stub）
 internal/stats/            运行计数聚合（P49，已接入 forward；无指标端点）
 internal/trace/            tracekit 封装与磁盘满降级
 internal/alert/            告警模型、fanout、去重与 trace 接入点

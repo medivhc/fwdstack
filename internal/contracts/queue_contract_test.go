@@ -448,3 +448,160 @@ queues:
 		t.Fatalf("pool outstanding after Close = %d, want 0", got)
 	}
 }
+
+// TestContractConfigQueuesFeedPrioRegistry fixes the config -> strict-priority
+// shaping queue boundary: prio is an accepted kind with rate/burst plus band
+// classification parameters, the registry constructs *shaper.Prio, band 0 is
+// strictly served before lower bands while all bands share the token bucket,
+// invalid raw parameters fail with ErrInvalidConfig, and Close recycles every
+// buffered packet.
+func TestContractConfigQueuesFeedPrioRegistry(t *testing.T) {
+	const doc = `
+ifaces:
+  - name: tun0
+  - name: tun1
+  - name: tun2
+queues:
+  - iface: 0
+    kind: " Prio "
+    limit: 8
+    raw:
+      rate: 100gbit
+      burst: 1mb
+      bands: 3
+      dscp: "46=0,34=1"
+      default_band: 2
+  - iface: 1
+    kind: prio
+    limit: 6
+    raw:
+      rate: 800
+      burst: 30b
+      bands: 2
+      dscp: "46=0"
+      default_band: 1
+  - iface: 2
+    kind: prio
+    raw:
+      rate: fast
+`
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("config.Parse: %v", err)
+	}
+	if len(cfg.Queues) != 3 {
+		t.Fatalf("parsed %d queues, want 3", len(cfg.Queues))
+	}
+	if cfg.Queues[0].Kind != shaper.PrioKind || cfg.Queues[0].Limit != 8 {
+		t.Fatalf("queues[0] = %+v", cfg.Queues[0])
+	}
+	if cfg.Queues[0].Raw["bands"] != "3" || cfg.Queues[0].Raw["dscp"] != "46=0,34=1" {
+		t.Fatalf("queues[0].Raw = %v", cfg.Queues[0].Raw)
+	}
+
+	reg := queue.NewRegistry()
+	if err := shaper.RegisterPrio(reg); err != nil {
+		t.Fatalf("shaper.RegisterPrio: %v", err)
+	}
+	pool := pkt.NewPool(128)
+	constructed := make([]queue.Discipline, 0, 2)
+	for i := 0; i < 2; i++ {
+		qc := cfg.Queues[i]
+		q, err := reg.New(queue.Config{Kind: qc.Kind, Limit: qc.Limit, Raw: qc.Raw, Pool: pool})
+		if err != nil {
+			t.Fatalf("registry New(queues[%d]): %v", i, err)
+		}
+		if _, ok := q.(*shaper.Prio); !ok {
+			t.Fatalf("queue %d constructed %T, want *shaper.Prio", i, q)
+		}
+		if _, ok := q.(queue.BatchDequeuer); !ok {
+			t.Fatalf("queue %d (%T) does not implement BatchDequeuer", i, q)
+		}
+		constructed = append(constructed, q)
+	}
+	if _, err := reg.New(queue.Config{Kind: cfg.Queues[2].Kind, Raw: cfg.Queues[2].Raw}); !errors.Is(err, queue.ErrInvalidConfig) {
+		t.Fatalf("registry New(invalid prio raw) = %v, want ErrInvalidConfig", err)
+	}
+
+	// Strict priority: band 0 (DSCP 46) drains before band 1 (DSCP 34) and
+	// the default band 2, with FIFO order preserved inside each band.
+	prio, q := constructed[0], constructed[0]
+	for i, tc := range []struct {
+		dscp uint8
+		want string
+	}{
+		{0, "low1"}, {34, "mid1"}, {46, "high1"},
+		{0, "low2"}, {46, "high2"}, {34, "mid2"},
+	} {
+		b := pool.Get()
+		copy(b.B, tc.want)
+		b.Len = len(tc.want)
+		b.Meta.DSCP = tc.dscp
+		if got := q.Enqueue(b, 0); got != queue.ResultQueued {
+			t.Fatalf("Enqueue[%d] = %v, want ResultQueued", i, got)
+		}
+	}
+	batch := prio.(queue.BatchDequeuer)
+	dst := make([]*pkt.Buffer, 2)
+	if n := batch.DequeueBatch(dst, 5, 0); n != 2 || string(dst[0].Bytes()) != "high1" || string(dst[1].Bytes()) != "high2" {
+		t.Fatalf("DequeueBatch cap=2 = %d [%v %v], want 2 [high1 high2]", n, dst[0], dst[1])
+	}
+	for _, b := range dst {
+		pool.Put(b)
+	}
+	rest := make([]*pkt.Buffer, 4)
+	if n := batch.DequeueBatch(rest, 10, 0); n != 4 {
+		t.Fatalf("DequeueBatch remaining = %d, want 4", n)
+	}
+	for i, want := range []string{"mid1", "mid2", "low1", "low2"} {
+		if got := string(rest[i].Bytes()); got != want {
+			t.Fatalf("remaining[%d] = %q, want %q", i, got, want)
+		}
+		pool.Put(rest[i])
+	}
+	if got := prio.Stats(); got.Packets != 6 || got.Bytes != 26 || got.Drops != 0 || got.BacklogPackets != 0 {
+		t.Fatalf("prio strict stats = %+v", got)
+	}
+
+	// Shared bucket pacing: the low-priority packet waits behind the
+	// high-priority head until the shared bucket refills at 280 ms.
+	q = constructed[1]
+	high := pool.Get()
+	high.Len = 29
+	high.Meta.DSCP = 46
+	low := pool.Get()
+	low.Len = 29
+	low.Meta.DSCP = 0
+	if q.Enqueue(low, 0) != queue.ResultQueued || q.Enqueue(high, 0) != queue.ResultQueued {
+		t.Fatal("prio pacing enqueue failed")
+	}
+	if got := q.Dequeue(0); got != high {
+		t.Fatal("highest-priority packet was throttled despite burst")
+	}
+	if got := q.Dequeue(0); got != nil {
+		t.Fatal("low-priority packet bypassed the empty shared bucket")
+	}
+	if deadline, ok := q.NextDeadline(0); !ok || deadline != 280_000_000 {
+		t.Fatalf("NextDeadline(0) = (%d, %v), want (280000000, true)", deadline, ok)
+	}
+	if got := q.Dequeue(279_999_999); got != nil {
+		t.Fatal("low-priority packet passed before refill deadline")
+	}
+	if got := q.Dequeue(280_000_000); got != low {
+		t.Fatal("low-priority packet did not pass at deadline")
+	}
+	pool.Put(high)
+	pool.Put(low)
+	if got := q.Stats(); got.Packets != 2 || got.Bytes != 58 || got.Drops != 0 || got.BacklogPackets != 0 {
+		t.Fatalf("prio pacing stats = %+v", got)
+	}
+
+	for _, q := range constructed {
+		if err := q.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	if got := pool.Outstanding(); got != 0 {
+		t.Fatalf("pool outstanding after Close = %d, want 0", got)
+	}
+}

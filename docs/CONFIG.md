@@ -1,7 +1,7 @@
 # 配置参考与 CLI
 
 > 状态：配置加载、默认值、校验和 `cmd/fwdstack` 数据面生命周期已实现。
-> CLI 会初始化 trace、安装路由、按配置自动挂载 FIFO/`shaper`/`fair` 出口队列、打开配置的
+> CLI 会初始化 trace、安装路由、按配置自动挂载 FIFO/`shaper`/`fair`/`prio` 出口队列、打开配置的
 > TUN、装配 `forward.Engine`（IPv4/IPv6 基础转发、UDP mux、ICMP）并等待关闭
 > 信号；`conntrack`/`nat`/`port_map` 仍未接通，`tuncake` 运行时仍为 stub。
 > P31 起，CLI 与配置库的端点级契约（退出码、输出流向、端点 ID）见
@@ -55,7 +55,7 @@ go run ./cmd/fwdstack -config examples/fwdstack.yaml -run-for 5s
 未声明 `ifaces` 时不需要 root 或 `/dev/net/tun`，可用来验证 trace 与生命周期。
 
 数据面已装配 `forward.Engine`：tracekit 初始化、路由表安装、按配置自动构造并
-挂载 FIFO/`shaper`/`fair` 出口队列（`queues[]` 优先于 `ifaces[].queue`）、TUN 读写循环、
+挂载 FIFO/`shaper`/`fair`/`prio` 出口队列（`queues[]` 优先于 `ifaces[].queue`）、TUN 读写循环、
 UDP mux/ICMP、按路由转发 IPv4/IPv6 包、出口投递与统计快照，以及信号驱动的
 优雅关闭。启动行标记 `forwarding=udp` 与 `queues=N`；每个挂载成功的队列写
 `queue.attach` trace 事件。未实现的运行时队列 kind（如 `tuncake`）在打开设备前
@@ -133,7 +133,7 @@ port_map: []
 | `mtu` | int | 1500 | 0 表示默认；非 0 时必须在 576..65535 |
 | `addrs` | []string | 空 | CIDR 前缀，如 `10.0.0.1/24`、`fd00::1/64` |
 | `forward` | bool | false | 是否允许在该接口转发 |
-| `queue` | string | 空 | 空表示直写；可选 `fifo`、`shaper`、`fair`、`tuncake`（CLI 将其作为无 `queues[]` 条目时的回退，默认 limit 10240；该快捷方式不能携带 `raw`，因此 `shaper`/`fair` 回退会因缺 `rate` 启动失败，需用 `queues[]` 配置整形参数；`tuncake` 运行时失败） |
+| `queue` | string | 空 | 空表示直写；可选 `fifo`、`shaper`、`fair`、`prio`、`tuncake`（CLI 将其作为无 `queues[]` 条目时的回退，默认 limit 10240；该快捷方式不能携带 `raw`，因此 `shaper`/`fair`/`prio` 回退会因缺 `rate` 启动失败，需用 `queues[]` 配置整形参数；`tuncake` 运行时失败） |
 
 ### 4.2 `routes[]`
 
@@ -213,7 +213,7 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 | 字段 | 说明 |
 |---|---|
 | `iface` | 接口索引，从 0 开始；配置了接口时必须在范围内；每个接口最多一个队列 |
-| `kind` | 必填，`fifo`、`shaper`、`fair` 或 `tuncake` |
+| `kind` | 必填，`fifo`、`shaper`、`fair`、`prio` 或 `tuncake` |
 | `limit` | 包数上限；0 表示默认 10240；负数非法 |
 | `raw` | 队列实现私有参数，键不能为空 |
 
@@ -240,6 +240,23 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 （总包数满）、`exceeds_burst`（单包大于桶深）、`flow_full`（单 flow 超限）、
 `flow_table_full`（活跃 flow 已满）、`nil_buffer` 与 `closed`。
 
+`prio` 是多 band 严格优先级整形队列：`forward` 在 `Ingest` 重组后与 `Send` 从 IP
+首部标注 `Meta.DSCP`（0..63）与 `Meta.ECN`，队列按 DSCP 选择 band，band 0 优先级
+最高，同 band 内保持 FIFO；所有 band 共享同一个 token bucket 限制总速率，只有
+最高优先级非空 band 的队头报文能出队，低优先级不能绕过令牌不足的高优先级队头。
+除 `rate`、`burst` 外，`raw` 还接受：
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `bands` | 否 | band 数量，整数 1..8，默认 4；band 0 最高，`bands-1` 最低 |
+| `dscp` | 否 | 逗号分隔的 `dscp=band` 映射，如 `"46=0,34=1,8=2"`；DSCP 0..63，band 0..`bands-1`，重复 DSCP 非法 |
+| `default_band` | 否 | 未映射 DSCP 的默认 band，0..`bands-1`，默认 `bands-1`（最低优先级） |
+
+`prio` 的 `rate` 必填，桶深与 `shaper` 相同；`Dequeue` 仅在共享桶足够支付选中
+band 队头时返回包，否则返回 nil 并由 `NextDeadline` 给出精确重填时间。丢弃原因：
+`queue_full`、`exceeds_burst`、`nil_buffer` 与 `closed`；不支持 AQM/ECN 标记，只
+调度既有的 DSCP/ECN 分类。
+
 示例：
 
 ```yaml
@@ -259,18 +276,28 @@ queues:
       flows: 256
       quantum: 1500
       flow_limit: 64
+  - iface: 2
+    kind: prio
+    limit: 4096
+    raw:
+      rate: 10mbit
+      burst: 128kb
+      bands: 3
+      dscp: "46=0,34=1"
+      default_band: 2
 ```
 
-> 注意：CLI 启动时会按 `queues[]` 自动构造 FIFO/`shaper`/`fair` 队列并挂载到对应接口的
+> 注意：CLI 启动时会按 `queues[]` 自动构造 FIFO/`shaper`/`fair`/`prio` 队列并挂载到对应接口的
 > `forward.Interface.Queue`；若某接口已有 `queues[]` 条目，则以 `queues[]`
 > 为准，否则回退到 `ifaces[].queue`。`limit` 省略或为 0 时采用默认 10240，
 > 显式值是该接口的硬上限；挂载成功写 `queue.attach`（`iface`、`ifindex`、
-> `kind`、`limit`）并计入启动行 `queues=N`。`shaper`/`fair` 的 `rate`/`burst`
-> 与 `fair` 的调度参数由运行时工厂解析校验（配置层只检查 `raw` 键非空），
-> 参数缺失或非法会在打开设备前以 `stage=queue` 失败并退出 1。`tuncake` 目前
-> 只是配置层可识别的名字，运行时注册表注册 `fifo`、`shaper` 与 `fair`，
-> `internal/queue/tuncake` 适配器仍是 stub；配置校验通过后，含 `tuncake` 的配置
-> 同样会在打开设备前以 `stage=queue` 失败并退出 1，不会静默回退 FIFO。
+> `kind`、`limit`）并计入启动行 `queues=N`。`shaper`/`fair`/`prio` 的
+> `rate`/`burst` 与 `fair`/`prio` 的调度/分类参数由运行时工厂解析校验
+> （配置层只检查 `raw` 键非空），参数缺失或非法会在打开设备前以
+> `stage=queue` 失败并退出 1。`tuncake` 目前只是配置层可识别的名字，运行时
+> 注册表注册 `fifo`、`shaper`、`fair` 与 `prio`，`internal/queue/tuncake`
+> 适配器仍是 stub；配置校验通过后，含 `tuncake` 的配置同样会在打开设备前以
+> `stage=queue` 失败并退出 1，不会静默回退 FIFO。
 
 ### 4.8 `port_map[]`
 
@@ -320,11 +347,11 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 
 - 基础转发已接通：`fwdstack -config ...` 会启动生命周期（trace、路由、TUN、
   UDP mux/ICMP、按路由转发 IPv4/IPv6、信号关闭），并按配置自动挂载 FIFO、
-  `shaper` 或 `fair` 出口队列；`conntrack`/`nat`/`port_map` 仍未接入。
+  `shaper`、`fair` 或 `prio` 出口队列；`conntrack`/`nat`/`port_map` 仍未接入。
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
 - `port_map` 尚未由 CLI 自动接入转发运行时：`internal/queue` 的 FIFO、
-  `shaper` 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18、§3.26）；配置
+  `shaper`、`fair`、`prio` 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18、§3.26、§3.29）；配置
   `queues[]` → FIFO → `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的
   跨包边界已由 P51 固定（§3.21），P51-next 落地 `forward` 真实转发引擎
   （§3.22），P52 固定库级 `Interface.Queue` → FIFO → 统计生命周期与配置/路由
@@ -334,7 +361,8 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   `shaper` 令牌桶整形、`forward` 出口 owner 按 `NextDeadline` 定时唤醒与 CLI
   整形队列挂载（§3.26），并补本机 TCP 完整流、未分片 IPv6 本地/错误边界与
   CLI IPv6 数据面契约（§3.27），P55 固定 `shaper` 经 `forward.Engine.Run`
-  精确 deadline/超桶丢弃/关闭排空与 CLI 真实整形转发延迟（§3.28）；
+  精确 deadline/超桶丢弃/关闭排空与 CLI 真实整形转发延迟（§3.28），P56 固定
+  多 band 严格优先级 `prio` 队列、DSCP/ECN 标注与 CLI 挂载（§3.29）；
   `conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 

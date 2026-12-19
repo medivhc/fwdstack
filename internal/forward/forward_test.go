@@ -646,6 +646,96 @@ func TestIngestAnnotatesFlowHashForFairQueue(t *testing.T) {
 	}
 }
 
+// trafficClassQueue records the traffic-class metadata annotated by the
+// engine before delegating to a real priority shaping queue.
+type trafficClassQueue struct {
+	queue.Discipline
+	dscp []uint8
+	ecn  []uint8
+}
+
+func (q *trafficClassQueue) Enqueue(b *pkt.Buffer, now int64) queue.Result {
+	if b != nil {
+		q.dscp = append(q.dscp, b.Meta.DSCP)
+		q.ecn = append(q.ecn, b.Meta.ECN)
+	}
+	return q.Discipline.Enqueue(b, now)
+}
+
+func TestIngestAndSendAnnotateTrafficClassForPrioQueue(t *testing.T) {
+	pool := pkt.NewPool(64)
+	prio, err := shaper.NewPrio(queue.Config{
+		Kind:  shaper.PrioKind,
+		Limit: 16,
+		Pool:  pool,
+		Raw: map[string]string{
+			"rate":  "100gbit",
+			"burst": "1mb",
+			"bands": "3",
+			"dscp":  "46=0,34=1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPrio: %v", err)
+	}
+	q := &trafficClassQueue{Discipline: prio}
+
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Pool: pool, Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Queue: q, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	setTOS := func(raw []byte, dscp, ecn uint8) []byte {
+		t.Helper()
+		raw[1] = dscp<<2 | ecn
+		ip.UpdateChecksum(raw, ip.Info{Version: ip.V4, IHL: 20})
+		return raw
+	}
+	raw1 := setTOS(mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("high")), 46, 1)
+	raw2 := setTOS(mustUDPPacket(t, "10.0.0.2:40001", "10.0.1.2:5353", []byte("low")), 34, 2)
+	if v := e.Ingest(0, packetBuffer(raw1), 10); v != VerdictForward {
+		t.Fatalf("Ingest verdict = %v, want VerdictForward", v)
+	}
+	if err := e.Send(packetBuffer(raw2), 11); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if len(q.dscp) != 2 || q.dscp[0] != 46 || q.ecn[0] != 1 || q.dscp[1] != 34 || q.ecn[1] != 2 {
+		t.Fatalf("recorded traffic class = dscp %v ecn %v, want [46 34] [1 2]", q.dscp, q.ecn)
+	}
+	if got := len(outDev.written()); got != 2 {
+		t.Fatalf("egress writes = %d, want 2", got)
+	}
+	for i, raw := range outDev.written() {
+		info, err := ip.Parse(raw)
+		if err != nil {
+			t.Fatalf("Parse egress[%d]: %v", i, err)
+		}
+		wantDSCP, wantECN := uint8(46), uint8(1)
+		if i == 1 {
+			wantDSCP, wantECN = 34, 2
+		}
+		if info.DSCP != wantDSCP || info.ECN != wantECN {
+			t.Fatalf("egress[%d] DSCP/ECN = %d/%d, want %d/%d", i, info.DSCP, info.ECN, wantDSCP, wantECN)
+		}
+	}
+	if got := pool.Outstanding(); got != 0 {
+		t.Fatalf("pool outstanding = %d, want 0", got)
+	}
+}
+
 func TestRunEgressLoopHonorsFairDeadline(t *testing.T) {
 	clk := clock.NewVirtualClock(1_000)
 	pool := pkt.NewPool(65535)

@@ -5,6 +5,22 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P56 多 band 严格优先级出口整形队列 `prio`：在 `internal/queue/shaper` 新增
+  `prio.go`，按 `pkt.Buffer.Meta.DSCP` 映射到默认 4（1..8）个 band，band 0
+  最高、同 band FIFO、所有 band 共享总 limit 与 token bucket；raw 支持必填
+  `rate`、可选 `burst`（默认 64 KiB）、`bands`、`dscp`（`"46=0,34=1"`，
+  DSCP 0..63、重复拒绝）与 `default_band`（默认 `bands-1`），非法/未知/重复键
+  返回 `ErrInvalidConfig`；较低优先级 band 不得绕过令牌不足的高优先级队头，
+  `NextDeadline` 给出精确重填时间，丢弃原因 `queue_full`/`exceeds_burst`/
+  `nil_buffer`/`closed`，`Close` 排空所有 band 并回收池，实现 `BatchDequeuer`
+  与 `RegisterPrio` 工厂。`forward.Engine.Ingest`（重组后）与 `Send` 从 IP
+  首部标注 `Meta.DSCP`/`Meta.ECN`；`config` 接受 `prio` kind，CLI 注册并自动
+  挂载 `prio`（非法参数在打开设备前以 `stage=queue` 失败）。新增
+  `prio_test.go`、`forward` DSCP/ECN 标注测试、配置→registry 契约与 CLI
+  挂载/失败测试，并同步 README、CONFIG、DESIGN、FAQ、TRACE、DEPLOYMENT、
+  RELEASE、api-contract、xplat-smoke、示例配置、文档索引与 CONTRACT-MATRIX
+  §3.29。
+
 - P55 shaper 跨包契约、CLI 整形数据面与包级基准：新增
   `internal/contracts/p55_shaper_contract_test.go`，固定 `config.Parse`
   shaper 配置 → 注册表 → `forward.Engine.Run` + `clock.VirtualClock` +

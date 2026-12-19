@@ -100,6 +100,16 @@ queues:
   #     flows: 256
   #     quantum: 1500
   #     flow_limit: 64
+  # Strict-priority bands by DSCP (band 0 highest, shared token bucket):
+  # - iface: 2
+  #   kind: prio
+  #   limit: 4096
+  #   raw:
+  #     rate: 10mbit
+  #     burst: 128kb
+  #     bands: 3
+  #     dscp: "46=0,34=1"
+  #     default_band: 2
 
 port_map:
   - id: local-web

@@ -326,8 +326,10 @@ func (e *Engine) Ingest(ifIndex int, b *pkt.Buffer, now int64) Verdict {
 			return VerdictDrop
 		}
 	}
-	// Annotate the forwarding flow for flow-aware egress schedulers.
+	// Annotate the forwarding flow and traffic class for egress schedulers.
 	b.Meta.FlowHash = flowHash(info, b.Bytes())
+	b.Meta.DSCP = info.DSCP
+	b.Meta.ECN = info.ECN
 
 	// Local TCP termination is checked before conntrack so the gVisor/native
 	// stack and conntrack never track the same flow.
@@ -700,6 +702,8 @@ func (e *Engine) Send(b *pkt.Buffer, now int64) error {
 		return ip.ErrMalformed
 	}
 	b.Meta.FlowHash = flowHash(info, b.Bytes())
+	b.Meta.DSCP = info.DSCP
+	b.Meta.ECN = info.ECN
 	rt, ok := e.deps.Routes.Lookup(info.Dst)
 	if !ok {
 		e.release(b)
