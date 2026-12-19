@@ -3,18 +3,19 @@ package contracts_test
 // Cross-platform ICMP/UDP/TCP layered forwarding contract.
 //
 // `scripts/smoke-xplat.sh` runs this test as a release smoke and requires at
-// least two passing leaf assertions per protocol on both target profiles. Each
-// leaf below fixes one externally visible forwarding property, so a layer
+// least two passing leaf assertions per protocol on all four target profiles.
+// Each leaf below fixes one externally visible forwarding property, so a layer
 // cannot silently disappear from the smoke output:
 //
 //	ICMP  echo-reply-emitted, echo-reply-fields
 //	UDP   local-delivery, egress-attribution
 //	TCP   handshake, stream-roundtrip
 //
-// The two targets model the only platform difference that reaches the data
+// The four targets model the only platform difference that reaches the data
 // path today: linux TUN may prepend a 10-byte virtio-net header when
-// IFF_VNET_HDR is enabled, while darwin has no in-tree TUN backend and no
-// header. The assertions themselves are identical for both targets.
+// IFF_VNET_HDR is enabled, while darwin, Android VpnService fds and Windows
+// Wintun sessions carry whole IP packets with no header. The assertions
+// themselves are identical for every target.
 
 import (
 	"bytes"

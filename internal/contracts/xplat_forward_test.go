@@ -3,16 +3,21 @@ package contracts_test
 // Cross-platform TCP/UDP forwarding contract tests.
 //
 // The forwarding data path (ip.Parse -> udp.Mux / tcpterm/native) is pure Go and
-// must behave identically on linux and darwin. The table below models the two
-// targets with the platform difference that actually reaches the data path:
-// Linux TUN can prepend a 10-byte virtio-net header when IFF_VNET_HDR is
-// enabled, while darwin has no in-tree TUN backend and therefore no header.
-// Every case runs once per target and asserts the same packet/stream semantics,
-// so an accidental dependency on the host GOOS or on buffer headroom is caught.
+// must behave identically on linux, darwin, android and windows. The table
+// below models the four supported target profiles with the platform difference
+// that actually reaches the data path: Linux TUN can prepend a 10-byte
+// virtio-net header when IFF_VNET_HDR is enabled, while darwin, Android
+// VpnService fds and Windows Wintun sessions carry whole IP packets with no
+// header. Every case runs once per target and asserts the same packet/stream
+// semantics, so an accidental dependency on the host GOOS or on buffer headroom
+// is caught.
 //
-// Darwin execution is provided by the native macOS CI runner; Linux runs the
-// same suite on the main CI job. `scripts/cross-check.sh` additionally compiles
-// the suite for darwin so build-tag drift is caught even without a Mac.
+// Darwin execution is provided by the native macOS CI runner, Windows by the
+// windows-latest CI runner and Linux by the main CI job. Android only compiles
+// its test binary on Linux CI, so its profile runs on the host alongside the
+// other simulated targets. `scripts/cross-check.sh` additionally compiles the
+// suite for every non-host target so build-tag drift is caught even without a
+// device.
 
 import (
 	"bytes"
@@ -21,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -43,6 +49,29 @@ type xplatTarget struct {
 var xplatTargets = []xplatTarget{
 	{name: "linux", headroom: 10},
 	{name: "darwin", headroom: 0},
+	{name: "android", headroom: 0},
+	{name: "windows", headroom: 0},
+}
+
+// xplatCompareSignatures requires every target signature to be identical and
+// logs the parity in the form smoke-xplat.sh can grep.
+func xplatCompareSignatures(t *testing.T, targets []xplatTarget, sigs map[string]string) {
+	t.Helper()
+	names := make([]string, len(targets))
+	for i, target := range targets {
+		names[i] = target.name
+	}
+	base := names[0]
+	want, ok := sigs[base]
+	if !ok {
+		t.Fatalf("%s signature missing", base)
+	}
+	for _, name := range names[1:] {
+		if got := sigs[name]; got != want {
+			t.Fatalf("platform outcomes differ:\n%s: %s\n%s: %s", base, want, name, got)
+		}
+	}
+	t.Logf("%s: %s", strings.Join(names, " == "), want)
 }
 
 func xplatBuffer(raw []byte, headroom int) *pkt.Buffer {
@@ -619,8 +648,8 @@ func xplatTransfer(tb testing.TB, cli, srv *xplatStack, cc, sc tcpterm.Conn, pay
 }
 
 // TestXplatTCPForwardingContract pins stream semantics for the same cases on
-// both targets: empty writes, exact MSS, MSS+1, and a write far larger than one
-// segment (the stream-level "oversized packet" case).
+// all four targets: empty writes, exact MSS, MSS+1, and a write far larger
+// than one segment (the stream-level "oversized packet" case).
 func TestXplatTCPForwardingContract(t *testing.T) {
 	type testCase struct {
 		name      string

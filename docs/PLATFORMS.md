@@ -9,7 +9,10 @@
 > 头契约扩到 7 用例 × 4 target（28 条叶子），固定 16 层扩展头链上限；
 > FS-iter(A) 在 `ec3fb85` 上再扩到 12 个扩展头用例（48 叶子）与 13 个协议
 > 矩阵用例（52 叶子），三层保持 24；P42 再补 6 条协议边界与 2 条扩展头分片
-> 时序用例，协议矩阵 76、扩展头 56 条目标叶子。本文说明三个
+> 时序用例，协议矩阵 76、扩展头 56 条目标叶子；P46 把共享 `xplatTargets`
+> 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子与
+> UDP/TCP 转发契约均在四 target 上执行，并新增 Windows 产物身份与契约编译
+> 冒烟。本文说明三个
 > 平台的 TUN 后端、构建/测试矩阵、路径/权限/
 > 信号差异，以及 Windows Wintun 与 Android VpnService fd 的共享封装。数据面
 > 本身的完成度仍以 [README](../README.md) 和 [FAQ](FAQ.md) 为准。
@@ -26,8 +29,8 @@
 
 “数据面可用”指 `tunio.Device` 已能收发完整 IP 包；`forward`、`conntrack`、`nat`、
 `portmap` 仍是仓库级别未完成的模块，不因平台支持而变成生产可用。
-IPv6 数据面的逐用例三平台状态见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
-§3.9–§3.14，部署侧边界见 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1。
+IPv4/IPv6 数据面的逐用例平台状态见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
+§3.9–§3.15，部署侧边界见 [DEPLOYMENT.md](DEPLOYMENT.md) §2.1。
 
 ## 2. 最小验证
 
@@ -55,21 +58,24 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -exec=true -count=1 ./...
 ```
 
 它会串联 `cross-check.sh`、Linux 平台身份测试、Wintun/Android 共享契约测试、
-`-platform-info` 字段和版本文档一致性检查；其中 ICMP/UDP/TCP 三层转发冒烟在
-linux/darwin 两套 target 下各至少要求 2 条通过断言，少于 2 条即失败；IPv6
-分层、扩展头与协议对照矩阵从 P33 起覆盖 linux/darwin/android/windows 四套
-target，并检查 ICMPv6 Packet Too Big、UDPv6 零校验和/坏长度与 TCPv6 坏校验和
-拒绝。FS-iter(A) 起协议矩阵每 target 精确校验 ICMPv6/UDPv6/TCPv6 = 4/5/4 条，
-扩展头精确校验 12 条并逐条覆盖 AH、混合链、fragment-after-ext、no-next-header
-与截断 AH。脚本还会交叉构建 android/arm64
-产物，校验 `Android VpnService fd` 后端标记并排除 Linux TUN/Wintun 标记。三层
-用例也可单独运行：
+`-platform-info` 字段和版本文档一致性检查；P46 起 ICMP/UDP/TCP 三层转发冒烟
+与 IPv4 协议矩阵覆盖 linux/darwin/android/windows 四套 target：三层每 target
+每层至少 2 条通过断言，IPv4 矩阵每 target 精确校验 ICMP 2 + UDP 3 + TCP 2 =
+7 条叶子（共 28 条），少于要求即失败；IPv6 分层、扩展头与协议对照矩阵从 P33
+起同样覆盖四套 target，并检查 ICMPv6 Packet Too Big、UDPv6 零校验和/坏长度
+与 TCPv6 坏校验和拒绝。P42 起 IPv6 协议矩阵每 target 精确校验 ICMPv6 6 +
+UDPv6 7 + TCPv6 6 = 19 条，扩展头精确校验 14 条并逐条覆盖 AH、混合链、
+fragment-after-ext、no-next-header 与截断 AH。脚本还会交叉构建 darwin
+arm64/amd64、android/arm64 与 windows/amd64 产物，分别校验
+`unsupported (build-only)`、`Android VpnService fd`、`Wintun (wintun.dll)`
+后端标记并排除其它平台标记；Android 与 Windows 的平台/契约测试二进制也会
+在交叉编译段明确编译检查。三层用例也可单独运行：
 
 ```sh
 go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v
 ```
 
-完整的 linux/darwin TCP/UDP 转发一致性矩阵（含 0 长度、超大包、并发同源端口）
+完整的四 target TCP/UDP 转发一致性矩阵（含 0 长度、超大包、并发同源端口）
 仍用：
 
 ```sh
@@ -254,7 +260,12 @@ facade，fwdstack 应优先复用其接口形状；在此之前以本节的 Back
   打包与校验和；
 - `cross-platform` 矩阵：
   - `windows-amd64`：`windows-latest` 原生 build/vet/`go test -short`；
+  - `darwin-arm64`：`macos-latest` 原生 build/vet/`go test -short`；
   - `android-arm64`：ubuntu 交叉 build/vet + `go test -exec=true` 编译测试。
+- 本机 `smoke-xplat.sh` 另外在四套模拟 target 上执行 IPv4/IPv6 协议矩阵、
+  三层与扩展头契约（P46 起 IPv4 也覆盖 Windows/Android），并校验
+  windows/amd64、android/arm64、darwin/arm64、darwin/amd64 产物身份与后端
+  隔离；真实 Windows Wintun 与 Android 设备路径仍按 §8 在目标平台验收。
 
 无 cgo 约定：
 

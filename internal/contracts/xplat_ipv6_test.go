@@ -2,11 +2,12 @@ package contracts_test
 
 // Cross-platform IPv6 forwarding contract.
 //
-// The existing xplat suites model the linux/darwin buffer difference with
-// IPv4 packets. This file adds the same layered coverage for IPv6, where the
-// transport checksum uses a different pseudo-header and ICMP has its own echo
-// type. The data path must stay byte-identical across targets; otherwise a
-// host GOOS or headroom dependency has leaked into the v6 path.
+// The existing xplat suites model the linux/darwin/android/windows buffer
+// differences with IPv4 packets. This file adds the same layered coverage for
+// IPv6, where the transport checksum uses a different pseudo-header and ICMP
+// has its own echo type. The data path must stay byte-identical across
+// targets; otherwise a host GOOS or headroom dependency has leaked into the
+// v6 path.
 //
 // Each layer keeps two independent leaf assertions so `scripts/smoke-xplat.sh`
 // can enforce "at least two per layer" for IPv6 as well:

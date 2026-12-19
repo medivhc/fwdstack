@@ -3,18 +3,17 @@ package contracts_test
 // ICMPv6/UDPv6/TCPv6 cross-platform comparison matrix.
 //
 // The IPv4 matrix (`TestXplatProtocolMatrix`) compares normalized outcomes
-// between the linux and darwin target profiles. IPv6 has a different transport
-// checksum pseudo-header and a distinct ICMP echo type, so the same comparison
-// is repeated here: every protocol has at least two cases, each case runs on
-// every profile, and all signatures must be byte-identical. This is the IPv6
-// counterpart of the macOS data-plane smoke matrix and keeps a host GOOS or
-// headroom dependency from leaking into the v6 path unnoticed.
+// across the linux, darwin, android and windows target profiles. IPv6 has a
+// different transport checksum pseudo-header and a distinct ICMP echo type, so
+// the same comparison is repeated here: every protocol has at least two cases,
+// each case runs on every profile, and all signatures must be byte-identical.
+// This keeps a host GOOS or headroom dependency from leaking into the v6 path
+// unnoticed.
 //
-// P32 extends the comparison to the Android VpnService profile. Android, like
-// darwin, receives whole IP packets with no virtio-net header, but it is a
-// separate supported platform whose fd/transport path must not diverge. The
-// matrix also pins the two checksum rules that differ from IPv4: an IPv6 UDP
-// checksum of zero is illegal, and a TCP checksum is mandatory.
+// Android and Windows are separate supported platforms whose VpnService fd and
+// Wintun transport paths must not diverge from the shared profiles. The matrix
+// also pins the two checksum rules that differ from IPv4: an IPv6 UDP checksum
+// of zero is illegal, and a TCP checksum is mandatory.
 //
 // Cases:
 //
@@ -34,7 +33,6 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/medivhc/fwdstack/internal/icmp"
@@ -44,17 +42,12 @@ import (
 	"github.com/medivhc/fwdstack/internal/udp"
 )
 
-// xplatIPv6Targets adds the Android VpnService and Windows Wintun profiles to
-// the shared linux/darwin buffer targets. Android hands whole IP packets to the
-// data path from a VpnService fd and Wintun does the same from its session
-// ring, so neither has a virtio-net header; keeping distinct target names
-// makes a single-platform regression visible instead of being folded into the
-// macOS signature.
-var xplatIPv6Targets = append(
-	append([]xplatTarget(nil), xplatTargets...),
-	xplatTarget{name: "android", headroom: 0},
-	xplatTarget{name: "windows", headroom: 0},
-)
+// xplatIPv6Targets keeps a named copy of the shared four-target profiles for
+// the IPv6 suites. Android hands whole IP packets to the data path from a
+// VpnService fd and Wintun does the same from its session ring, so neither has
+// a virtio-net header; keeping distinct target names makes a single-platform
+// regression visible instead of being folded into the macOS signature.
+var xplatIPv6Targets = append([]xplatTarget(nil), xplatTargets...)
 
 type xplatIPv6Case struct {
 	name string
@@ -119,32 +112,11 @@ func TestXplatIPv6ProtocolMatrix(t *testing.T) {
 							return
 						}
 					}
-					xplatCompareIPv6Signatures(t, sigs)
+					xplatCompareSignatures(t, xplatIPv6Targets, sigs)
 				})
 			}
 		})
 	}
-}
-
-// xplatCompareIPv6Signatures requires all target signatures to be identical and
-// logs the parity in the form smoke-xplat.sh can grep.
-func xplatCompareIPv6Signatures(t *testing.T, sigs map[string]string) {
-	t.Helper()
-	names := make([]string, len(xplatIPv6Targets))
-	for i, target := range xplatIPv6Targets {
-		names[i] = target.name
-	}
-	base := names[0]
-	want, ok := sigs[base]
-	if !ok {
-		t.Fatalf("%s signature missing", base)
-	}
-	for _, name := range names[1:] {
-		if got := sigs[name]; got != want {
-			t.Fatalf("platform outcomes differ:\n%s: %s\n%s: %s", base, want, name, got)
-		}
-	}
-	t.Logf("%s: %s", strings.Join(names, " == "), want)
 }
 
 func xplatMatrixICMPv6Echo(t *testing.T, target xplatTarget) string {

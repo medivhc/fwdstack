@@ -25,8 +25,11 @@
 > 截断 AH），协议矩阵每协议新增一条“扩展头承载”端到端用例，矩阵/扩展头叶子
 > 达到 52/48，三层保持 24（§3.13）；P42 在 `9af2af0` 上新增 6 条协议边界与
 > 2 条扩展头分片时序用例，协议矩阵 19 个用例/target（76 叶子）、扩展头 14 个
-> （56 叶子），三层保持 24（§3.14）。
-> 日期：2026-12-14
+> （56 叶子），三层保持 24（§3.14）；P46 把共享 `xplatTargets` 扩到
+> linux/darwin/android/windows 四 target，IPv4 协议矩阵 7 用例/target
+> （28 叶子）、IPv4 三层 24 叶子、UDP/TCP 转发与并发契约均在四侧执行并保持
+> 签名一致（§3.15）。
+> 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
 > `stats` 和 gVisor adapter 仍是 stub，不在本轮契约断言范围内。
@@ -37,12 +40,12 @@
 |---|---|---|---|---|
 | IP → ICMP | `ip.Parse` | `icmp.Handler.Handle` | 协议号必须与 IP 版本匹配；分片必须先重组；错误包被消费并返回 sentinel，绝不 panic、不回包 | `TestContractICMPRejectsProtocolFamilyMismatch`、`TestContractICMPFragmentWaitsForReassembly` |
 | IP → UDP | `ip.Parse` | `udp.Mux.Deliver` | `Info.L4Off/L4Len` 是唯一的传输层视图；扩展头之后仍能按目的地址和端口精确匹配；校验和语义与 IP 版本一致；UDP 长度字段是数据报边界，IP 尾部填充既不交付也不参与校验和 | `TestContractIPv6ExtensionHeadersReachUDPMux`、`TestXplatProtocolMatrix/UDP/ip-padding-ignored`，以及 `internal/udp` 既有用例 |
-| ICMP 跨平台转发 | `ip.Parse` | `icmp.Handler.Handle` | linux（10 B virtio-net headroom）与 darwin（无 headroom）下，一个 echo request 必须生成恰好 1 个 echo reply；reply 的类型/代码、ICMP 校验和、IPv4 五元组、id/seq 与 payload 全部固定 | `TestXplatLayeredForwardingContract/ICMP` |
-| UDP 跨平台转发 | `udp.Mux` | 本机 endpoint / egress `Tx` | linux（10 B virtio-net headroom）与 darwin（无 headroom）必须给出同样的交付、源地址和边界行为；0 长度、最大 IPv4 数据报、超长长度字段、短读缓冲截断、并发同源端口均固定 | `TestXplatUDPForwardingContract`、`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、`TestXplatUDPConcurrentBindSameSourcePort`、`TestXplatLayeredForwardingContract/UDP` |
+| ICMP 跨平台转发 | `ip.Parse` | `icmp.Handler.Handle` | linux（10 B virtio-net headroom）与 darwin/android/windows（无 headroom）下，一个 echo request 必须生成恰好 1 个 echo reply；reply 的类型/代码、ICMP 校验和、IPv4 五元组、id/seq 与 payload 全部固定 | `TestXplatLayeredForwardingContract/ICMP` |
+| UDP 跨平台转发 | `udp.Mux` | 本机 endpoint / egress `Tx` | linux（10 B virtio-net headroom）与 darwin/android/windows（无 headroom，Android VpnService fd / Windows Wintun 整包）必须给出同样的交付、源地址和边界行为；0 长度、最大 IPv4 数据报、超长长度字段、短读缓冲截断、并发同源端口均固定 | `TestXplatUDPForwardingContract`、`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、`TestXplatUDPConcurrentBindSameSourcePort`、`TestXplatLayeredForwardingContract/UDP` |
 | UDP payload 所有权与地址归一化 | `udp.Mux` / `udp.Endpoint` | 调用方 / `udp.Tx` | `Deliver` 与 `WriteTo` 必须复制调用方缓冲区，调用方可在返回后立即复用；v4-mapped IPv6 的 bind、源地址与 egress 目标归一化为 IPv4，且与纯 IPv4 绑定冲突 | `TestContractUDPMuxPayloadOwnership`、`TestDeliverCopiesPayload`、`TestWriteToCopiesPayload`、`TestBindUnmapsIPv4Mapped` |
-| TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 两个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort`、`TestXplatLayeredForwardingContract/TCP` |
-| 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个 target 至少覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言；`smoke-xplat.sh` 解析 `-v` 输出，任何一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
-| 跨平台协议对照 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个协议 ≥2 个对照用例；每个用例在 linux/darwin 下各跑一次并生成归一化签名，两侧签名必须完全一致 | `TestXplatProtocolMatrix` |
+| TCP 跨平台转发 | `tcpterm/native` | 对端 `tcpterm/native` | 四个目标下相同流语义：0 长度写不产生段、恰好 MSS / MSS+1 分段一致、远大于 MSS 的流可完整传输；并发同源端口的多条流互不串扰，重复五元组被拒绝 | `TestXplatTCPForwardingContract`、`TestXplatTCPConcurrentSameSourcePort`、`TestXplatLayeredForwardingContract/TCP` |
+| 跨平台三层冒烟 | `xplatTargets` | ICMP → UDP → TCP 数据面 | linux/darwin/android/windows 每 target 覆盖 ICMP、UDP、TCP 各 2 条独立叶子断言（共 24 叶子）；`smoke-xplat.sh` 解析 `-v` 输出，任一 target 任一层通过数少于 2 即失败 | `TestXplatLayeredForwardingContract`、`scripts/smoke-xplat.sh` |
+| 跨平台协议对照 | `xplatTargets` | ICMP → UDP → TCP 数据面 | 每个协议 ≥2 个对照用例（ICMP 2 + UDP 3 + TCP 2 = 7 用例）；每个用例在 linux/darwin/android/windows 下各跑一次并生成归一化签名，四侧签名必须完全一致（28 叶子） | `TestXplatProtocolMatrix` |
 | IPv6 跨平台转发 | `xplatIPv6Targets` | ICMPv6 / UDPv6 / TCPv6 数据面 | linux（10 B headroom）与 darwin/android/windows（无 headroom）下，ICMPv6 echo reply、UDPv6 本地交付/egress 归属、TCPv6 握手/流回环各至少 2 条断言；IPv6 伪首部校验和必须有效 | `TestXplatIPv6LayeredForwardingContract`、`scripts/smoke-xplat.sh` |
 | IPv6 跨平台协议对照 | `xplatIPv6Targets` | ICMPv6 → UDPv6 → TCPv6 数据面 | ICMPv6/UDPv6/TCPv6 共 10 个对照用例；每个用例在 linux/darwin/android/windows 下各跑一次并生成归一化签名，四侧签名必须完全一致 | `TestXplatIPv6ProtocolMatrix` |
 | IPv6 校验和边界 | `udp.Mux` / `tcpterm/native` | IPv6 传输层校验和 | IPv6 禁止 UDP 零校验和（与 IPv4 不同）；UDPv6 零校验和与 TCPv6 坏校验和都必须返回 sentinel、不产生 egress/reply，且在四个 target 下签名一致 | `TestXplatIPv6ProtocolMatrix/UDPv6/zero-checksum-rejected`、`TestXplatIPv6ProtocolMatrix/TCPv6/bad-checksum-rejected` |
@@ -116,18 +119,21 @@ go test -race ./internal/contracts ./internal/icmp ./internal/ip ./internal/udp 
 
 ### 3.1 P16 跨平台用例的组织方式
 
-`internal/contracts/xplat_forward_test.go` 把“平台差异”收敛成两个显式的
-`xplatTarget`：linux 带 10 B virtio-net headroom，darwin 无 headroom。每个用例
-在两套 target 下各跑一遍，断言相同的交付、分段和错误语义，因此数据面若意外
-依赖宿主机 GOOS 或 buffer 偏移会被立即发现。用例不打开真实 TUN，也不要求
-root；linux 在主 CI 原生执行，darwin 由 `macos-latest` runner 原生执行，同时
-`scripts/cross-check.sh` 在 Linux 上编译 darwin/arm64 与 darwin/amd64 测试二进制
+`internal/contracts/xplat_forward_test.go` 把“平台差异”收敛成显式的
+`xplatTarget`：linux 带 10 B virtio-net headroom，darwin/android/windows 无
+headroom（P46 起四 target；Android VpnService fd 与 Windows Wintun 都是整包
+语义）。每个用例在四套 target 下各跑一遍，断言相同的交付、分段和错误语义，
+因此数据面若意外依赖宿主机 GOOS 或 buffer 偏移会被立即发现。用例不打开真实
+TUN，也不要求 root；linux 在主 CI 原生执行，darwin 由 `macos-latest`、windows
+由 `windows-latest` runner 原生执行，Android 由 Linux CI 编译测试二进制并在
+宿主上以模拟 target 执行。`scripts/cross-check.sh` 在 Linux 上编译
+windows/amd64、android/arm64、darwin/arm64 与 darwin/amd64 测试二进制，
 防止 build tag 漂移。
 
 ### 3.2 P18 三层 xplat 冒烟断言
 
-`TestXplatLayeredForwardingContract` 在 §3.1 的两个 target 下各跑一遍，并把
-每层拆成两个独立叶子用例（共 `2 target × 3 layer × 2 = 12` 条）：
+`TestXplatLayeredForwardingContract` 在 §3.1 的四个 target 下各跑一遍，并把
+每层拆成两个独立叶子用例（共 `4 target × 3 layer × 2 = 24` 条）：
 
 | 层 | 叶子断言 | 固定的外部行为 |
 |---|---|---|
@@ -140,19 +146,20 @@ root；linux 在主 CI 原生执行，darwin 由 `macos-latest` runner 原生执
 
 `scripts/smoke-xplat.sh` 用 `go test -v` 运行该用例，并解析
 `--- PASS: TestXplatLayeredForwardingContract/<target>/<layer>/...`。任一
-`linux|darwin` 目标下任一层的通过叶子少于 2 条，脚本立即失败；因此“三层各
-至少 2 条断言”是发布冒烟的硬条件，而不是文档约定。
+`linux|darwin|android|windows` 目标下任一层的通过叶子少于 2 条，脚本立即
+失败；因此“三层各至少 2 条断言”是发布冒烟的硬条件，而不是文档约定。
 
 ### 3.3 P21 ICMP/UDP/TCP 对照矩阵
 
 `TestXplatProtocolMatrix` 把每个协议拆成至少两个独立对照用例（P38 起 UDP
 为三个）。用例本身不比较 `reflect.DeepEqual` 的对象，而是返回一个归一化字符串
 签名（五元组、类型/代码、id/seq、payload、分段大小、错误 sentinel 等），再断言
-`linux == darwin`。这样失败信息直接给出两侧差异，也不会因为未归一化的内部字段
-产生假阳性。
+linux/darwin/android/windows 四侧签名逐字节一致（`linux == darwin == android ==
+windows`）。这样失败信息直接给出差异目标，也不会因为未归一化的内部字段产生
+假阳性。
 
 ```sh
-# 只跑协议对照矩阵（25 个子测试：1 顶层 + 3 协议 + 7 用例 + 14 target 叶子）
+# 只跑协议对照矩阵（39 个子测试：1 顶层 + 3 协议 + 7 用例 + 28 target 叶子）
 go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 ```
 
@@ -166,11 +173,13 @@ go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
 | TCP | `handshake-tuple` | Dial/Accept 完成且两端 tuple 互为镜像；`Dialed`/`Accepted` 各 1，握手错误为 0 | `client=10.0.2.1:40000->10.0.2.2:8080 server=… dialed=1 accepted=1 handshake_err=0` |
 | TCP | `mss-segmentation` | MSS=64 下 197 B 流被切成 `[5 64 64 64]`，每段落在 `(0, MSS]`，总字节数守恒 | `segments=[5 64 64 64] bytes=197` |
 
-两个 target 分别是 linux（10 B virtio-net headroom）与 darwin（无 headroom）。
-矩阵覆盖“有/无头空间”这一唯一进入数据面的平台差异；若某天数据面开始依赖
-宿主机 GOOS、`unix` syscall 或 buffer 偏移，两侧签名会立刻分叉。与 §3.2 的
-冒烟断言互补：§3.2 保证每层存在 ≥2 条独立断言，本矩阵保证同一条断言在两个
-平台目标上得到逐字节相同的结果。
+四个 target 分别是 linux（10 B virtio-net headroom）与 darwin/android/windows
+（无 headroom；后两者分别代表 Android VpnService fd 与 Windows Wintun 的整包
+语义）。矩阵覆盖“有/无头空间”这一唯一进入数据面的平台差异；若某天数据面开始
+依赖宿主机 GOOS、`unix` syscall 或 buffer 偏移，四侧签名会立刻分叉。与 §3.2
+的冒烟断言互补：§3.2 保证每层存在 ≥2 条独立断言，本矩阵保证同一条断言在四个
+平台目标上得到逐字节相同的结果，`smoke-xplat.sh` 还要求每个 target 精确出现
+ICMP 2 + UDP 3 + TCP 2 = 7 条叶子（共 28 条）。
 
 ### 3.4 P22 IPv6 三层 xplat 契约
 
@@ -528,11 +537,64 @@ CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatIPv6ExtensionHeaderCo
 ./scripts/smoke-xplat.sh
 ```
 
+### 3.15 P46 Windows/Android 矩阵补齐（2026-12-19）
+
+分支 `p46-par-xplat-targets`，基于 `origin/main@5b95b7a`；只改跨平台
+契约测试、`scripts/smoke-xplat.sh` 与文档，不改生产代码。共享 `xplatTargets`
+从 linux/darwin 扩到 linux/darwin/android/windows：Android 使用 VpnService fd
+的整包语义，Windows 使用 Wintun 整包语义，均无 virtio-net headroom；
+`xplatIPv6Targets` 复用同一组四 target，避免 IPv4/IPv6 的 target 列表漂移。
+四侧签名由统一的 `xplatCompareSignatures` 校验，日志输出
+`linux == darwin == android == windows`。
+
+| 套件 | 用例/target | linux | darwin | android | windows | 叶子合计 |
+|---|---:|---|---|---|---|---|
+| IPv4 协议矩阵 | 7 | 7/7 | 7/7 | 7/7 | 7/7 | **28/28 PASS** |
+| IPv4 三层转发 | 6 | 6/6 | 6/6 | 6/6 | 6/6 | **24/24 PASS** |
+| IPv6 协议矩阵 | 19 | 19/19 | 19/19 | 19/19 | 19/19 | **76/76 PASS** |
+| IPv6 三层转发 | 6 | 6/6 | 6/6 | 6/6 | 6/6 | **24/24 PASS** |
+| IPv6 扩展头 | 14 | 14/14 | 14/14 | 14/14 | 14/14 | **56/56 PASS** |
+
+共享四 target 同时覆盖 `TestXplatUDPForwardingContract`、
+`TestXplatUDPOversizedPackets`、`TestXplatUDPConcurrentSameSourcePort`、
+`TestXplatUDPConcurrentBindSameSourcePort`、`TestXplatTCPForwardingContract`
+与 `TestXplatTCPConcurrentSameSourcePort`。`CGO_ENABLED=0 go test
+./internal/contracts -run Xplat -count=1 -v` 为 11 个顶层用例、351 个 RUN
+节点、0 FAIL（P42/P43 基线为 285 个节点；新增节点来自 IPv4 套件扩到四 target
+后的叶子与中间节点）。
+
+`smoke-xplat.sh` 同步变更：
+
+- IPv4 协议矩阵段改为模拟四 target 执行，逐 target 精确校验 ICMP 2 + UDP 3 +
+  TCP 2 = 7 条叶子，总计 28 条，输出
+  `smoke-xplat: IPv4 profile matrix OK (7 cases x 4 targets = 28 leaves)`；
+- IPv4 三层断言段检查 linux/darwin/android/windows 每层至少 2 条；
+- 新增 windows/amd64 产物身份段：`go version -m` 报告 `GOOS=windows
+  GOARCH=amd64`，二进制包含 `Wintun (wintun.dll)` 且不含
+  `Linux TUN (/dev/net/tun)` / `Android VpnService fd` 标记；
+- 新增 Windows 契约测试编译段：交叉编译
+  `TestPlatformSmokeWindows`（`./internal/platform`）与
+  `TestContractWindows`（`./internal/tunio`）测试二进制，原生执行仍留给
+  `windows-latest` 或 Windows 设备。
+
+复验命令：
+
+```sh
+CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatProtocolMatrix$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts -run '^TestXplatLayeredForwardingContract$' -count=1 -v
+CGO_ENABLED=0 go test ./internal/contracts -run Xplat -count=1 -v
+./scripts/smoke-xplat.sh
+```
+
+平台结论不变：Linux 原生 PASS；macOS、Windows、Android 仍是 Linux 上模拟
+target 的 PASS(SIM) 加各自交叉编译/产物身份检查，原生 Windows Wintun 与
+Android VpnService 真机路径保持 NATIVE-ONLY。
+
 ## 4. 未覆盖边界
 
 - `forward.Ingest` 尚未实现，因此“解析 → 重组 → 本地/转发判定 → 路由”的总顺序只能由上述相邻边界的组合间接约束。
 - `conntrack`/`nat` 是 stub，NAT 校验和改写、双向 tuple 和端口耗尽没有可执行契约。
 - `queue` 是 stub，`Enqueue` 消费 buffer、满队列丢弃和 `NextDeadline` 语义尚未固定。
 - `portmap`、`hostpath`、`stats` 和 gVisor adapter 仍是 stub；实现落地后应在本文矩阵中增加对应行和测试入口。
-- Wintun 契约在 Linux 上验证配置/包边界并由交叉编译覆盖 Windows 测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
+- Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

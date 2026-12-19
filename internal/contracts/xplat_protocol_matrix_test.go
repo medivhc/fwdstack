@@ -3,13 +3,14 @@ package contracts_test
 // ICMP/UDP/TCP cross-platform comparison matrix.
 //
 // Every protocol below has at least two independent comparison cases. Each
-// case runs against both target profiles (linux with 10 B virtio-net headroom,
-// darwin without it) and produces a normalized signature; the two signatures
-// must be byte-identical. This catches a data-path dependency on the host GOOS
-// or on buffer headroom, not just a missing assertion on one platform.
+// case runs against all four target profiles (linux with 10 B virtio-net
+// headroom; darwin, Android VpnService and Windows Wintun without it) and
+// produces a normalized signature; all four signatures must be byte-identical.
+// This catches a data-path dependency on the host GOOS or on buffer headroom,
+// not just a missing assertion on one platform.
 //
 // The matrix is also a release smoke condition: scripts/smoke-xplat.sh requires
-// at least two leaf passes per protocol.
+// an exact number of leaf passes per protocol on every target.
 
 import (
 	"bytes"
@@ -60,8 +61,8 @@ var xplatProtocolMatrix = []struct {
 	},
 }
 
-// TestXplatProtocolMatrix runs each protocol case under both targets and
-// requires the normalized outcomes to match.
+// TestXplatProtocolMatrix runs each protocol case under every target and
+// requires all normalized outcomes to match.
 func TestXplatProtocolMatrix(t *testing.T) {
 	for _, group := range xplatProtocolMatrix {
 		group := group
@@ -78,11 +79,7 @@ func TestXplatProtocolMatrix(t *testing.T) {
 							return
 						}
 					}
-					if sigs["linux"] != sigs["darwin"] {
-						t.Fatalf("platform outcomes differ:\nlinux:  %s\ndarwin: %s",
-							sigs["linux"], sigs["darwin"])
-					}
-					t.Logf("linux == darwin: %s", sigs["linux"])
+					xplatCompareSignatures(t, xplatTargets, sigs)
 				})
 			}
 		})
