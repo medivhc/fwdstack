@@ -5,6 +5,16 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P50 契约/文档刷新：把 P49 并行合并后的运行时基础组件
+  `hostpath`/`stats`/`clock` 从 FIFO 队列的 §3.18 校正为独立的
+  §3.20，恢复 FIFO 队列小节为 §3.18，并把 P49 队列契约保持在 §3.19；
+  同步 CONTRACT-MATRIX 顶部历史、§1 边界矩阵、§4 未覆盖边界与
+  README/docs/README/CONFIG 引用，明确 `hostpath`/`stats`/`clock` 已实现
+  但尚未接入 `forward`，而 `portmap`、`queue/tuncake`、gVisor adapter
+  仍是 stub。新增 `internal/contracts` 跨包契约覆盖 `clock`/`hostpath`/
+  `stats` 与现有 FIFO/配置边界，`docs/benchmarks.md` §38 补
+  `BenchmarkMatchTCPLocalPrefix` 包级基准说明（相关报告与入口顺延为 §39）。
+  仅改测试、基准与文档，不改生产代码。
 ### Added
 
 - P49 契约/基准/文档刷新：新增 `internal/contracts/queue_contract_test.go`，
