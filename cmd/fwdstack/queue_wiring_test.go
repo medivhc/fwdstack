@@ -320,3 +320,126 @@ queues:
 		})
 	}
 }
+
+// TestRunDataplaneMountsFairQueue pins the flow-fair queue wiring: the CLI
+// registers the fair factory, parses rate/burst and scheduler parameters, and
+// attaches it with the configured limit and a kind=fair queue.attach event.
+func TestRunDataplaneMountsFairQueue(t *testing.T) {
+	dir := t.TempDir()
+	tracePath := filepath.Join(dir, "trace.ndjson")
+	cfg := parseDaemonConfig(t, tracePath, `
+ifaces:
+  - name: tun0
+    mtu: 1500
+    addrs: [10.0.0.1/24]
+    forward: true
+queues:
+  - iface: 0
+    kind: fair
+    limit: 12
+    raw:
+      rate: 8mbit
+      burst: 64kb
+      flows: 8
+      quantum: 1500
+      flow_limit: 4
+`)
+
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var stdout, stderr bytes.Buffer
+	code := runDataplane(context.Background(), cfg, 0, &stdout, &stderr, daemonOptions{
+		Signals: signals,
+		OpenDevice: func(tc tunio.Config) (tunio.Device, error) {
+			return &fakeDevice{name: tc.Name}, nil
+		},
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	for _, want := range []string{"queues=1", "data plane stopped (signal:terminated)"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+		}
+	}
+	events := queryTraceEvents(t, dir)
+	var attach tracekitEvent
+	found := false
+	for _, ev := range events {
+		if ev.Name == "queue.attach" {
+			if found {
+				t.Fatal("duplicate queue.attach event")
+			}
+			found = true
+			attach = tracekitEvent{Name: ev.Name, KV: ev.KV}
+		}
+	}
+	if !found {
+		t.Fatalf("missing queue.attach event (all: %v)", eventNames(events))
+	}
+	if fmt.Sprint(attach.KV["iface"]) != "tun0" || fmt.Sprint(attach.KV["ifindex"]) != "0" ||
+		fmt.Sprint(attach.KV["kind"]) != "fair" || fmt.Sprint(attach.KV["limit"]) != "12" {
+		t.Fatalf("queue.attach = %+v", attach.KV)
+	}
+}
+
+func TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"missing rate", "", "rate"},
+		{"bad rate", "    raw:\n      rate: fast\n", "invalid rate"},
+		{"bad flows", "    raw:\n      rate: 8mbit\n      flows: 0\n", "flows"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tracePath := filepath.Join(dir, "trace.ndjson")
+			cfg := parseDaemonConfig(t, tracePath, `
+ifaces:
+  - name: tun0
+    mtu: 1500
+    addrs: [10.0.0.1/24]
+    forward: false
+queues:
+  - iface: 0
+    kind: fair
+`+tc.raw)
+
+			openCalls := 0
+			var stdout, stderr bytes.Buffer
+			code := runDataplane(context.Background(), cfg, 0, &stdout, &stderr, daemonOptions{
+				Signals: make(chan os.Signal, 1),
+				OpenDevice: func(tunio.Config) (tunio.Device, error) {
+					openCalls++
+					return nil, fmt.Errorf("device must not be opened")
+				},
+			})
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+			}
+			if openCalls != 0 {
+				t.Fatalf("OpenDevice calls = %d, want 0", openCalls)
+			}
+			if !strings.Contains(stderr.String(), "fair") || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want fair %q detail", stderr.String(), tc.want)
+			}
+			events := queryTraceEvents(t, dir)
+			counts := eventNames(events)
+			if counts["dataplane.start.error"] != 1 || counts["dataplane.stop"] != 1 ||
+				counts["trace.stop"] != 1 || counts["iface.open"] != 0 || counts["queue.attach"] != 0 {
+				t.Fatalf("unexpected event counts: %v", counts)
+			}
+			for _, ev := range events {
+				if ev.Name == "dataplane.start.error" && ev.KV["stage"] != "queue" {
+					t.Fatalf("startup error stage = %v, want queue", ev.KV["stage"])
+				}
+			}
+		})
+	}
+}

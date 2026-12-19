@@ -109,7 +109,7 @@ func (c Config) Validate() error {
 		}
 		kind := strings.ToLower(strings.TrimSpace(iface.Queue))
 		if kind != "" && !knownQueueKind(kind) {
-			problem("%s.queue: unsupported queue kind %q (want fifo, shaper or tuncake)", field, iface.Queue)
+			problem("%s.queue: unsupported queue kind %q (want fifo, shaper, fair or tuncake)", field, iface.Queue)
 		}
 	}
 
@@ -264,7 +264,7 @@ func (c Config) Validate() error {
 		if kind == "" {
 			problem("%s.kind: must not be empty", field)
 		} else if !knownQueueKind(kind) {
-			problem("%s.kind: unsupported queue kind %q (want fifo, shaper or tuncake)", field, q.Kind)
+			problem("%s.kind: unsupported queue kind %q (want fifo, shaper, fair or tuncake)", field, q.Kind)
 		}
 		if q.Limit < 0 {
 			problem("%s.limit: must be >= 0", field)
@@ -340,7 +340,7 @@ func checkIfaceRef(problem func(string, ...any), names map[string]int, field, if
 
 func knownQueueKind(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "fifo", "shaper", "tuncake":
+	case "fifo", "shaper", "fair", "tuncake":
 		return true
 	default:
 		return false

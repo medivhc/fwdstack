@@ -1702,10 +1702,11 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   `queue_full`/`closed`/`nil_buffer`；`FlowHash` 不参与（单队列保序）。
 - 注册表 `queue.Registry` 拒绝 nil/空 kind、重复注册；kind 大小写不敏感并
   去除首尾空白。`fifo.Register(r)` 注册默认 FIFO，`shaper.Register(r)` 注册
-  整形队列；`tuncake` 仍待公共 facade。
+  token-bucket 整形队列，`shaper.RegisterFair(r)` 注册 flow-fair DRR 队列；
+  `tuncake` 仍待公共 facade。
 - 用途：确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）；CLI 总装
-  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO/`shaper` 并经
-  `forward.Interface.Queue` 挂载（P53/P54），启动失败与关闭时回收缓冲并写
+  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO/`shaper`/`fair` 并经
+  `forward.Interface.Queue` 挂载（P53/P54/P55），启动失败与关闭时回收缓冲并写
   `queue.attach`。
 
 ### 8.4.1 整形队列 `shaper`（P54）
@@ -1722,6 +1723,27 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
 - `forward` 的 egress owner 在无包可出时读取 `NextDeadline`，用注入的
   `clock.Timer` 在到期时唤醒并重新尝试出队，因此整形在 `Run` 路径真实生效；
   库级同步 `Ingest` 调用仍按调用方提供的 `now` 精确驱动。
+
+### 8.4.2 流公平 DRR 整形队列 `fair`（P55）
+
+`fair` 与 `shaper` 共用同一 `internal/queue/shaper` 包和 token-bucket 算术，
+但把单一 FIFO 换成按 `pkt.Buffer.Meta.FlowHash` 分流的 per-flow FIFO：
+
+- `forward.Ingest`（重组完成后）与 `Engine.Send` 在入队前用无分配的 FNV-1a
+  对源/目的 IP、协议号及 L4 端口（TCP/UDP）或 type/code/id（ICMP/ICMPv6）
+  计算 `FlowHash`，结果 0 映射为 1；未标注包的 hash 0 归入同一默认 flow。
+- 活跃 flow 组成环形链表；调度按 DRR：每轮给队头 flow 增加 `quantum` 字节
+  deficit，deficit 足够支付队头报文时才允许出队，flow 排空后释放槽位。
+  默认 `flows=256`（1..4096）、`quantum=1500` 字节（1..65535），可选
+  `flow_limit`（0..`limit`，默认仅受总 limit 限制）。
+- 共享 token bucket 仍以 millibit 整数计量并在 `Dequeue` 前按 `now` 重填；
+  token 不足时不丢包、不改变 DRR 游标，`NextDeadline` 返回凑够当前选中队头
+  所需的绝对时间，由 `forward` egress owner 的 `clock.Timer` 唤醒。
+- 丢弃分类：`queue_full`、`exceeds_burst`、`flow_full`、`flow_table_full`、
+  `nil_buffer`、`closed`；`Close` 无视 token 与 deficit 排空全部 flow 并归还池；
+  `DequeueBatch` 按 DRR 顺序取出当前可发送的报文。
+- CLI 注册 `fifo`/`shaper`/`fair`；`fair` 配置错误（缺 rate、非法
+  flows/quantum/flow_limit 等）在打开设备前以 `stage=queue` 失败。
 
 ### 8.5 tun-cake 适配
 

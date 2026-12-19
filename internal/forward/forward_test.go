@@ -541,6 +541,199 @@ func TestIngestReassemblesIPv6FragmentsAndForwards(t *testing.T) {
 	}
 }
 
+func TestFlowHashStablePerFiveTuple(t *testing.T) {
+	v4a := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("first"))
+	v4b := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("second-payload"))
+	v4c := mustUDPPacket(t, "10.0.0.2:40001", "10.0.1.2:5353", []byte("first"))
+	v6a := mustUDPPacket(t, "[2001:db8::1]:40000", "[2001:db8::2]:5353", []byte("first"))
+	v6b := mustUDPPacket(t, "[2001:db8::1]:40000", "[2001:db8::2]:5353", []byte("other"))
+	v6c := mustUDPPacket(t, "[2001:db8::1]:40000", "[2001:db8::2]:5354", []byte("first"))
+
+	hash := func(raw []byte) uint32 {
+		t.Helper()
+		info, err := ip.Parse(raw)
+		if err != nil {
+			t.Fatalf("ip.Parse: %v", err)
+		}
+		h := flowHash(info, raw)
+		if h == 0 {
+			t.Fatal("flowHash returned reserved zero")
+		}
+		return h
+	}
+	if h := hash(v4a); h != hash(v4b) {
+		t.Fatalf("IPv4 hash changed with payload: %#x vs %#x", h, hash(v4b))
+	}
+	if hash(v4a) == hash(v4c) {
+		t.Fatal("IPv4 hash ignored source port")
+	}
+	if hash(v4a) == hash(v6a) {
+		t.Fatal("IPv4 and IPv6 flows collided")
+	}
+	if h := hash(v6a); h != hash(v6b) {
+		t.Fatalf("IPv6 hash changed with payload: %#x vs %#x", h, hash(v6b))
+	}
+	if hash(v6a) == hash(v6c) {
+		t.Fatal("IPv6 hash ignored destination port")
+	}
+}
+
+// flowHashQueue records the FlowHash annotated by the engine before
+// delegating to a real flow-fair queue.
+type flowHashQueue struct {
+	queue.Discipline
+	hashes []uint32
+}
+
+func (q *flowHashQueue) Enqueue(b *pkt.Buffer, now int64) queue.Result {
+	if b != nil {
+		q.hashes = append(q.hashes, b.Meta.FlowHash)
+	}
+	return q.Discipline.Enqueue(b, now)
+}
+
+func TestIngestAnnotatesFlowHashForFairQueue(t *testing.T) {
+	pool := pkt.NewPool(64)
+	fair, err := shaper.NewFair(queue.Config{
+		Kind:  shaper.FairKind,
+		Limit: 32,
+		Pool:  pool,
+		Raw:   map[string]string{"rate": "100gbit", "burst": "1mb"},
+	})
+	if err != nil {
+		t.Fatalf("NewFair: %v", err)
+	}
+	q := &flowHashQueue{Discipline: fair}
+
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Pool: pool, Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Queue: q, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raws := [][]byte{
+		mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("a")),
+		mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("b")),
+		mustUDPPacket(t, "10.0.0.2:40001", "10.0.1.2:5353", []byte("c")),
+	}
+	for i, raw := range raws {
+		if v := e.Ingest(0, packetBuffer(raw), 10); v != VerdictForward {
+			t.Fatalf("Ingest %d verdict = %v, want VerdictForward", i, v)
+		}
+	}
+	if len(q.hashes) != 3 {
+		t.Fatalf("recorded %d flow hashes, want 3", len(q.hashes))
+	}
+	if q.hashes[0] == 0 || q.hashes[0] != q.hashes[1] {
+		t.Fatalf("same-flow hashes = [%#x %#x], want equal non-zero", q.hashes[0], q.hashes[1])
+	}
+	if q.hashes[0] == q.hashes[2] {
+		t.Fatalf("different-port flows share hash %#x", q.hashes[0])
+	}
+	if got := len(outDev.written()); got != 3 {
+		t.Fatalf("egress writes = %d, want 3", got)
+	}
+}
+
+func TestRunEgressLoopHonorsFairDeadline(t *testing.T) {
+	clk := clock.NewVirtualClock(1_000)
+	pool := pkt.NewPool(65535)
+	fair, err := shaper.NewFair(queue.Config{
+		Kind:  shaper.FairKind,
+		Limit: 8,
+		Pool:  pool,
+		Raw:   map[string]string{"rate": "800", "burst": "35b", "flows": "8", "quantum": "64"},
+	})
+	if err != nil {
+		t.Fatalf("NewFair: %v", err)
+	}
+	q := &deadlineNotifyQueue{Discipline: fair, armed: make(chan struct{}, 4)}
+
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Clock: clk, Pool: pool, Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Queue: q, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw1 := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("abc"))
+	raw2 := mustUDPPacket(t, "10.0.0.2:40001", "10.0.1.2:5354", []byte("def"))
+	if v := e.Ingest(0, packetBuffer(raw1), 1_000); v != VerdictForward {
+		t.Fatalf("first Ingest verdict = %v", v)
+	}
+	select {
+	case <-outDev.writeCh:
+	default:
+		t.Fatal("first packet was not written synchronously")
+	}
+	if v := e.Ingest(0, packetBuffer(raw2), 1_000); v != VerdictForward {
+		t.Fatalf("second Ingest verdict = %v", v)
+	}
+	if got := len(outDev.written()); got != 1 {
+		t.Fatalf("writes before Run = %d, want 1", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+	select {
+	case <-q.armed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("egress loop did not arm a fair deadline")
+	}
+	clk.Advance(270 * time.Millisecond)
+	select {
+	case got := <-outDev.writeCh:
+		info, err := ip.Parse(got)
+		if err != nil {
+			t.Fatalf("parse delayed packet: %v", err)
+		}
+		l4 := got[info.L4Off : info.L4Off+info.L4Len]
+		if info.Dst.String() != "10.0.1.2" || binary.BigEndian.Uint16(l4[2:4]) != 5354 ||
+			string(l4[8:]) != "def" {
+			t.Fatalf("delayed packet dst=%s port=%d payload=%q", info.Dst,
+				binary.BigEndian.Uint16(l4[2:4]), l4[8:])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fair-shaped packet after deadline")
+	}
+	if qStats, ok := e.Snapshot().Queues[1]; !ok || qStats.Packets != 2 || qStats.Bytes != 62 || qStats.Drops != 0 {
+		t.Fatalf("fair queue stats = %+v (present=%v)", qStats, ok)
+	}
+	_ = inDev.Close()
+	_ = outDev.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+}
+
 // deadlineNotifyQueue wraps a queue and reports when NextDeadline asks the
 // egress owner to arm a timer, so the virtual-clock test can advance time
 // deterministically after the timer is in use.

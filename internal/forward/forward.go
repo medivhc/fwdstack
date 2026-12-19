@@ -326,6 +326,8 @@ func (e *Engine) Ingest(ifIndex int, b *pkt.Buffer, now int64) Verdict {
 			return VerdictDrop
 		}
 	}
+	// Annotate the forwarding flow for flow-aware egress schedulers.
+	b.Meta.FlowHash = flowHash(info, b.Bytes())
 
 	// Local TCP termination is checked before conntrack so the gVisor/native
 	// stack and conntrack never track the same flow.
@@ -697,6 +699,7 @@ func (e *Engine) Send(b *pkt.Buffer, now int64) error {
 		e.release(b)
 		return ip.ErrMalformed
 	}
+	b.Meta.FlowHash = flowHash(info, b.Bytes())
 	rt, ok := e.deps.Routes.Lookup(info.Dst)
 	if !ok {
 		e.release(b)
@@ -987,6 +990,63 @@ func (e *Engine) release(b *pkt.Buffer) {
 		return
 	}
 	e.pool.Put(b)
+}
+
+// flowHash computes a stable, allocation-free 32-bit FNV-1a hash of the IP
+// 5-tuple (addresses, protocol, and L4 ports or ICMP type/code/identifier)
+// used by flow-aware egress schedulers. A zero result is mapped to 1 so zero
+// remains reserved for unannotated packets.
+func flowHash(info ip.Info, raw []byte) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	h := uint32(offset32)
+	mixByte := func(c byte) {
+		h ^= uint32(c)
+		h *= prime32
+	}
+	mixAddr := func(a netip.Addr) {
+		a = a.Unmap()
+		if a.Is4() {
+			v := a.As4()
+			for _, c := range v {
+				mixByte(c)
+			}
+			return
+		}
+		v := a.As16()
+		for _, c := range v {
+			mixByte(c)
+		}
+	}
+	mixAddr(info.Src)
+	mixAddr(info.Dst)
+	mixByte(info.Proto)
+	if info.L4Off >= 0 && info.L4Len >= 0 && info.L4Off <= len(raw) && info.L4Len <= len(raw)-info.L4Off {
+		l4 := raw[info.L4Off : info.L4Off+info.L4Len]
+		switch info.Proto {
+		case 6, 17: // TCP/UDP: source and destination ports.
+			if len(l4) >= 4 {
+				for _, c := range l4[:4] {
+					mixByte(c)
+				}
+			}
+		case 1, 58: // ICMP/ICMPv6: type, code and echo identifier.
+			if len(l4) >= 2 {
+				mixByte(l4[0])
+				mixByte(l4[1])
+			}
+			if len(l4) >= 6 {
+				mixByte(l4[4])
+				mixByte(l4[5])
+			}
+		}
+	}
+	if h == 0 {
+		h = 1
+	}
+	return h
 }
 
 func transportTuple(info ip.Info, raw []byte) (conntrack.Tuple, bool) {

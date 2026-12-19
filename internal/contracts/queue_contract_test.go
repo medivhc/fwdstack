@@ -308,3 +308,143 @@ queues:
 		t.Fatalf("pool outstanding after Close = %d, want 0", got)
 	}
 }
+
+// TestContractConfigQueuesFeedFairRegistry fixes the config -> flow-fair
+// shaping queue boundary: fair is an accepted kind with rate/burst plus
+// scheduling parameters, the registry constructs *shaper.Fair, DRR isolates
+// flows while sharing the bucket, invalid raw parameters fail with
+// ErrInvalidConfig, and Close recycles every buffered packet.
+func TestContractConfigQueuesFeedFairRegistry(t *testing.T) {
+	const doc = `
+ifaces:
+  - name: tun0
+  - name: tun1
+  - name: tun2
+queues:
+  - iface: 0
+    kind: " Fair "
+    limit: 4
+    raw:
+      rate: 100gbit
+      burst: 1mb
+      flows: 4
+      quantum: 2
+      flow_limit: 2
+  - iface: 1
+    kind: fair
+    limit: 6
+    raw:
+      rate: 800
+      burst: 30b
+      flows: 2
+  - iface: 2
+    kind: fair
+    raw:
+      rate: fast
+`
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("config.Parse: %v", err)
+	}
+	if len(cfg.Queues) != 3 {
+		t.Fatalf("parsed %d queues, want 3", len(cfg.Queues))
+	}
+	if cfg.Queues[0].Kind != shaper.FairKind || cfg.Queues[0].Limit != 4 {
+		t.Fatalf("queues[0] = %+v", cfg.Queues[0])
+	}
+	if cfg.Queues[0].Raw["quantum"] != "2" || cfg.Queues[0].Raw["flow_limit"] != "2" {
+		t.Fatalf("queues[0].Raw = %v", cfg.Queues[0].Raw)
+	}
+
+	reg := queue.NewRegistry()
+	if err := fifo.Register(reg); err != nil {
+		t.Fatalf("fifo.Register: %v", err)
+	}
+	if err := shaper.RegisterFair(reg); err != nil {
+		t.Fatalf("shaper.RegisterFair: %v", err)
+	}
+	pool := pkt.NewPool(128)
+	constructed := make([]queue.Discipline, 0, 2)
+	for i := 0; i < 2; i++ {
+		qc := cfg.Queues[i]
+		q, err := reg.New(queue.Config{Kind: qc.Kind, Limit: qc.Limit, Raw: qc.Raw, Pool: pool})
+		if err != nil {
+			t.Fatalf("registry New(queues[%d]): %v", i, err)
+		}
+		if _, ok := q.(*shaper.Fair); !ok {
+			t.Fatalf("queue %d constructed %T, want *shaper.Fair", i, q)
+		}
+		if _, ok := q.(queue.BatchDequeuer); !ok {
+			t.Fatalf("queue %d (%T) does not implement BatchDequeuer", i, q)
+		}
+		constructed = append(constructed, q)
+	}
+	if _, err := reg.New(queue.Config{Kind: cfg.Queues[2].Kind, Raw: cfg.Queues[2].Raw}); !errors.Is(err, queue.ErrInvalidConfig) {
+		t.Fatalf("registry New(invalid fair raw) = %v, want ErrInvalidConfig", err)
+	}
+
+	// DRR: with quantum 2 and 2-byte packets, flows alternate A, B, A, B.
+	fair, q := constructed[0], constructed[0]
+	for i, tc := range []struct {
+		hash uint32
+		want string
+	}{
+		{11, "a1"}, {11, "a2"}, {22, "b1"}, {22, "b2"},
+	} {
+		b := pool.Get()
+		copy(b.B, tc.want)
+		b.Len = len(tc.want)
+		b.Meta.FlowHash = tc.hash
+		if got := q.Enqueue(b, 0); got != queue.ResultQueued {
+			t.Fatalf("Enqueue[%d] = %v, want ResultQueued", i, got)
+		}
+	}
+	for _, want := range []string{"a1", "b1", "a2", "b2"} {
+		b := q.Dequeue(0)
+		if b == nil || string(b.Bytes()) != want {
+			t.Fatalf("Dequeue = %v, want payload %q", b, want)
+		}
+		pool.Put(b)
+	}
+	if got := fair.Stats(); got.Packets != 4 || got.Bytes != 8 || got.Drops != 0 || got.BacklogPackets != 0 {
+		t.Fatalf("fair DRR stats = %+v", got)
+	}
+
+	// Shared bucket pacing: second 29-byte packet waits until 280 ms.
+	q = constructed[1]
+	first := pool.Get()
+	first.Len = 29
+	first.Meta.FlowHash = 1
+	second := pool.Get()
+	second.Len = 29
+	second.Meta.FlowHash = 2
+	if q.Enqueue(first, 0) != queue.ResultQueued || q.Enqueue(second, 0) != queue.ResultQueued {
+		t.Fatal("fair pacing enqueue failed")
+	}
+	if got := q.Dequeue(0); got != first {
+		t.Fatal("first paced packet was throttled despite burst")
+	}
+	if got := q.Dequeue(0); got != nil {
+		t.Fatal("second paced packet passed before refill")
+	}
+	if deadline, ok := q.NextDeadline(0); !ok || deadline != 280_000_000 {
+		t.Fatalf("NextDeadline(0) = (%d, %v), want (280000000, true)", deadline, ok)
+	}
+	if got := q.Dequeue(280_000_000); got != second {
+		t.Fatal("second paced packet did not pass at deadline")
+	}
+	pool.Put(first)
+	pool.Put(second)
+	if got := q.Stats(); got.Packets != 2 || got.Bytes != 58 || got.Drops != 0 || got.BacklogPackets != 0 {
+		t.Fatalf("fair pacing stats = %+v", got)
+	}
+
+	for _, q := range constructed {
+		if err := q.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	if got := pool.Outstanding(); got != 0 {
+		t.Fatalf("pool outstanding after Close = %d, want 0", got)
+	}
+}

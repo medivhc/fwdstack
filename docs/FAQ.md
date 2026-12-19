@@ -20,7 +20,7 @@
   trace 验证，且不声明接口时不需要 root/TUN。
 
 配置本身是有效的。当前可以按 `routes` 转发 IPv4/IPv6 包并处理本地 UDP/ICMP，
-并按配置自动挂载 FIFO 或整形 `shaper` 出口队列；`conntrack`/`nat`/`port_map` 仍未接入 daemon。
+并按配置自动挂载 FIFO、整形 `shaper` 或 flow-fair DRR `fair` 出口队列；`conntrack`/`nat`/`port_map` 仍未接入 daemon。
 
 部署前建议运行：
 
@@ -42,7 +42,8 @@ go run ./cmd/fwdstack -version
 会直接 `panic`。`internal/queue/fifo`（含注册表）已实现，并由 CLI 按
 `queues[]`（权威）或 `ifaces[].queue`（回退）自动构造并挂载到
 `forward.Interface.Queue`；`internal/queue/shaper` 提供 token-bucket 限速
-整形；`tuncake` 运行时仍未实现。
+整形 `shaper` 与按 5 元组 FlowHash 分流的 flow-fair DRR 整形 `fair`；
+`tuncake` 运行时仍未实现。
 
 ### Q3：哪些能力现在可以真正使用？
 
@@ -53,10 +54,11 @@ go run ./cmd/fwdstack -version
 - 数据面生命周期：tracekit 初始化、路由安装、TUN 打开/关闭、信号驱动的优雅退出
 - 基础转发引擎：IPv4/IPv6 解析与分片重组、路由查找、TTL 递减、每接口出口通道与
   可选出队队列、本地 UDP endpoint 投递/回包、ICMP 处理、全部接口并发读循环
-- 出口队列：`internal/queue` 类型注册表、`internal/queue/fifo` 有界 FIFO 与
-  `internal/queue/shaper` token-bucket 整形队列（CLI 按
-  `queues[]`/`ifaces[].queue` 自动挂到 `forward.Interface.Queue`，默认 limit
-  10240，trace 记录 `queue.attach`；`shaper` 用 raw `rate`/`burst`，由
+- 出口队列：`internal/queue` 类型注册表、`internal/queue/fifo` 有界 FIFO、
+  `internal/queue/shaper` token-bucket 整形 `shaper` 与 flow-fair DRR `fair`
+  （CLI 按 `queues[]`/`ifaces[].queue` 自动挂到 `forward.Interface.Queue`，
+  默认 limit 10240，trace 记录 `queue.attach`；`shaper` 用 raw `rate`/`burst`，
+  `fair` 另支持 `flows`/`quantum`/`flow_limit` 并按 `FlowHash` 分流，二者均由
   `NextDeadline` 驱动出口 owner 定时唤醒；`tuncake` 仍为 stub）
 - 本机地址/监听/已终结 TCP 匹配：`internal/hostpath`（已接入 `forward`）
 - 运行计数快照：`internal/stats`（`forward.Snapshot` 聚合接口/全局与子系统计数）；
@@ -83,9 +85,10 @@ fwdstack -config /etc/fwdstack/config.yaml -run-for 5s
 打开 TUN、装配 `forward.Engine`（按路由转发 IPv4/IPv6 包，本地 UDP/ICMP 走
 mux/handler）并等待信号；启动行标记 `forwarding=udp` 与 `queues=N`（成功
 挂载的出口队列数）。当前仍不包含 conntrack/NAT44/portmap；`queues[]` 与
-`ifaces[].queue` 会自动挂载为 FIFO 或 `shaper` 出口队列（`shaper` 需在
-`raw` 中配置 `rate`，可选 `burst`，默认 64 KiB；参数非法会失败），但
-`tuncake` 运行时不可用，会在打开设备前以 `stage=queue` 失败。本地 UDP endpoint 的绑定目前通过库级
+`ifaces[].queue` 会自动挂载为 FIFO、`shaper` 或 `fair` 出口队列（`shaper`/`fair`
+需在 `raw` 中配置 `rate`，可选 `burst`，默认 64 KiB；`fair` 还可配置
+`flows`/`quantum`/`flow_limit`；参数非法会失败），但 `tuncake` 运行时不可用，
+会在打开设备前以 `stage=queue` 失败。本地 UDP endpoint 的绑定目前通过库级
 `daemonOptions.BindUDP`/`udp.Mux.Bind` 提供。
 配置格式、字段和验证规则见 [CONFIG.md](CONFIG.md)。
 

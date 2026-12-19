@@ -5,6 +5,20 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P55 flow-fair DRR 出口整形队列 `fair`：在 `internal/queue/shaper` 新增按
+  `pkt.Buffer.Meta.FlowHash` 分流的 per-flow FIFO + 共享 token bucket 队列
+  （`fair.go`），以 DRR `quantum` 在活跃 flow 间轮转，支持 `flows`（默认 256，
+  上限 4096）、`quantum`（默认 1500，上限 65535）与 `flow_limit`，丢弃原因新增
+  `flow_full`/`flow_table_full`，令牌不足时保留 DRR 状态并由 `NextDeadline`
+  给出精确重填时间，`Close` 排空全部 flow 并归还池，实现 `BatchDequeuer` 与
+  `RegisterFair` 工厂；`forward.Engine.Ingest`/`Send` 以无分配 FNV-1a 对
+  IPv4/IPv6 5 元组（TCP/UDP 端口、ICMP/ICMPv6 type/code/id）标注 `FlowHash`；
+  `config` 接受 `fair` kind，CLI 注册并自动挂载 `fair`（非法参数在打开设备前
+  以 `stage=queue` 失败）；新增 `fair_test.go`、`forward` FlowHash 与虚时钟
+  `fair` deadline 集成测试、配置→registry 契约与 CLI 挂载/失败测试，并同步
+  README、CONFIG、DESIGN、FAQ、TRACE、DEPLOYMENT、RELEASE、api-contract、
+  xplat-smoke、示例配置、文档索引与 CONTRACT-MATRIX §3.26。
+
 - P54 本机 TCP 完整流、IPv6 本地/错误边界与 CLI IPv6 契约及基准：新增
   `internal/contracts/p54_boundaries_contract_test.go` 与
   `cmd/fwdstack/ipv6_contract_test.go`，固定本机 TCP 经 `forward.Engine` +

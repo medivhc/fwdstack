@@ -90,6 +90,16 @@ queues:
   #   raw:
   #     rate: 10mbit
   #     burst: 64kb
+  # Flow-fair DRR shaping (shared bucket, per-FlowHash FIFOs, DRR quantum):
+  # - iface: 1
+  #   kind: fair
+  #   limit: 4096
+  #   raw:
+  #     rate: 10mbit
+  #     burst: 128kb
+  #     flows: 256
+  #     quantum: 1500
+  #     flow_limit: 64
 
 port_map:
   - id: local-web
