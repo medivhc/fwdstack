@@ -56,3 +56,36 @@ func BenchmarkFIFOFullDrop(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkFIFODequeueBatch measures one full batch cycle: enqueue 32 packets,
+// move them with a single DequeueBatch call, and return them to the pool. It
+// complements the single-packet enqueue/dequeue and full-drop baselines.
+func BenchmarkFIFODequeueBatch(b *testing.B) {
+	const batch = 32
+	pool := pkt.NewPool(128)
+	q, err := New(queue.Config{Kind: Kind, Limit: 2 * batch, Pool: pool})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer q.Close()
+	out := make([]*pkt.Buffer, batch)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for j := 0; j < batch; j++ {
+			buf := pool.Get()
+			buf.Len = 64
+			if got := q.Enqueue(buf, int64(i)); got != queue.ResultQueued {
+				b.Fatalf("Enqueue[%d] = %v, want ResultQueued", j, got)
+			}
+		}
+		n := q.DequeueBatch(out[:0], batch, int64(i))
+		if n != batch {
+			b.Fatalf("DequeueBatch = %d, want %d", n, batch)
+		}
+		for _, buf := range out {
+			pool.Put(buf)
+		}
+	}
+}

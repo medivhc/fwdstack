@@ -57,7 +57,9 @@
 > P47 在当前 main（`a22e600`）上把这一 P45 基线补记到 §36。
 > P48 在 `085a960` 上新增 `internal/config` 的 `BenchmarkWrite` 控制面基线
 > （`config.Write` / `-print-config`，3×5 中位数 131,663 ns/op、167,424 B/op、
-> 555 allocs/op），见 §37；相关报告与入口顺延为 §38。
+> 555 allocs/op），见 §37；P49 在 `5f2b16c` 上记录 `internal/queue/fifo` 的
+> 3 项 3×5 基线（单包入出队 115.3 ns/op、满队列丢弃 118.5 ns/op、32 包批量
+> 周期 4,230 ns/op），见 §38；相关报告与入口顺延为 §39。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4401,7 +4403,60 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/config -run '^$' \
   分配跨过 555 次或 B/op 明显变化，应先查 YAML 编码依赖或配置结构变化，而不
   是共享机负载。
 
-## 38. 相关报告与入口
+## 38. P49 FIFO 出口队列基准与配置队列契约（2026-12-19）
+
+> P49（分支 `p49-par-contract`，基于 `origin/main@5f2b16c`）为
+> `internal/queue/fifo` 的既有两项基准与新增 `BenchmarkFIFODequeueBatch`
+> 记录 3×5 基线，不改生产代码、数据面基准或门禁参考值。同一提交补配置
+> `queues[]` → FIFO 注册表跨包契约，见 `docs/CONTRACT-MATRIX.md` §3.19，并把
+> P48 FIFO 队列小节从重复的 §3.17 校正为 §3.18。
+
+### 38.1 方法与用例
+
+| 基准 | 覆盖路径 |
+|---|---|
+| `BenchmarkFIFOEnqueueDequeue` | 每次迭代 `pkt.Pool.Get` → `Enqueue` → `Dequeue` → `Pool.Put`；队列 `Limit=10240`、64 B payload |
+| `BenchmarkFIFOFullDrop` | `Limit=1` 已满队列，每次 `Enqueue` 丢新包返回 `ResultDropped` 并归还池；64 B payload |
+| `BenchmarkFIFODequeueBatch` | 每次迭代入队 32 个 64 B 包、单次 `DequeueBatch(out[:0], 32)`、再归还 32 个包；`Limit=64` |
+
+所有数字包含 `pkt.Pool.Get/Put`（每个包各 1 次）与测试内断言，不含队列构造与
+ring 分配（在 `ResetTimer` 前完成）；基准没有 `SetBytes`，因此不列 MB/s。命令
+（固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/fifo -run '^$' \
+  -bench '^BenchmarkFIFO' -benchmem -benchtime=2s -count=5
+```
+
+采集窗口为共享开发机（起始 loadavg 约 5.9），ns/op 仅作粗略基线；15 个样本的
+B/op 与 allocs/op 完全一致。
+
+### 38.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkFIFOEnqueueDequeue` | 116.1 | 114.9 | 115.4 | **115.3 ns/op** | 112.4–123.8 | 104 | 2 |
+| `BenchmarkFIFOFullDrop` | 117.6 | 118.6 | 119.4 | **118.5 ns/op** | 117.0–121.6 | 104 | 2 |
+| `BenchmarkFIFODequeueBatch` | 4,195 | 4,409 | 4,204 | **4,230 ns/op** | 4,135–6,083 | 3,329 | 64 |
+
+单包路径约 115–119 ns/op；`BenchmarkFIFODequeueBatch` 每轮 32 包，摊合约
+132 ns/包（4,230/32），接近单包入出队，差异主要来自 32 次 `Enqueue` 循环与
+批量接口调用；其 64 allocs/op 即每包 2 次，与单包基准相同。第 2 轮受一个
+6,083 ns 单样本影响中位数 4,409 ns，比合并中位数高约 4.2%，分配不变。
+
+### 38.3 判读与边界
+
+- 三项都是包级基准，尚未经过 `forward` 队列挂载（`forward` 仍未创建或驱动
+  队列），不能代表完整出口路径或真实 TUN 写背压。
+- `BenchmarkFIFOFullDrop` 衡量满队列拒绝/归还路径；队列满时丢新包、旧包保留
+  由 §3.18 与 §3.19 的契约测试固定，不把 drop 延迟写入门禁。
+- `BenchmarkFIFODequeueBatch` 是“32 次入队 + 单次批量出队”的全周期，不是纯
+  `DequeueBatch` 微基准；后续若 `forward` 采用批量接口，应先补纯 dequeue 对照
+  再决定门禁预算。
+- 本轮不修改 `internal/config` 或 `bench/` 性能门禁；复跑时保持 `GOMAXPROCS=1`、
+  CPU 亲和性与 `-benchtime=2s -count=5`，并先看 allocs/op 是否仍为 2 与 64。
+
+## 39. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
