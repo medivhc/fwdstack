@@ -2229,3 +2229,26 @@ W-15 先 FIFO 基线，再挂 tun-cake。每步都保持 `go build ./...` 与确
 
 *本文为 W-01 设计评审稿。实现中出现与本文不一致的行为，必须在 PR/进度中说明，
 并由协调者决定是修订设计还是修订实现。*
+
+---
+
+## 附录 C：P59 shaper 阈值 ECN 标记补充（2026-12-20）
+
+`internal/queue/shaper` 的 token-bucket FIFO 整形队列 `shaper` 在 P59 增加可选
+raw 参数 `ecn_threshold`（整数 `0..limit`，默认 0 关闭）。它与 P57 `prio`、
+P58 `fair` 复用共享 `markECN`（`internal/queue/shaper/ecn.go`），但调度语义保持
+最简单的 FIFO：
+
+- `New` 校验 `ecn_threshold` 为 `0..limit` 的整数，未知/重复/空 raw 键、缺
+  非法 `rate`/`burst` 仍返回 `ErrInvalidConfig`；CLI 启动时在打开设备前以
+  `stage=queue` 失败退出 1，不写 `iface.open`/`queue.attach`。
+- `Dequeue` 先按原逻辑重填共享令牌；令牌不足仍返回 nil 且不标记、不计数。
+  令牌足够后、弹出队头前判断 `ecn_threshold > 0 && s.count >= ecn_threshold`
+  （`s.count` 包含即将出队的包）。命中时仅对 ECT(0)=2/ECT(1)=1 报文调用
+  `markECN` 改写为 CE=3：IPv4 更新 TOS 低 2 位、`Meta.ECN` 并重算首部校验和，
+  IPv6 更新 traffic class ECN 位与 `Meta.ECN`，DSCP 保持；Not-ECT、已 CE 与
+  畸形包保持原样。实际转换计入 `Shaper.Stats().ECNMarks` 并透出到
+  `forward` 队列快照与 `stats.Collector`。
+- 默认 `ecn_threshold=0` 时行为与 P54/P55 完全一致；FIFO 顺序、`NextDeadline`
+  精确 deadline、超桶/满队列/nil/关闭丢弃原因与 `Close` 排空回收不变。
+  `shaper` 仍不做 AQM 丢弃，也未引入多队列或 tun-cake 语义。

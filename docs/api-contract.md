@@ -197,3 +197,13 @@ E08 之外另有失败/清理边界契约（P47，`go test ./cmd/fwdstack -run
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.16；trace 内存/降级回退与路由
 字段映射契约（P48，同一测试入口）记录在 §3.17。新增或修改数据面用例
 不改变本文 §1 的 29 个 API 端点，但必须同步契约矩阵与本表计数。
+
+## 12. P59 数据面补充
+
+P59 起 CLI 对 `kind: shaper` 队列额外接受可选 raw `ecn_threshold`（整数
+`0..limit`，默认 0 关闭），用于成功出队前的阈值 ECN 标记；字段合法且运行时
+构造成功时 `queue.attach(kind=shaper)` 与既有启动行 `queues=N` 语义不变，
+非法值（负数、非整数、超 `limit`）仍在打开设备前以退出码 1/`stage=queue`
+失败且不产生 `iface.open`/`queue.attach`。本文 §1 的 29 个 CLI 端点与
+§10 的 10 个库级端点定义不变；详细跨包契约见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。

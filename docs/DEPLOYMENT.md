@@ -363,3 +363,14 @@ GOMAXPROCS=1 taskset -c 19 \
 
 故障现象与排查步骤见 [FAQ.md](FAQ.md)。混沌演练、降级动作和 staging 故障注入
 步骤见 [CHAOS.md](CHAOS.md)，发布签收见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。
+
+## 9. P59 补充：`shaper` 阈值 ECN 参数
+
+P59 起部署配置中的 `kind: shaper` 队列可在 `raw` 中追加可选
+`ecn_threshold`（整数 `0..limit`，默认 0 关闭），用于在共享令牌足够且成功
+出队前按队列包数阈值把 ECT(0)/ECT(1) 标为 CE 并计入 `ECNMarks`；FIFO 顺序、
+token bucket 限速、`NextDeadline`、丢弃原因与关闭回收不变，`shaper` 仍不做
+AQM 丢弃。启动前会校验该参数：负数、非整数或超过 `limit` 时在打开 TUN 设备前
+以退出码 1、`stage=queue` 失败，不写 `iface.open`/`queue.attach` 并刷新
+`trace.stop`。配置示例与字段说明见 [CONFIG.md](CONFIG.md) §8，契约测试见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。

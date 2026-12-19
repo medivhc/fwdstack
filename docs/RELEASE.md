@@ -283,3 +283,13 @@ P7 GA 的完整签收表见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。发布前至少
 - [ ] `./scripts/release.sh` 解包 smoke test 通过。
 - [ ] `sha256sum -c` 通过。
 - [ ] 只推送目标分支，不直接改 `main`。
+
+## 9. P59 队列能力补充
+
+P59 起 `internal/queue/shaper` 的 token-bucket 整形队列 `shaper` 支持可选
+`ecn_threshold` 阈值 ECN 标记：成功出队且排队包数达标时把 ECT(0)/ECT(1)
+改写为 CE、同步 `Meta.ECN` 与 IPv4 校验和/IPv6 ECN 位并透出 `ECNMarks`，
+`shaper` 仍不做 AQM 丢弃、FIFO/限速/deadline/关闭行为不变；CLI 会在打开设备
+前校验该参数并以 `stage=queue` 拒绝非法值。`prio`/`fair` 的阈值 ECN 能力与
+`tun-cake` 仍为 stub 的边界不变。详见 [CONFIG.md](CONFIG.md) §8 与
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。

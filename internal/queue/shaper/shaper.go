@@ -51,10 +51,12 @@ type Shaper struct {
 	lastRefill int64
 	refillRem  uint64
 
+	ecnThreshold int
 	backlogBytes int
 	packets      uint64
 	bytes        uint64
 	drops        uint64
+	ecnMarks     uint64
 	reasons      map[string]uint64
 }
 
@@ -65,13 +67,17 @@ var (
 
 // New returns a bounded shaping FIFO. Raw accepts:
 //
-//	rate  - required link rate in bits/s, integer with optional suffix
-//	        (bit/s, bps, kbit, mbit, gbit, kbps, mbps, gbps, or k/m/g)
-//	burst - optional token-bucket depth in bytes, integer with optional
-//	        suffix (b, kb/kib, mb/mib, gb/gib; binary multiples)
+//	rate          - required link rate in bits/s, integer with optional suffix
+//	                (bit/s, bps, kbit, mbit, gbit, kbps, mbps, gbps, or k/m/g)
+//	burst         - optional token-bucket depth in bytes, integer with optional
+//	                suffix (b, kb/kib, mb/mib, gb/gib; binary multiples)
+//	ecn_threshold - optional queued-packet threshold, 0..limit (default 0,
+//	                disabled). When > 0 and the queue holds at least this many
+//	                packets before a successful dequeue, ECT(0)/ECT(1)
+//	                packets are marked CE.
 //
-// Unknown parameters, missing/invalid rate and invalid burst are rejected with
-// queue.ErrInvalidConfig.
+// Unknown parameters, missing/invalid rate and invalid burst or threshold are
+// rejected with queue.ErrInvalidConfig.
 func New(cfg queue.Config) (*Shaper, error) {
 	limit := cfg.Limit
 	if limit == 0 {
@@ -90,10 +96,10 @@ func New(cfg queue.Config) (*Shaper, error) {
 			return nil, fmt.Errorf("%w: shaper duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst":
+		case "rate", "burst", "ecn_threshold":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: shaper unknown raw parameter %q (want rate or burst)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: shaper unknown raw parameter %q (want rate, burst or ecn_threshold)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -111,14 +117,22 @@ func New(cfg queue.Config) (*Shaper, error) {
 			return nil, fmt.Errorf("%w: shaper burst: %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	ecnThreshold := 0
+	if raw, ok := params["ecn_threshold"]; ok {
+		ecnThreshold, err = parseRawInt(raw, "ecn_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: shaper %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Shaper{
-		limit:     limit,
-		pool:      cfg.Pool,
-		ring:      make([]*pkt.Buffer, limit),
-		rateBits:  rateBits,
-		maxTokens: maxTokens,
-		tokens:    maxTokens,
+		limit:        limit,
+		pool:         cfg.Pool,
+		ring:         make([]*pkt.Buffer, limit),
+		rateBits:     rateBits,
+		maxTokens:    maxTokens,
+		tokens:       maxTokens,
+		ecnThreshold: ecnThreshold,
 	}, nil
 }
 
@@ -164,6 +178,9 @@ func (s *Shaper) Dequeue(now int64) *pkt.Buffer {
 		return nil
 	}
 	s.tokens -= milliBits(b.Len)
+	if s.ecnThreshold > 0 && s.count >= s.ecnThreshold && markECN(b) {
+		s.ecnMarks++
+	}
 	s.ring[s.head] = nil
 	s.head = (s.head + 1) % s.limit
 	s.count--
@@ -200,6 +217,7 @@ func (s *Shaper) Stats() queue.Stats {
 		Packets:        s.packets,
 		Bytes:          s.bytes,
 		Drops:          s.drops,
+		ECNMarks:       s.ecnMarks,
 		BacklogPackets: s.count,
 		BacklogBytes:   s.backlogBytes,
 	}

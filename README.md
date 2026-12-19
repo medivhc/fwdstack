@@ -829,3 +829,17 @@ docs/                      设计与使用文档
 - 数据面改动请附基准前后对比，具体方法见
   [docs/benchmarks.md](docs/benchmarks.md)。
 - 提交信息带工作项前缀（如 `W-xx`/`Pxx`），只推自己的分支，不直接改 `main`。
+
+## P59 更新：`shaper` 阈值 ECN 标记（2026-12-20）
+
+> 本节为追加补充，覆盖前文“`shaper` 不含 ECN 标记”的旧描述。P59 起
+> `kind: shaper` 的 `raw` 新增可选 `ecn_threshold`（整数 `0..limit`，默认 0
+> 关闭）：`Dequeue` 在令牌足够支付队头包后，若队列当前包数（含即将出队的包）
+> 达到阈值，将 ECT(0)/ECT(1) 标为 CE 并同步 `Meta.ECN`、重算 IPv4 首部校验和
+> 或改写 IPv6 traffic class ECN 位（DSCP 保持），实际转换计入 `ECNMarks` 与
+> 队列快照；Not-ECT/已 CE/畸形包、令牌不足阻塞路径与阈值 0 均不标记。
+> `prio`/`fair` 的既有阈值 ECN 能力不变，`shaper` 仍不做 AQM 丢弃、FIFO 顺序
+> 与 `NextDeadline`/丢弃原因/`Close` 语义不变；CLI 启动前校验该参数并在非法时
+> 以 `stage=queue` 失败。详见 [docs/CONFIG.md](docs/CONFIG.md) §8、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 C 与
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) 末尾 P59 续记。

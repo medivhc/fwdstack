@@ -212,6 +212,7 @@ queues:
     raw:
       rate: 8mbit
       burst: 64kb
+      ecn_threshold: 4
 `)
 
 	signals := make(chan os.Signal, 1)
@@ -272,6 +273,9 @@ func TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
 	}{
 		{"missing rate", "", "rate"},
 		{"bad rate", "    raw:\n      rate: fast\n", "invalid rate"},
+		{"negative ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: -1\n", "ecn_threshold"},
+		{"non-integer ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: half\n", "ecn_threshold"},
+		{"ecn threshold above limit", "    raw:\n      rate: 8mbit\n      ecn_threshold: 20000\n", "ecn_threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

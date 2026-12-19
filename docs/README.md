@@ -120,3 +120,13 @@ sudo ./scripts/e2e-product.sh
 - 相对链接必须能在 GitHub 与本地 Markdown 预览中打开；不要引用未提交的
   `out/`、`dist/` 产物作为唯一证据。
 - 文档与实现冲突时以源码和可执行测试为准，并在 issue/PR 中指出文件和行号。
+
+## 7. P59 增补
+
+P59 为 `shaper` 增加可选 `raw.ecn_threshold`（`0..limit`，默认 0 关闭）阈值
+ECN 标记：与 `prio`/`fair` 复用 `markECN`，仅成功出队且排队包数达标时把
+ECT(0)/ECT(1) 改写为 CE、同步 `Meta.ECN` 与 IPv4 校验和/IPv6 ECN 位并计入
+`ECNMarks`；阻塞、默认关闭、Not-ECT/已 CE/畸形包不标记，FIFO/桶/deadline/
+丢弃/关闭语义不变。配置说明见 [CONFIG.md](CONFIG.md) §8，设计见
+[DESIGN.md](DESIGN.md) 附录 C，跨包与 CLI 契约见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。

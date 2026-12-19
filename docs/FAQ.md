@@ -394,3 +394,16 @@ Windows（Wintun）和 Android（VpnService fd）已支持数据面收发；Linu
 
 以源码为准，并在 issue/PR 中指出具体文件和行号。本文档只描述当前 P8
 可验证的行为；规划中的 CLI/配置格式会明确标注“未实现”。
+
+## 9. P59 补充
+
+### Q35：`shaper` 支持 ECN 阈值标记吗？
+
+P59 起支持。`kind: shaper` 的 `raw` 可设置可选 `ecn_threshold`（整数
+`0..limit`，默认 0 关闭）；令牌足够且成功出队前，若队列包数（含即将出队的包）
+达到阈值，ECT(0)=2/ECT(1)=1 会被标为 CE=3，同步 `Meta.ECN`，IPv4 重算首部
+校验和、IPv6 改写 traffic class ECN 位，DSCP 保持；实际转换计入 `ECNMarks`。
+Not-ECT/已 CE/畸形包、令牌不足返回 nil 的路径及阈值 0 都不标记；`shaper`
+仍不做 AQM 丢弃，也不改变 FIFO、`NextDeadline`、丢弃原因与 `Close` 排空。
+非法阈值（负数、非整数、超 `limit`）会在打开设备前以 `stage=queue` 启动失败。
+详见 [CONFIG.md](CONFIG.md) §8 与 [DESIGN.md](DESIGN.md) 附录 C。

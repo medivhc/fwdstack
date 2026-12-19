@@ -1127,3 +1127,89 @@ func TestRunEgressLoopHonorsShaperDeadline(t *testing.T) {
 		t.Fatal("Run did not return after cancellation")
 	}
 }
+
+func TestForwardShaperQueueMarksECTOnCongestion(t *testing.T) {
+	pool := pkt.NewPool(128)
+	shaped, err := shaper.New(queue.Config{
+		Kind:  shaper.Kind,
+		Limit: 8,
+		Pool:  pool,
+		Raw: map[string]string{
+			"rate":          "100gbit",
+			"burst":         "1mb",
+			"ecn_threshold": "1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("shaper.New: %v", err)
+	}
+
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Pool: pool, Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Queue: shaped, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	setClass := func(raw []byte, dscp, ecn uint8) []byte {
+		t.Helper()
+		raw[1] = dscp<<2 | ecn
+		ip.UpdateChecksum(raw, ip.Info{Version: ip.V4, IHL: 20})
+		return raw
+	}
+	ingested := setClass(mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("high")), 46, 2)
+	ect1 := setClass(mustUDPPacket(t, "10.0.0.2:40001", "10.0.1.2:5353", []byte("send")), 34, 1)
+	notECT := setClass(mustUDPPacket(t, "10.0.0.2:40002", "10.0.1.2:5353", []byte("non")), 46, 0)
+	if v := e.Ingest(0, packetBuffer(ingested), 10); v != VerdictForward {
+		t.Fatalf("Ingest verdict = %v, want VerdictForward", v)
+	}
+	if err := e.Send(packetBuffer(ect1), 11); err != nil {
+		t.Fatalf("Send ECT(1): %v", err)
+	}
+	if err := e.Send(packetBuffer(notECT), 12); err != nil {
+		t.Fatalf("Send Not-ECT: %v", err)
+	}
+
+	writes := outDev.written()
+	if len(writes) != 3 {
+		t.Fatalf("egress writes = %d, want 3", len(writes))
+	}
+	for i, tc := range []struct {
+		dscp uint8
+		ecn  uint8
+	}{
+		{46, 3}, {34, 3}, {46, 0},
+	} {
+		info, err := ip.Parse(writes[i])
+		if err != nil {
+			t.Fatalf("Parse egress[%d]: %v", i, err)
+		}
+		if !ip.ValidateChecksum(writes[i], info) {
+			t.Fatalf("egress[%d] IPv4 checksum invalid after ECN marking", i)
+		}
+		if info.DSCP != tc.dscp || info.ECN != tc.ecn {
+			t.Fatalf("egress[%d] DSCP/ECN = %d/%d, want %d/%d", i, info.DSCP, info.ECN, tc.dscp, tc.ecn)
+		}
+	}
+	st := shaped.Stats()
+	if st.Packets != 3 || st.ECNMarks != 2 || st.Drops != 0 || st.BacklogPackets != 0 {
+		t.Fatalf("shaper stats = %+v, want 3 packets, 2 ECN marks", st)
+	}
+	if snap := e.Snapshot(); snap.Queues[1].ECNMarks != 2 {
+		t.Fatalf("snapshot queue[1] ECNMarks = %d, want 2", snap.Queues[1].ECNMarks)
+	}
+	if got := pool.Outstanding(); got != 0 {
+		t.Fatalf("pool outstanding = %d, want 0", got)
+	}
+}

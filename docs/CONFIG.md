@@ -389,3 +389,31 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 配置契约由 `internal/config/contract_test.go` 和
 `cmd/fwdstack/cli_contract_test.go` 固定；本轮审查发现的边界问题与修复记录见
 [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md)。
+
+## 8. P59 补充：`shaper` 的 `ecn_threshold`
+
+P59 起 `kind: shaper` 的 `raw` 新增可选参数：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `ecn_threshold` | 否 | 排队包数阈值，整数 `0..limit`，默认 0（关闭）；`>0` 时 `Dequeue` 在令牌足够支付队头包后、弹出前若队列当前包数 `>= ecn_threshold`（含即将出队的包），将 ECT(0)=2/ECT(1)=1 报文标为 CE=3，同步 `Meta.ECN`，IPv4 重算首部校验和、IPv6 改写 traffic class ECN 位，DSCP 保持；Not-ECT/已 CE/畸形包不改写，实际转换计入 `ECNMarks` |
+
+建议在 `raw` 中与其他 shaper 参数一起配置，例如：
+
+```yaml
+queues:
+  - iface: 1
+    kind: shaper
+    limit: 8
+    raw:
+      rate: 800
+      burst: 35b
+      ecn_threshold: 2
+```
+
+校验与边界：`ecn_threshold` 负数、非整数或超过 `limit` 会在打开设备前以
+`stage=queue` 失败退出 1；令牌不足返回 nil 时不标记也不计数；阈值 0 关闭时
+行为与旧版一致。`shaper` 仍不做 AQM 丢弃，FIFO 顺序、token bucket
+`NextDeadline`、丢弃原因与 `Close` 排空回收保持不变。详见
+[DESIGN.md](DESIGN.md) 附录 C 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
+末尾 P59 续记。

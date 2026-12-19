@@ -150,3 +150,13 @@ go test ./cmd/fwdstack -run '^TestContractDataplaneRouteFieldMapping$' -count=1 
   `route.add` 的 `ifindex`，并保留 `metric` 与可选 `gateway` 字段。
 
 完整矩阵记录见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.17。
+
+## P59 补充：`shaper` 的 `ecn_threshold` 启动边界
+
+P59 起 CLI 启动校验 `kind: shaper` 的可选 raw `ecn_threshold`（整数
+`0..limit`）。非法值（负数、非整数或超 `limit`）会在打开设备前以
+`dataplane.start.error(stage=queue)`、`dataplane.stop` 与 `trace.stop` 落盘并
+退出 1，不产生 `iface.open` 或 `queue.attach`；合法挂载仍写
+`queue.attach(kind=shaper)`。详细字段与数据面语义见
+[CONFIG.md](CONFIG.md) §8 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾
+P59 续记。

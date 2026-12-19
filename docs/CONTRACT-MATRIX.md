@@ -1336,3 +1336,46 @@ git diff --check
 - `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环，P53 固定 `hostpath`+native 经 `forward` 的本地 TCP 拦截/转发/坏校验和拒绝边界（§3.25），P54 固定库级完整本地 TCP 流（§3.27）与 `shaper` 整形/egress deadline 调度（§3.26），P55 补齐 `shaper` 跨包与 CLI 实路径（§3.28）并固定 `fair` 流公平 DRR 队列/CLI 挂载（§3.29），P56 补齐 `fair` 跨包与 CLI DRR 实路径（§3.30），P57 恢复并补齐 `prio` 跨包与 CLI 严格优先级实路径（§3.31/§3.32），P58 补齐 `fair` 阈值 ECN 标记的包级/`forward`/CLI 参数校验边界（§3.33）；但 CLI 数据面仍只装配 `forwarding=udp`（未接 TCP 终结），portmap 运行路径也未接入。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。
+
+## 5. P59 续记：shaper 阈值 ECN 标记（§3.34，2026-12-20）
+
+分支 `p59-next`，基于 `origin/main@850767c`（P58 `fair` 阈值 ECN 契约合并后）。
+本轮在 P57 `prio`、P58 `fair` 阈值 ECN 标记基础上，把共享 `markECN`
+（`internal/queue/shaper/ecn.go`）接入最基础的 token-bucket 整形队列
+`shaper`：`Shaper` 新增可选 raw 参数 `ecn_threshold`，为整数 `0..limit`，
+默认 0 关闭；`Dequeue` 在共享令牌足够支付队头包后、弹出队头前判断
+`s.ecnThreshold > 0 && s.count >= s.ecnThreshold`（计数包含即将出队的包），
+命中且报文为 ECT(0)=2/ECT(1)=1 时改写为 CE=3，同步 `Meta.ECN` 并重算 IPv4
+首部校验和或改写 IPv6 traffic class ECN 位，DSCP 保持。仅实际转换使
+`Shaper.Stats().ECNMarks` 与转发队列快照 `ECNMarks` 加一；令牌不足返回 nil、
+默认阈值 0、Not-ECT、已 CE 与畸形包均不标记不计数；FIFO 顺序、token bucket
+精确 `NextDeadline`、丢弃原因（`queue_full`/`exceeds_burst`/`nil_buffer`/
+`closed`）与 `Close` 排空回收保持不变，`shaper` 仍不做 AQM 丢弃。`New` 校验
+`ecn_threshold` 为 `0..limit` 整数，CLI 与注册表在打开设备前以
+`stage=queue` 拒绝非法值。
+
+| 契约测试 | 固定行为 |
+|---|---|
+| `TestNewShaperECNThresholdValidation` | 默认阈值 0、合法值 4 与上界 `limit=8` 解析到 `Shaper.ecnThreshold`；负数、超 `limit`、非整数与空值均返回 `ErrInvalidConfig`；`shaper.Register` 构造 `*Shaper` 并透传/拒绝阈值 |
+| `TestShaperECNThresholdMarkingIPv4AndIPv6` | 阈值 3 下 3 包 FIFO：首包出队时 `count=3` 由 ECT(0) 标为 CE 并保持 DSCP 10、更新 `Meta.ECN=3` 与 IPv4 校验和，后两包低于阈值保持原 ECN；`ECNMarks=1`；阈值 0 同形包不变且 0 marks；阈值 1 下 Not-ECT/已 CE 保持不变，ECT(0)/ECT(1) 标 CE 计 2 marks；IPv6 ECT(1) 保持 DSCP 46 标 CE，单字节畸形包原样出队不改 `Meta.ECN`、不计数 |
+| `TestShaperECNThresholdBlockedAndDeadline` | 800 bits/s、30 B 桶、阈值 1、29 B 报文：首包 Not-ECT 立即出队不改写；第二包令牌不足 `Dequeue(0)` 返回 nil 且不标记不计数，`NextDeadline(0)=280000000`，279,999,999 ns 仍 nil，280,000,000 ns 成功出队时才把 ECT(0) 标为 CE；`ECNMarks=1` |
+| `TestForwardShaperQueueMarksECTOnCongestion` | `forward.Engine` 挂载 `shaper.New`（`ecn_threshold=1`）：`Ingest` 与 `Send` 三包经真实转发路径出队，IPv4 ECT(0)→CE、ECT(1)→CE 且 DSCP 保持 46/34，IPv4 首部校验和有效，Not-ECT 保持 0；`shaper.Stats()` 为 3 包/0 drop/0 backlog/`ECNMarks=2`，`Snapshot().Queues[1].ECNMarks=2`，池无泄漏 |
+| `TestContractShaperECNThresholdForwardRunAndStats` | `config.Parse` 解析 `queues[1]` `kind=shaper`/`limit=4`/`rate=800`/`burst=35b`/`ecn_threshold=2` → `shaper.Register` 注册表构造 `*shaper.Shaper` 且实现 `BatchDequeuer` → `forward.New`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；首包 ECT(0) 在 `count=1 < 2` 时立即写出不变；4 个 FIFO 排队包（a01 ECT(0) DSCP 10、b01 Not-ECT、c01 ECT(1) DSCP 34、d01 ECT(1) DSCP 34）在虚拟 deadline 270 ms 后首包写出、其后每 310 ms 一包（每个 deadline 前 1 ns 不写、到达写 1 包），仅 a01（count 4）与 c01（count 2）标 CE，b01/d01 保持；写出 TTL=63、DSCP/ECN、IPv4/UDP 校验和与 payload/端口保持；`shaper`/collector/engine 快照均为 5 包/155 B/0 drop/2 ECN marks，取消并 `Close` 后 backlog 0、`pool.Outstanding()==0` |
+| `TestContractDataplaneShaperECNThresholdMarking` | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`；tun1 挂载 `kind=shaper`/`limit=8`/`rate=800`/`burst=35b`/`ecn_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=shaper,limit=8)` 且 stdout 含 `queues=1`；tun0 注入首包 31 B ECT(0) 立即由 tun1 写出不变，随后四包 FIFO 入队，首个延迟包经真实 egress timer 至少等 180 ms（理论 270 ms）后写出，输出顺序 i01/a01/b01/c01/d01，a01 与 c01 在阈值内标 CE、b01 与 d01 不标；5 包均 31 B、TTL=63、IPv4/UDP 校验和与 payload/端口保持，tun0 无写；SIGTERM 退出 0、stderr 空、两设备关闭 |
+| CLI 配置 → shaper 队列挂载 | `TestRunDataplaneMountsShaperQueue` 在 shaper raw 中加入 `ecn_threshold: 4` 并验证挂载成功；`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen` 覆盖 `ecn_threshold` 负值、非整数与超 `limit`，均在打开设备前以 `exit 1`/`stage=queue` 失败且无 `iface.open`/`queue.attach` |
+
+复验命令：
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./internal/queue/shaper ./internal/forward ./internal/contracts ./cmd/fwdstack -count=1 -race
+go test ./... -count=1 -p 1
+go run ./cmd/fwdstack -config examples/fwdstack.yaml -check-config
+git diff --check
+```
+
+结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与 `git diff --check`
+通过；目标 4 包 `-race` 全 PASS；`go test ./... -count=1 -p 1` 全包 PASS；
+示例配置 `-check-config` 输出 `fwdstack: configuration OK`。
