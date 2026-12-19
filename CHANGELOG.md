@@ -5,6 +5,33 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P60 shaper/fair/prio AQM 早丢弃阈值：`internal/queue` 新增
+  `ResultAQMDropped`，`shaper`/`prio` 新增可选 raw `drop_threshold`，`fair`
+  新增共享 `drop_threshold` 与既有 flow 的 `flow_drop_threshold`，均为整数
+  `0..limit`、默认 0 关闭。`Enqueue` 在关闭/空包/`queue_full`/`exceeds_burst`
+  硬检查之后，若当前排队包数 `>=` 阈值则消费并归还新包、记 `aqm_drop` 原因并
+  返回 `ResultAQMDropped`；阈值等于 `limit` 与硬上限仍保留原
+  `ResultDropped`/既有原因及 accepted 统计，`fair` 共享阈值先于 flow 创建、
+  per-flow 阈值仅对既有 flow 且在 `flow_limit` 之后生效，`prio` 对高低优先级
+  同样执行，`shaper` 被 AQM 丢弃包不进入 ECN 标记，FIFO/DRR/严格优先级/
+  `NextDeadline`/`Close` 排空回收不变。`forward` 新增 `ErrAQMDropped` 与统一
+  `recordQueueDrop`，将 `ResultAQMDropped` 映射为既有 `DropAQM`（trace
+  `forward.drop` 的 `reason="aqm"`），`Ingest` 返回 `VerdictDrop`、直连
+  `emitEgress`/`Send`/`SendUDP` 返回 `ErrAQMDropped`（硬丢弃仍
+  `ErrEgressFull`），`Run` egress owner 的入队拒绝与关闭排空拒绝也记录一次
+  forward 全局/接口 drop，队列 `Drops`/`Reason["aqm_drop"]` 与 forward 各计
+  一次不双计；CLI 打开设备前校验非法阈值并以 `stage=queue` 退出 1。新增
+  `internal/queue/shaper/aqm_test.go`（校验/早丢弃/硬上限/ECN 交互/fair
+  双阈值/prio 严格优先级）、`internal/forward/aqm_test.go`（直连
+  `Ingest`/`Send` 与虚拟时钟 `Run`/deadline/trace）、
+  `internal/contracts/p60_aqm_contract_test.go`（三类队列配置→注册表→
+  `forward.Engine.Run`→stats）与 `cmd/fwdstack/aqm_contract_test.go`（三类
+  CLI 真实 timer 数据面/trace），并扩充 `cmd/fwdstack/queue_wiring_test.go`
+  合法挂载与非法 raw（负数/非整数/超 limit）用例；同步 CHANGELOG、README、
+  docs/README、CONFIG/ DESIGN/ CONTRACT-MATRIX（追加 §7 P60 续记）/FAQ/
+  DEPLOYMENT/RELEASE/TRACE/api-contract/benchmarks（§53 无新增基准）、
+  examples/fwdstack.yaml 注释示例。未新增依赖，docs 仅追加不重写既有编号。
+
 - P58 fair 阈值 ECN 标记：`internal/queue/shaper` 的 flow-fair DRR 出口队列
   `fair` 新增可选 raw 参数 `ecn_threshold`（共享总排队包数阈值）与
   `flow_ecn_threshold`（DRR 选中 flow 排队包数阈值），均为整数 0..`limit`，

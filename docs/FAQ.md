@@ -407,3 +407,20 @@ Not-ECT/已 CE/畸形包、令牌不足返回 nil 的路径及阈值 0 都不标
 仍不做 AQM 丢弃，也不改变 FIFO、`NextDeadline`、丢弃原因与 `Close` 排空。
 非法阈值（负数、非整数、超 `limit`）会在打开设备前以 `stage=queue` 启动失败。
 详见 [CONFIG.md](CONFIG.md) §8 与 [DESIGN.md](DESIGN.md) 附录 C。
+
+## 10. P60 补充
+
+### Q36：`shaper`/`fair`/`prio` 支持 AQM 早丢弃吗？
+
+P60 起支持按排队包数阈值的尾丢弃：`kind: shaper` 与 `kind: prio` 的 `raw`
+可设置 `drop_threshold`，`kind: fair` 可设置共享 `drop_threshold` 与既有 flow
+的 `flow_drop_threshold`，均为整数 `0..limit`、默认 0 关闭。`Enqueue` 在关闭/
+空包/硬上限/超桶检查之后，若当前排队包数达到阈值，则消费并归还新包、记录
+`aqm_drop` 并返回 `queue.ResultAQMDropped`；硬上限与阈值等于 `limit` 时仍保留
+原来的 `queue_full`/`flow_full`/`flow_table_full`/`exceeds_burst` 丢弃原因。
+`fair` 共享阈值先于 flow 创建、per-flow 阈值只作用于既有 flow 且在
+`flow_limit` 之后；`prio` 对高低优先级同样执行共享阈值。`forward` 将其映射为
+`DropAQM`（`forward.drop` 的 `reason="aqm"`）与 `ErrAQMDropped`，直连
+`Ingest` 仍返回 `VerdictDrop`；FIFO/DRR/严格优先级、`NextDeadline`、ECN 阈值
+标记和关闭排空不变。非法阈值在打开设备前以 `stage=queue` 失败退出 1。详见
+[CONFIG.md](CONFIG.md) §9 与 [DESIGN.md](DESIGN.md) 附录 D。

@@ -293,3 +293,16 @@ P59 起 `internal/queue/shaper` 的 token-bucket 整形队列 `shaper` 支持可
 前校验该参数并以 `stage=queue` 拒绝非法值。`prio`/`fair` 的阈值 ECN 能力与
 `tun-cake` 仍为 stub 的边界不变。详见 [CONFIG.md](CONFIG.md) §8 与
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。
+
+## 10. P60 队列能力补充
+
+P60 起 `internal/queue/shaper` 的 `shaper`/`fair`/`prio` 支持可选阈值 AQM
+早丢弃：`shaper`/`prio` 的 raw `drop_threshold` 与 `fair` 的共享
+`drop_threshold`/既有 flow `flow_drop_threshold`（整数 `0..limit`，默认 0
+关闭）。`Enqueue` 在硬上限/超桶检查后按占用丢弃新包、归还池并记 `aqm_drop`/
+`ResultAQMDropped`；`forward` 映射为 `DropAQM`/`ErrAQMDropped` 并记录既有
+全局/接口 drop 与 `forward.drop(reason="aqm")`，队列与转发各计一次。FIFO/DRR/
+严格优先级、`NextDeadline`、ECN 阈值标记与关闭排空回收不变；CLI 打开设备前
+校验非法阈值并以 `stage=queue` 退出 1。`conntrack`/`nat`/portmap/tun-cake
+stub 边界不变。详见 [CONFIG.md](CONFIG.md) §9 与
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。

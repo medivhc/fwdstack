@@ -160,3 +160,17 @@ P59 起 CLI 启动校验 `kind: shaper` 的可选 raw `ecn_threshold`（整数
 `queue.attach(kind=shaper)`。详细字段与数据面语义见
 [CONFIG.md](CONFIG.md) §8 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾
 P59 续记。
+
+## P60 补充：AQM 早丢弃的 trace 与启动边界
+
+P60 起 CLI 启动校验 `shaper`/`prio` 的 `drop_threshold` 与 `fair` 的
+`drop_threshold`/`flow_drop_threshold`（整数 `0..limit`）；非法值在打开设备前
+以 `dataplane.start.error(stage=queue)`、`dataplane.stop`、`trace.stop` 落盘并
+退出 1，不产生 `iface.open`/`queue.attach`。合法挂载仍写既有
+`queue.attach(kind=...,limit=...)`，启动行 `queues=N` 不变。队列返回
+`ResultAQMDropped` 时 `forward` 记录一次 `forward.drop`，字段为
+`reason="aqm"`、`ifindex` 与 `bytes`；`Run`/egress owner 路径的 `ifindex` 为
+出口 owner 的接口 ID，直连 `Ingest` 为入接口，`Send` 为目标接口。硬丢弃仍为
+`reason="queue_full"`/`flow_full` 等既有队列原因对应路径。详见
+[CONFIG.md](CONFIG.md) §9 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾
+P60 续记。

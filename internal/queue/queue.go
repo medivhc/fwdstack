@@ -21,6 +21,11 @@ const (
 	ResultQueued Result = iota
 	ResultDropped
 	ResultClosed
+	// ResultAQMDropped reports an early drop at a configured AQM
+	// (active queue management) threshold. The packet was consumed and
+	// released exactly like ResultDropped, but the drop is attributable to
+	// queue occupancy rather than the hard packet limit.
+	ResultAQMDropped
 )
 
 // Stats is a queue snapshot.

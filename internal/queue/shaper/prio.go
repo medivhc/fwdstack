@@ -32,13 +32,14 @@ const (
 // FIFO order. Like the FIFO, Shaper and Fair queues it is single-owner and not
 // safe for concurrent use.
 type Prio struct {
-	limit        int
-	pool         *pkt.Pool
-	bands        []prioBand
-	bandOf       [MaxDSCP + 1]int
-	defaultBand  int
-	ecnThreshold int
-	closed       bool
+	limit         int
+	pool          *pkt.Pool
+	bands         []prioBand
+	bandOf        [MaxDSCP + 1]int
+	defaultBand   int
+	ecnThreshold  int
+	dropThreshold int
+	closed        bool
 
 	count        int
 	backlogBytes int
@@ -82,6 +83,12 @@ var (
 //	                holds at least this many packets, dequeued ECT(0)/ECT(1)
 //	                packets are marked CE in the IP header (and IPv4
 //	                checksum) before being returned.
+//	drop_threshold - optional shared early-drop threshold, 0..limit
+//	                (default 0, disabled). When > 0 and the shared queue
+//	                already holds at least this many packets, Enqueue drops
+//	                the new packet with ResultAQMDropped and the aqm_drop
+//	                reason. A threshold equal to limit leaves the hard
+//	                queue_full drop in effect.
 //
 // Unknown parameters, missing/invalid rate and invalid values are rejected
 // with queue.ErrInvalidConfig.
@@ -103,10 +110,10 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 			return nil, fmt.Errorf("%w: prio duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "bands", "dscp", "default_band", "ecn_threshold":
+		case "rate", "burst", "bands", "dscp", "default_band", "ecn_threshold", "drop_threshold":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: prio unknown raw parameter %q (want rate, burst, bands, dscp, default_band or ecn_threshold)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: prio unknown raw parameter %q (want rate, burst, bands, dscp, default_band, ecn_threshold or drop_threshold)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -154,17 +161,25 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 			return nil, fmt.Errorf("%w: prio %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	dropThreshold := 0
+	if raw, ok := params["drop_threshold"]; ok {
+		dropThreshold, err = parseRawInt(raw, "drop_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: prio %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Prio{
-		limit:        limit,
-		pool:         cfg.Pool,
-		bands:        make([]prioBand, bandCount),
-		bandOf:       bandOf,
-		defaultBand:  defaultBand,
-		ecnThreshold: ecnThreshold,
-		rateBits:     rateBits,
-		maxTokens:    maxTokens,
-		tokens:       maxTokens,
+		limit:         limit,
+		pool:          cfg.Pool,
+		bands:         make([]prioBand, bandCount),
+		bandOf:        bandOf,
+		defaultBand:   defaultBand,
+		ecnThreshold:  ecnThreshold,
+		dropThreshold: dropThreshold,
+		rateBits:      rateBits,
+		maxTokens:     maxTokens,
+		tokens:        maxTokens,
 	}, nil
 }
 
@@ -229,6 +244,11 @@ func (s *Prio) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		s.recordDrop("exceeds_burst")
 		s.release(b)
 		return queue.ResultDropped
+	}
+	if s.dropThreshold > 0 && s.count >= s.dropThreshold {
+		s.recordDrop("aqm_drop")
+		s.release(b)
+		return queue.ResultAQMDropped
 	}
 	pb := &s.bands[s.bandFor(b.Meta.DSCP)]
 	pb.pkts = append(pb.pkts, b)

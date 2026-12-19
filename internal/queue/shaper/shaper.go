@@ -51,13 +51,14 @@ type Shaper struct {
 	lastRefill int64
 	refillRem  uint64
 
-	ecnThreshold int
-	backlogBytes int
-	packets      uint64
-	bytes        uint64
-	drops        uint64
-	ecnMarks     uint64
-	reasons      map[string]uint64
+	ecnThreshold  int
+	dropThreshold int
+	backlogBytes  int
+	packets       uint64
+	bytes         uint64
+	drops         uint64
+	ecnMarks      uint64
+	reasons       map[string]uint64
 }
 
 var (
@@ -75,6 +76,11 @@ var (
 //	                disabled). When > 0 and the queue holds at least this many
 //	                packets before a successful dequeue, ECT(0)/ECT(1)
 //	                packets are marked CE.
+//	drop_threshold - optional early-drop threshold, 0..limit (default 0,
+//	                disabled). When > 0 and the queue already holds at least
+//	                this many packets, Enqueue drops the new packet with
+//	                ResultAQMDropped and the aqm_drop reason. A threshold
+//	                equal to limit leaves the hard queue_full drop in effect.
 //
 // Unknown parameters, missing/invalid rate and invalid burst or threshold are
 // rejected with queue.ErrInvalidConfig.
@@ -96,10 +102,10 @@ func New(cfg queue.Config) (*Shaper, error) {
 			return nil, fmt.Errorf("%w: shaper duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "ecn_threshold":
+		case "rate", "burst", "ecn_threshold", "drop_threshold":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: shaper unknown raw parameter %q (want rate, burst or ecn_threshold)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: shaper unknown raw parameter %q (want rate, burst, ecn_threshold or drop_threshold)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -124,15 +130,23 @@ func New(cfg queue.Config) (*Shaper, error) {
 			return nil, fmt.Errorf("%w: shaper %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	dropThreshold := 0
+	if raw, ok := params["drop_threshold"]; ok {
+		dropThreshold, err = parseRawInt(raw, "drop_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: shaper %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Shaper{
-		limit:        limit,
-		pool:         cfg.Pool,
-		ring:         make([]*pkt.Buffer, limit),
-		rateBits:     rateBits,
-		maxTokens:    maxTokens,
-		tokens:       maxTokens,
-		ecnThreshold: ecnThreshold,
+		limit:         limit,
+		pool:          cfg.Pool,
+		ring:          make([]*pkt.Buffer, limit),
+		rateBits:      rateBits,
+		maxTokens:     maxTokens,
+		tokens:        maxTokens,
+		ecnThreshold:  ecnThreshold,
+		dropThreshold: dropThreshold,
 	}, nil
 }
 
@@ -157,6 +171,11 @@ func (s *Shaper) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		s.recordDrop("exceeds_burst")
 		s.release(b)
 		return queue.ResultDropped
+	}
+	if s.dropThreshold > 0 && s.count >= s.dropThreshold {
+		s.recordDrop("aqm_drop")
+		s.release(b)
+		return queue.ResultAQMDropped
 	}
 	tail := (s.head + s.count) % s.limit
 	s.ring[tail] = b

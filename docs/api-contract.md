@@ -207,3 +207,15 @@ P59 起 CLI 对 `kind: shaper` 队列额外接受可选 raw `ecn_threshold`（�
 失败且不产生 `iface.open`/`queue.attach`。本文 §1 的 29 个 CLI 端点与
 §10 的 10 个库级端点定义不变；详细跨包契约见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P59 续记。
+
+## 13. P60 数据面补充
+
+P60 起 CLI 对 `kind: shaper`/`kind: prio` 队列额外接受可选 raw
+`drop_threshold`，对 `kind: fair` 接受共享 `drop_threshold` 与既有 flow 的
+`flow_drop_threshold`（均为整数 `0..limit`，默认 0 关闭）；合法挂载仍输出
+`queue.attach` 与 `queues=N`，非法值（负数、非整数、空值或超 `limit`）仍在
+打开设备前以退出码 1/`stage=queue` 失败且不产生 `iface.open`/`queue.attach`。
+AQM 丢弃通过新增 `queue.ResultAQMDropped`/`forward.ErrAQMDropped` 与既有
+`forward.DropAQM` 暴露，直连 `Ingest` 仍返回 `VerdictDrop`，`forward.drop`
+trace 原因 `aqm`；本文 §1 的 29 个 CLI 端点与 §10 的 10 个库级端点定义不变。
+详细跨包契约见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。

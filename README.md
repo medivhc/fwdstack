@@ -843,3 +843,25 @@ docs/                      设计与使用文档
 > 以 `stage=queue` 失败。详见 [docs/CONFIG.md](docs/CONFIG.md) §8、
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 C 与
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) 末尾 P59 续记。
+
+## P60 更新：`shaper`/`fair`/`prio` 的 AQM 早丢弃阈值
+
+> 本节为追加补充，覆盖前文“`shaper`/`fair`/`prio` 不做 AQM 丢弃”的旧描述。
+> P60 起三类整形/调度队列新增可选 raw 早丢弃阈值：`shaper`、`prio` 支持
+> `drop_threshold`，`fair` 支持共享 `drop_threshold` 与既有 flow 的
+> `flow_drop_threshold`，均为整数 `0..limit`、默认 0 关闭。`Enqueue` 在关闭/
+> 空包/硬上限（`queue_full`）/超桶（`exceeds_burst`）检查之后，若当前排队包数
+> `>=` 阈值，则消费并归还新包、记 `aqm_drop` 原因并返回新的
+> `queue.ResultAQMDropped`；阈值等于 `limit` 时保留原 `queue_full` 硬丢弃，
+> `fair` 的共享检查先于 flow 创建、既有 flow 的 per-flow 检查在 `flow_limit`
+> 硬上限之后，`prio` 对高低优先级同样执行共享阈值。
+>
+> `forward` 把 `ResultAQMDropped` 映射为 `DropAQM`（trace `forward.drop`
+> 的 `reason="aqm"`），直连 `emitEgress`/`Send`/`SendUDP` 返回
+> `ErrAQMDropped`（硬丢弃仍为 `ErrEgressFull`），`Ingest` 仍返回
+> `VerdictDrop`；`Run`/egress owner 的入队拒绝与关闭排空拒绝也统一记录一次
+> forward 全局/接口 drop，队列 `Drops`/`Reason["aqm_drop"]` 单独计一次，不改变
+> 队列与 forward 的既有记账边界。CLI 在打开设备前校验非法阈值并以
+> `stage=queue` 退出 1。详见 [docs/CONFIG.md](docs/CONFIG.md) §9、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 D 与
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) 末尾 P60 续记。
