@@ -34,8 +34,9 @@ go run ./cmd/fwdstack -version
 
 不是。测试覆盖的是已经实现的包（IP、路由、ICMP、UDP、TUN、native TCP、
 配置加载/校验等）。`forward`、`conntrack`、`nat`、`hostpath`、`portmap`、
-`queue`、`stats` 和 gVisor adapter 仍是 stub，有些方法会返回
-`fwdstack: not implemented`，有些会直接 `panic`。
+`stats` 和 gVisor adapter 仍是 stub，有些方法会返回
+`fwdstack: not implemented`，有些会直接 `panic`；`internal/queue` 的 FIFO 与
+注册表已实现并通过包级测试，但尚未接入 `forward`，`queue/tuncake` 仍为 stub。
 
 ### Q3：哪些能力现在可以真正使用？
 
@@ -44,6 +45,8 @@ go run ./cmd/fwdstack -version
 - native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
 - YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
 - 数据面生命周期：tracekit 初始化、路由安装、TUN 打开/关闭、信号驱动的优雅退出
+- 出口队列：`internal/queue` 类型注册表与 `internal/queue/fifo` 有界 FIFO
+  （尚未接入 `forward`，可在库级直接使用）
 - 版本/commit/构建时间元数据、tar.gz 发布归档和 SHA-256 校验
 - 真实 TUN 三路径验收：ICMP echo、UDP echo、TCP 代理
 - 转发决策基准（规则规模 × 并发梯度）与 `go test` 内置的性能回归门禁

@@ -22,8 +22,9 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > 把网关可达性预计算进路由索引，带网关转发 IPv4/IPv6 分别快 13.6%/23.0%；
 > P46 把 IPv4 协议矩阵、三层与 UDP/TCP 转发契约扩到
 > linux/darwin/android/windows 四 target，并补 Windows 产物身份与契约编译
-> 冒烟。
-> 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
+> 冒烟；P48 落地有界 FIFO 出口队列与类型注册表（满队列丢新、关闭排空并
+> 归还缓冲池），为后续转发总装提供可插拔队列实现。
+> 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap` 仍是
 > 只有接口和类型的 stub。**当前版本还不能作为完整的转发守护进程运行，但已经
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
 > 并验证主要故障的降级路径。**
@@ -83,8 +84,9 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack`（接口/类型已定义，方法返回 `errs.ErrNotImplemented`） |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
-| 完整转发管线、接口 worker、出口队列 | 未实现 | `internal/forward` |
-| FIFO/tun-cake 队列 | 未实现 | `internal/queue`、`internal/queue/fifo`、`internal/queue/tuncake` |
+| 完整转发管线、接口 worker | 未实现 | `internal/forward` |
+| FIFO 出口队列与类型注册表 | 可用（P48；尚未接入 forward） | `internal/queue`、`internal/queue/fifo` |
+| tun-cake 队列适配器 | 未实现 | `internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
 | 完整转发 daemon（包转发管线） | 未实现 | `cmd/fwdstack` 只完成生命周期，`internal/forward` 仍是 stub |
 
@@ -282,7 +284,8 @@ tcp:
 
 顶层结构：`log_level`、`trace`/`trace_path`、`ifaces[]`、`routes[]`、
 `conntrack`、`nat`、`icmp`、`tcp`、`queues[]`、`port_map[]`。其中
-`conntrack`/`nat`/`queues`/`port_map` 目前只被解析和校验，运行时尚未接通。
+`conntrack`/`nat`/`port_map` 目前只被解析和校验，运行时尚未接通；`queues`
+的 FIFO 与注册表已实现，但尚未接入 `forward`/CLI 生命周期。
 
 ### 4.2 默认值与有效配置回显
 
@@ -587,8 +590,10 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 完整转发快路径（conntrack → NAT → route → queue）尚未接通：
   `internal/conntrack`、`internal/nat`、`internal/portmap`、`internal/forward`、
-  `internal/hostpath`、`internal/queue`（含 `fifo`、`tuncake`）目前只有接口与
-  类型，方法返回 `errs.ErrNotImplemented`（部分方法直接 panic）。
+  `internal/hostpath` 目前只有接口与类型，方法返回 `errs.ErrNotImplemented`
+  （部分方法直接 panic）。`internal/queue` 与 `internal/queue/fifo` 已实现
+  有界 FIFO/注册表并通过包级测试，但 `forward` 尚未创建或驱动队列；
+  `internal/queue/tuncake` 仍为 stub。
 - `route.Lookup` 已改为不可变快照上的最长前缀索引，并按前缀长度分桶；尚未实现
   每流路由缓存，规则变更仍会重建整份快照。
 - `-L/-R` 端口映射、nexus 发布和 tun-cake 队列只有接口，没有运行时实现。
@@ -728,7 +733,7 @@ internal/nat/              NAT44（stub）
 internal/portmap/          -L/-R 端口映射（stub）
 internal/forward/          转发总装（stub）
 internal/hostpath/         本机地址与本地终结跟踪（stub）
-internal/queue/            出口队列接口（stub；fifo/、tuncake/ 子包同为 stub）
+internal/queue/            出口队列接口与注册表（FIFO 在 fifo/；tuncake/ 仍为 stub）
 internal/stats/            运行计数快照（stub）
 internal/trace/            tracekit 封装与磁盘满降级
 internal/alert/            告警模型、fanout、去重与 trace 接入点

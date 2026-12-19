@@ -7,6 +7,18 @@ versioning; dates are UTC.
 
 ### Added
 
+- P48 FIFO 出口队列与注册表：把 `internal/queue` 从 stub 落地为可用的类型
+  注册表（`Factory`/`Registry`，大小写不敏感与空白归一化，拒绝 nil/空 kind、
+  重复注册与未知 kind，并发 `New`/`Register` 安全），并实现
+  `internal/queue/fifo` 有界 FIFO：按序入队/出队、`Limit=0` 采用默认
+  10240、负数配置返回 `ErrInvalidConfig`、满队列丢新包并归还缓冲池、
+  `DequeueBatch` 最多批量搬运并保持顺序、`NextDeadline` 无定时需求、
+  `Close` 排空归还全部缓冲且幂等、关闭后 `Enqueue` 返回 `ResultClosed` 并
+  消费包。`queue.Config` 新增可选 `Pool` 以支持丢弃/关闭时回收，统计固定
+  接受包/字节、丢弃原因（`queue_full`/`closed`/`nil_buffer`）与 backlog。
+  新增 `internal/queue/queue_test.go`、`internal/queue/fifo/fifo_test.go` 与
+  队列基准，并同步 README/CONFIG/DESIGN/CONTRACT-MATRIX/FAQ；`forward` 尚未
+  接入队列，`tuncake` 适配器仍为 stub。
 - P47 契约/基准/文档刷新：在 `cmd/fwdstack/dataplane_contract_test.go` 新增
   5 条 CLI 数据面生命周期契约测试（路由失败先于打开设备、多接口逆序关闭、
   部分启动失败清理、关闭失败仍退出 1 并刷新 trace、上下文取消清理），固定

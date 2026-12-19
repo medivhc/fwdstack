@@ -212,8 +212,10 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 | `limit` | 包数上限；0 表示默认 10240；负数非法 |
 | `raw` | 队列实现私有参数，键不能为空 |
 
-> 注意：`tuncake` 目前只是配置层可识别的名字，`internal/queue/tuncake` 适配器仍是
-> stub。配置校验通过不代表运行时可用；`fifo` 同样要等队列注册表落地。
+> 注意：`fifo` 已由 `internal/queue/fifo` 实现并可通过 `queue.Registry`
+> 注册，但尚未接入 `forward`/CLI 生命周期；`tuncake` 目前只是配置层可识别的
+> 名字，`internal/queue/tuncake` 适配器仍是 stub。配置校验通过不代表运行时
+> 队列已挂载。
 
 ### 4.8 `port_map[]`
 
@@ -265,7 +267,9 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   信号关闭），但不会转发数据包。
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
-- `queues` 和 `port_map` 目前只完成配置契约，运行时实现仍在后续工作包。
+- `queues` 与 `port_map` 尚未接入转发运行时：`internal/queue` 的 FIFO 与
+  注册表已实现（见 `CONTRACT-MATRIX.md` §3.17），`tuncake` 适配器与
+  `port_map` 仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和
