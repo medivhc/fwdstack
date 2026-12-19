@@ -28,7 +28,9 @@
 > （56 叶子），三层保持 24（§3.14）；P46 把共享 `xplatTargets` 扩到
 > linux/darwin/android/windows 四 target，IPv4 协议矩阵 7 用例/target
 > （28 叶子）、IPv4 三层 24 叶子、UDP/TCP 转发与并发契约均在四侧执行并保持
-> 签名一致（§3.15）。
+> 签名一致（§3.15）；P47 补齐 CLI 数据面生命周期失败/关闭边界契约，固定
+> 路由失败先于开设备、部分启动逆序清理、关闭失败仍退出 1 并刷新 trace 与上下文
+> 取消清理（§3.16）。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
 > `forward`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue`、`clock`、
@@ -57,6 +59,7 @@
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
 | 故障 → 告警 → trace | `resilience.Controller` | `alert.Deduper` → `alert.TracePublisher` → `trace.Tracer` | 一次状态迁移只产生一个事件；raised 是 error 级、cleared 是 info 级；去重窗口不得吞掉恢复告警 | `TestContractFaultRecoveryReachesTrace`、`TestContractAlertDeduperKeepsTransitionsDistinct` |
 | CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 25 个端点（E01–E15、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
+| CLI 数据面生命周期 → 运维/冒烟 | `cmd/fwdstack` `runDataplane` | 运维脚本、systemd、release smoke | 路由错误在打开设备前退出 1 并记录 `stage=route`；第 N 个接口打开失败时按逆序关闭已打开接口；关闭失败仍继续关闭全部接口、stderr 报错并退出 1，但保留 stop 行与 `trace.stop`；上下文取消以 `context_done` 退出并关闭设备 | `TestContractDataplaneRouteFailureBeforeDeviceOpen`、`TestContractDataplaneMultiInterfaceReverseCloseOrder`、`TestContractDataplanePartialStartupFailureClosesOpenedInReverse`、`TestContractDataplaneCloseFailureStillStopsAndExitsOne`、`TestContractDataplaneContextCancellationClosesDevice` |
 | 故障 → 告警 | `resilience.Controller` | `alert.Publisher` | 每个故障迁移只发一次告警和 hook；恢复发送 Info；重复 raise 幂等 | 既有 `internal/resilience`、`internal/alert` 用例 |
 | trace 落盘失败 → 告警 | `trace.Tracer` | `resilience.Controller` + `alert` | 探针或运行时写失败降级为内存 ring，并在降级时调用一次 `OnStorageError` | 既有 `internal/trace`、`internal/chaos` 用例 |
 | 配置 → CLI | `config.Load/Parse` | `cmd/fwdstack` | 聚合校验错误稳定；退出码 0/1/2 固定；`-print-config` 回灌可再次通过校验 | 既有 `internal/config/contract_test.go`、`cmd/fwdstack/cli_contract_test.go` |
@@ -589,6 +592,35 @@ CGO_ENABLED=0 go test ./internal/contracts -run Xplat -count=1 -v
 平台结论不变：Linux 原生 PASS；macOS、Windows、Android 仍是 Linux 上模拟
 target 的 PASS(SIM) 加各自交叉编译/产物身份检查，原生 Windows Wintun 与
 Android VpnService 真机路径保持 NATIVE-ONLY。
+
+### 3.16 P47 CLI 数据面生命周期契约刷新（2026-12-19）
+
+分支 `p47-par-contract`，基于 `origin/main@a22e600`；只新增
+`cmd/fwdstack/dataplane_contract_test.go` 与文档，不改生产代码。P44 的
+`daemon_test.go` 已覆盖 trace happy path、启动错误与有界运行，本节补上
+CLI 数据面生命周期的失败与关闭边界，使退出码、stdout/stderr 与 trace 事件
+在异常路径同样固定：
+
+| 契约测试 | 固定的外部行为 |
+|---|---|
+| `TestContractDataplaneRouteFailureBeforeDeviceOpen` | 路由 dst/gateway 解析失败：退出码 1；stderr 带 `fwdstack: ` 前缀与 `route 0` 索引；`OpenDevice` 调用数为 0；stdout 只有 `data plane stopped (startup_error)`；trace 记录 `stage=route`、`reason=startup_error` 并刷新 `trace.stop` |
+| `TestContractDataplaneMultiInterfaceReverseCloseOrder` | 三接口正常启动后收到信号：按 `tun2,tun1,tun0` 逆序关闭，各关闭一次；起点行 `ifaces=3, routes=0`；`dataplane.signal` 与 stop 行 reason 为 `signal:terminated` |
+| `TestContractDataplanePartialStartupFailureClosesOpenedInReverse` | 第三接口打开失败：route 已安装，仅前两个接口打开并按 `tun1,tun0` 关闭；不打印 start 行；stderr 指名失败接口与原因；trace `dataplane.start.error` 的 `stage=iface` |
+| `TestContractDataplaneCloseFailureStillStopsAndExitsOne` | `tun0` 关闭失败：仍关闭其余接口；退出码 1；stderr 含 `close interface: close failed`；stdout 保留 stopped 行；trace 记录 `iface.close.error`、`dataplane.stop` 与 `trace.stop` |
+| `TestContractDataplaneContextCancellationClosesDevice` | 上下文已取消：退出码 0，stop reason 为 `context_done`，设备被关闭；trace 关闭时不写文件，stderr 为空 |
+
+复验命令：
+
+```sh
+go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplane' -count=1 -race
+```
+
+五条顶层契约测试（路由失败含 2 个表驱动子用例）全部 PASS；既有
+`TestRunDataplaneLifecycleTrace`、`TestRunDataplaneStartupErrorTrace`、
+`TestRunDataplaneBoundedRun`、`TestRunDataplaneTraceDisabled` 继续通过。与
+`docs/api-contract.md` §10 的 25 个端到端 CLI 端点互补：本节固定的是
+E08 数据面启动之后的失败/清理边界。
 
 ## 4. 未覆盖边界
 

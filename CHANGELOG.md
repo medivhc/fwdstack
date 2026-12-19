@@ -7,6 +7,14 @@ versioning; dates are UTC.
 
 ### Added
 
+- P47 契约/基准/文档刷新：在 `cmd/fwdstack/dataplane_contract_test.go` 新增
+  5 条 CLI 数据面生命周期契约测试（路由失败先于打开设备、多接口逆序关闭、
+  部分启动失败清理、关闭失败仍退出 1 并刷新 trace、上下文取消清理），固定
+  异常路径的退出码、stdout/stderr 与 trace 事件；把 FS-iter B 的 P45 数据面
+  时延/吞吐复跑与 `TestDataPlaneMedianGate` 20 项基线补记到
+  `docs/benchmarks.md` §36（P43 仍为 §34/§35，相关报告顺延为 §37），并同步
+  `docs/CONTRACT-MATRIX.md` §3.16、`docs/api-contract.md`、README 索引。
+  仅改测试与文档，不改生产代码。
 - P46 跨平台矩阵补齐 Windows/Android 四 target：把共享 `xplatTargets` 从
   linux/darwin 扩到 linux/darwin/android/windows（Android VpnService fd 与
   Windows Wintun 均为无 virtio-net headroom 的整包 profile），IPv4 协议对照

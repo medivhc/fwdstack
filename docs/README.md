@@ -67,7 +67,7 @@ sudo ./scripts/e2e-product.sh
 | 报告 / 产物 | 内容 |
 |---|---|
 | [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md) | P15 跨平台发布说明、产物边界、验证矩阵与已知限制 |
-| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29、热路径门禁见 §30，P39 见 §31，P40 数据面全组复跑见 §32，P40 网关索引优化见 §33，P43 同引擎并行会话吞吐与每会话内存见 §34，P43 掩码预计算与矩阵收尾见 §35，数据面中位数门禁见 bench/datapath_gate_test.go） |
+| [benchmarks.md](benchmarks.md) | 基准方法、P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 数字、自动回归门禁与后续计划（P37 见 §28，P38 见 §29、热路径门禁见 §30，P39 见 §31，P40 数据面全组复跑见 §32，P40 网关索引优化见 §33，P43 同引擎并行会话吞吐与每会话内存见 §34，P43 掩码预计算与矩阵收尾见 §35，P45 数据面中位数门禁基线见 §36 与 bench/datapath_gate_test.go） |
 | [E2E.md](E2E.md) | 真实 TUN ICMP/UDP/TCP 三路径验收、断言与失败排查 |
 | [xplat-smoke.md](xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟清单、实跑记录与原生补跑约定 |
 | [e2e-baseline.json](e2e-baseline.json) | 仓库内提交的参考验收基线（字段说明见 E2E.md §5） |
