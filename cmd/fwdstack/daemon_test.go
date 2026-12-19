@@ -99,7 +99,7 @@ func TestRunDataplaneLifecycleTrace(t *testing.T) {
 		"data plane started",
 		"ifaces=1",
 		"routes=1",
-		"forwarding=not_assembled",
+		"forwarding=udp",
 		"data plane stopped (signal:terminated)",
 	} {
 		if !strings.Contains(stdout.String(), want) {
@@ -133,8 +133,8 @@ func TestRunDataplaneLifecycleTrace(t *testing.T) {
 		}
 		byName[ev.Name] = ev
 	}
-	if got := byName["dataplane.start"].KV["forwarding"]; got != "not_assembled" {
-		t.Fatalf("dataplane.start forwarding = %v, want not_assembled", got)
+	if got := byName["dataplane.start"].KV["forwarding"]; got != "udp" {
+		t.Fatalf("dataplane.start forwarding = %v, want udp", got)
 	}
 	if got := byName["dataplane.signal"].KV["signal"]; got != "terminated" {
 		t.Fatalf("dataplane.signal signal = %v, want terminated", got)

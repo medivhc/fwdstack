@@ -147,9 +147,9 @@ FWDSTACK_PERF_SCALE=2 go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1
 | 采样方式 | P1 与 P2 并行/扩展为 `-benchtime=2s -count=7`；P2 串行场景为 `-benchtime=2s -count=5`，表中为中位数 |
 | 机器负载 | 运行时空闲负载约 2.2（`/proc/loadavg`），非独占机器 |
 
-说明：`forward.Engine.Ingest` 目前仍是 `ErrNotImplemented`，完整路由/NAT/TUN
-管线尚未接通。因此本节基准覆盖的是已经可用的数据面算子：IP 分片重组、
-ICMP/UDP 本地处理、TCP 终结层；不包含 TUN 读写、系统调用和真实网卡。
+说明：`forward.Engine` 在 P51 已落地基础转发管线，但本节既有基准覆盖的是
+数据面算子：IP 分片重组、ICMP/UDP 本地处理、TCP 终结层；尚未包含完整
+`forward` 端到端、NAT 或真实 TUN/网卡基准。
 P2 的 TUN e2e（`scripts/e2e-tcp-proxy.sh`）验证真实 TCP 进程路径；P6 的
 `scripts/e2e-product.sh` 进一步覆盖 ICMP echo、UDP echo 和 TCP 代理。两者都
 不是吞吐基准，数字不计入本节。
@@ -511,7 +511,7 @@ ns/op 预算比数据面更宽，因为配置解析只发生在启动/控制面�
 
 - 接入 `pkt.Pool` 出站路径后，复测 TCP/ICMP/UDP 的 B/op 与 allocs/op。
 - 补齐“同一引擎多连接并发”基准，量化流表锁和 `sync.Pool` 竞争。
-- 实现 `forward.Engine.Ingest` 后增加端到端回环基准，覆盖路由、NAT、队列和
+- 已实现基础 `forward.Engine`；后续补端到端回环基准，覆盖通道、NAT、队列和
   `tunio`。
 - 增加 SACK/乱序恢复、分片超时和丢包场景基准，覆盖异常路径而不只是稳态吞吐。
 - 实现 `internal/tcpterm/gvisor` adapter 后，补齐 `BenchmarkTCPStackComparison/gvisor`

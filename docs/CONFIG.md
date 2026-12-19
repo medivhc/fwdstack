@@ -1,8 +1,9 @@
 # 配置参考与 CLI
 
 > 状态：配置加载、默认值、校验和 `cmd/fwdstack` 数据面生命周期已实现。
-> CLI 会初始化 trace、安装路由、打开配置的 TUN、等待关闭信号；包转发引擎
-> （`forward.Engine`）仍未总装，因此“能启动/能优雅停止”不等于“能转发”。
+> CLI 会初始化 trace、安装路由、打开配置的 TUN、装配 `forward.Engine`
+> （IPv4/IPv6 基础转发、UDP mux、ICMP）并等待关闭信号；`conntrack`/`nat`/
+> `port_map` 与 CLI `queues[]` 挂载仍未接通。
 > P31 起，CLI 与配置库的端点级契约（退出码、输出流向、端点 ID）见
 > [api-contract.md](api-contract.md)；P48 增补 E16–E19 后当前为 29 个端点。
 
@@ -15,7 +16,7 @@
 | 一次性报告全部校验错误 | `Config.Validate()`、`-check-config` | 可用 |
 | 回显最终生效配置 | `-print-config`、`config.Write` | 可用 |
 | 查看版本/commit/构建时间 | `-version` | 可用 |
-| 启动数据面生命周期（trace/路由/TUN/信号关闭） | `fwdstack -config <file>` | 可用（不转发数据包） |
+| 启动数据面（trace/路由/TUN/基础转发/UDP mux/ICMP） | `fwdstack -config <file>` | 可用（NAT/端口映射未接入） |
 | 有界诊断运行 | `fwdstack -config <file> -run-for 5s` | 可用（到期自动关闭） |
 
 配置文件最多 4 MiB；超过上限直接拒绝。
@@ -53,9 +54,11 @@ go run ./cmd/fwdstack -config examples/fwdstack.yaml -run-for 5s
 `-run-for` 只与启动模式组合，不能和 `-check-config`/`-print-config` 同用。
 未声明 `ifaces` 时不需要 root 或 `/dev/net/tun`，可用来验证 trace 与生命周期。
 
-数据面当前只完成生命周期：tracekit 初始化、路由表安装、TUN 打开/关闭与信号
-处理。包转发（conntrack → NAT → route → queue）尚未接通，启动行会明确标记
-`forwarding=not_assembled`。
+数据面已装配 `forward.Engine`：tracekit 初始化、路由表安装、TUN 读写循环、
+UDP mux/ICMP、按路由转发 IPv4/IPv6 包、出口投递与统计快照，以及信号驱动的
+优雅关闭。启动行标记 `forwarding=udp`。conntrack/NAT44/portmap 与配置中的
+`queues[]` 运行时挂载尚未接通；本地 UDP endpoint 需通过库级
+`udp.Mux.Bind`/`daemonOptions.BindUDP` 绑定。
 
 编译后同样适用：
 
@@ -213,7 +216,8 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 | `raw` | 队列实现私有参数，键不能为空 |
 
 > 注意：`fifo` 已由 `internal/queue/fifo` 实现并可通过 `queue.Registry`
-> 注册，但尚未接入 `forward`/CLI 生命周期；`tuncake` 目前只是配置层可识别的
+> 注册并可挂载到 `forward.Interface.Queue`，但 CLI 尚未从 `queues[]` 自动
+> 构造/挂载；`tuncake` 目前只是配置层可识别的
 > 名字，`internal/queue/tuncake` 适配器仍是 stub。配置校验通过不代表运行时
 > 队列已挂载。
 
@@ -263,8 +267,9 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 
 ## 7. 当前限制
 
-- 数据面未总装：`fwdstack -config ...` 会启动生命周期（trace、路由、TUN、
-  信号关闭），但不会转发数据包。
+- 基础转发已接通：`fwdstack -config ...` 会启动生命周期（trace、路由、TUN、
+  UDP mux/ICMP、按路由转发 IPv4/IPv6、信号关闭），但 `conntrack`/`nat`/
+  `port_map` 与 `queues[]` 自动挂载仍未接入。
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
 - `queues` 与 `port_map` 尚未接入转发运行时：`internal/queue` 的 FIFO 与

@@ -1,0 +1,457 @@
+package forward
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/ip"
+	"github.com/medivhc/fwdstack/internal/pkt"
+	"github.com/medivhc/fwdstack/internal/route"
+	"github.com/medivhc/fwdstack/internal/tunio"
+	"github.com/medivhc/fwdstack/internal/udp"
+)
+
+type memDevice struct {
+	name     string
+	mu       sync.Mutex
+	writes   [][]byte
+	writeCh  chan []byte
+	readCh   chan []byte
+	closedCh chan struct{}
+	closeOne sync.Once
+}
+
+func newMemDevice(name string) *memDevice {
+	return &memDevice{
+		name:     name,
+		writeCh:  make(chan []byte, 16),
+		readCh:   make(chan []byte, 16),
+		closedCh: make(chan struct{}),
+	}
+}
+
+func (d *memDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	if len(bufs) == 0 {
+		return 0, nil
+	}
+	select {
+	case <-d.closedCh:
+		return 0, io.EOF
+	case p := <-d.readCh:
+		if offset > len(bufs[0]) || len(p) > len(bufs[0])-offset {
+			return 0, io.ErrShortBuffer
+		}
+		copy(bufs[0][offset:], p)
+		sizes[0] = len(p)
+		return 1, nil
+	}
+}
+
+func (d *memDevice) Write(bufs [][]byte, offset int) (int, error) {
+	for _, raw := range bufs {
+		p := append([]byte(nil), raw[offset:]...)
+		d.mu.Lock()
+		d.writes = append(d.writes, p)
+		d.mu.Unlock()
+		select {
+		case d.writeCh <- append([]byte(nil), p...):
+		default:
+		}
+	}
+	return len(bufs), nil
+}
+
+func (d *memDevice) MTU() (int, error)          { return 1500, nil }
+func (d *memDevice) Name() (string, error)      { return d.name, nil }
+func (d *memDevice) Events() <-chan tunio.Event { return nil }
+func (d *memDevice) BatchSize() int             { return 1 }
+func (d *memDevice) Close() error               { d.closeOne.Do(func() { close(d.closedCh) }); return nil }
+func (d *memDevice) written() [][]byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([][]byte, len(d.writes))
+	for i := range d.writes {
+		out[i] = append([]byte(nil), d.writes[i]...)
+	}
+	return out
+}
+
+func packetBuffer(raw []byte) *pkt.Buffer {
+	b := append([]byte(nil), raw...)
+	return &pkt.Buffer{B: b, Len: len(b)}
+}
+
+func mustUDPPacket(t *testing.T, src, dst string, payload []byte) []byte {
+	t.Helper()
+	raw, err := buildUDPPacket(netip.MustParseAddrPort(src), netip.MustParseAddrPort(dst), payload)
+	if err != nil {
+		t.Fatalf("buildUDPPacket: %v", err)
+	}
+	return raw
+}
+
+func TestIngestForwardsUDPPacketAndUpdatesStats(t *testing.T) {
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("hello-forward"))
+	v := e.Ingest(0, packetBuffer(raw), 10)
+	if v != VerdictForward {
+		t.Fatalf("Ingest verdict = %v, want VerdictForward", v)
+	}
+	if got := len(inDev.written()); got != 0 {
+		t.Fatalf("ingress device writes = %d, want 0", got)
+	}
+	out := outDev.written()
+	if len(out) != 1 {
+		t.Fatalf("egress writes = %d, want 1", len(out))
+	}
+	info, err := ip.Parse(out[0])
+	if err != nil {
+		t.Fatalf("Parse forwarded packet: %v", err)
+	}
+	if info.TTL != localTTL-1 {
+		t.Fatalf("forwarded TTL = %d, want %d", info.TTL, localTTL-1)
+	}
+	if !ip.ValidateChecksum(out[0], info) {
+		t.Fatal("forwarded IPv4 header checksum invalid")
+	}
+	l4 := out[0][info.L4Off : info.L4Off+info.L4Len]
+	if got := binary.BigEndian.Uint16(l4[2:4]); got != 5353 {
+		t.Fatalf("forwarded UDP dst port = %d, want 5353", got)
+	}
+	if got := l4[8:]; !bytes.Equal(got, []byte("hello-forward")) {
+		t.Fatalf("forwarded payload = %q", got)
+	}
+
+	snap := e.Snapshot()
+	if snap.Global.Packets != 1 || snap.Global.Bytes != uint64(len(raw)) || snap.Global.Drops != 0 {
+		t.Fatalf("global stats = %+v", snap.Global)
+	}
+	if snap.Ifaces[0].Counters.Packets != 1 || snap.Ifaces[0].Counters.Bytes != uint64(len(raw)) {
+		t.Fatalf("iface 0 stats = %+v", snap.Ifaces[0].Counters)
+	}
+}
+
+type txFunc func([]byte, netip.AddrPort, netip.AddrPort) error
+
+func (f txFunc) Send(payload []byte, src, dst netip.AddrPort) error {
+	return f(payload, src, dst)
+}
+
+func TestIngestLocalUDPDeliversAndSendUDPReplies(t *testing.T) {
+	dev := newMemDevice("tun0")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.0.0/24"), IfIndex: 0}); err != nil {
+		t.Fatal(err)
+	}
+	var eng *Engine
+	mux := udp.NewMux(udp.Config{}, txFunc(func(payload []byte, src, dst netip.AddrPort) error {
+		return eng.SendUDP(src, dst, payload)
+	}))
+	e, err := New(config.Config{}, Dependencies{Routes: routes, UDP: mux})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng = e
+	t.Cleanup(func() {
+		_ = mux.Close()
+		_ = e.Close(context.Background())
+	})
+	if err := e.AddInterface(Interface{ID: 0, Device: dev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	ep, err := mux.Bind(netip.MustParseAddrPort("10.0.0.1:5353"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := mustUDPPacket(t, "10.0.0.2:41000", "10.0.0.1:5353", []byte("ping"))
+	if v := e.Ingest(0, packetBuffer(req), 1); v != VerdictLocal {
+		t.Fatalf("local UDP verdict = %v, want VerdictLocal", v)
+	}
+	buf := make([]byte, 64)
+	n, src, err := ep.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom: %v", err)
+	}
+	if string(buf[:n]) != "ping" || src.String() != "10.0.0.2:41000" {
+		t.Fatalf("delivered payload=%q src=%v", buf[:n], src)
+	}
+	if _, err := ep.WriteTo(buf[:n], src); err != nil {
+		t.Fatalf("WriteTo: %v", err)
+	}
+	writes := dev.written()
+	if len(writes) != 1 {
+		t.Fatalf("reply writes = %d, want 1", len(writes))
+	}
+	info, err := ip.Parse(writes[0])
+	if err != nil {
+		t.Fatalf("Parse reply: %v", err)
+	}
+	if info.Src.String() != "10.0.0.1" || info.Dst.String() != "10.0.0.2" || info.TTL != localTTL {
+		t.Fatalf("reply info = src %v dst %v ttl %d", info.Src, info.Dst, info.TTL)
+	}
+	if !ip.ValidateChecksum(writes[0], info) {
+		t.Fatal("reply IPv4 header checksum invalid")
+	}
+	l4 := writes[0][info.L4Off : info.L4Off+info.L4Len]
+	if binary.BigEndian.Uint16(l4[0:2]) != 5353 || binary.BigEndian.Uint16(l4[2:4]) != 41000 {
+		t.Fatalf("reply ports = %d -> %d", binary.BigEndian.Uint16(l4[0:2]), binary.BigEndian.Uint16(l4[2:4]))
+	}
+	if got := ip.L4Checksum(info.Src, info.Dst, 17, l4); got != 0 {
+		t.Fatalf("reply UDP checksum invalid: 0x%04x", got)
+	}
+	if string(l4[8:]) != "ping" {
+		t.Fatalf("reply payload = %q, want ping", l4[8:])
+	}
+}
+
+func TestIngestDropReasons(t *testing.T) {
+	dev := newMemDevice("tun0")
+	e, err := New(config.Config{}, Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 0, Device: dev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	valid := mustUDPPacket(t, "10.0.0.2:1", "10.0.0.3:2", []byte("x"))
+	badChecksum := append([]byte(nil), valid...)
+	badChecksum[10] ^= 0xff
+	ttlOne := append([]byte(nil), valid...)
+	ttlOne[8] = 1
+	ip.UpdateChecksum(ttlOne, ip.Info{Version: ip.V4, IHL: 20})
+	noRoute := mustUDPPacket(t, "10.0.0.2:1", "192.0.2.9:2", []byte("x"))
+
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{"malformed", []byte{0x45, 0x00}},
+		{"checksum", badChecksum},
+		{"ttl", ttlOne},
+		{"no-route", noRoute},
+	}
+	for _, tc := range cases {
+		if v := e.Ingest(0, packetBuffer(tc.raw), 1); v != VerdictDrop {
+			t.Fatalf("%s verdict = %v, want VerdictDrop", tc.name, v)
+		}
+	}
+	snap := e.Snapshot()
+	if snap.Global.Drops != uint64(len(cases)) {
+		t.Fatalf("drops = %d, want %d", snap.Global.Drops, len(cases))
+	}
+	if got := len(dev.written()); got != 0 {
+		t.Fatalf("writes on dropped packets = %d, want 0", got)
+	}
+}
+
+func TestRunReadsDeviceAndForwards(t *testing.T) {
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.1.1/24")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("run-loop"))
+	inDev.readCh <- raw
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+
+	select {
+	case got := <-outDev.writeCh:
+		info, err := ip.Parse(got)
+		if err != nil || info.Dst.String() != "10.0.1.2" {
+			t.Fatalf("forwarded packet parse err=%v info=%+v", err, info)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for forwarded packet")
+	}
+
+	// Closing the devices releases the blocking reads before cancelling the
+	// run context, matching the daemon teardown order.
+	_ = inDev.Close()
+	_ = outDev.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+	if err := e.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestInterfaceValidationAndSendWithoutRoute(t *testing.T) {
+	e, err := New(config.Config{}, Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 0}); !errors.Is(err, ErrInvalidInterface) {
+		t.Fatalf("nil device err = %v, want ErrInvalidInterface", err)
+	}
+	dev := newMemDevice("tun0")
+	if err := e.AddInterface(Interface{ID: 0, Device: dev}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 0, Device: dev}); !errors.Is(err, ErrDuplicateInterface) {
+		t.Fatalf("duplicate err = %v, want ErrDuplicateInterface", err)
+	}
+	if err := e.SendUDP(netip.MustParseAddrPort("10.0.0.1:1"), netip.MustParseAddrPort("10.0.0.2:2"), []byte("x")); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("SendUDP no route err = %v, want ErrNoRoute", err)
+	}
+	if err := e.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: dev}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("AddInterface after Close err = %v, want ErrClosed", err)
+	}
+}
+
+type failWriteDevice struct{ *memDevice }
+
+func (d failWriteDevice) Write([][]byte, int) (int, error) {
+	return 0, errors.New("write failed")
+}
+
+func TestIngestForwardDisabledDropsPolicy(t *testing.T) {
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Forward: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("blocked"))
+	if v := e.Ingest(0, packetBuffer(raw), 1); v != VerdictDrop {
+		t.Fatalf("policy verdict = %v, want VerdictDrop", v)
+	}
+	if snap := e.Snapshot(); snap.Global.Drops != 1 {
+		t.Fatalf("policy drops = %d, want 1", snap.Global.Drops)
+	}
+	if got := len(outDev.written()); got != 0 {
+		t.Fatalf("policy blocked packet writes = %d, want 0", got)
+	}
+}
+
+func TestIngestWriteFailureCountsDropOnce(t *testing.T) {
+	badDev := failWriteDevice{newMemDevice("tun0")}
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("10.0.1.0/24"), IfIndex: 0}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: badDev, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw := mustUDPPacket(t, "10.0.0.2:40000", "10.0.1.2:5353", []byte("write-fail"))
+	if v := e.Ingest(0, packetBuffer(raw), 1); v != VerdictDrop {
+		t.Fatalf("write failure verdict = %v, want VerdictDrop", v)
+	}
+	snap := e.Snapshot()
+	if snap.Global.Drops != 1 {
+		t.Fatalf("write failure global drops = %d, want 1", snap.Global.Drops)
+	}
+	if snap.Ifaces[0].Counters.Drops != 1 {
+		t.Fatalf("write failure iface drops = %d, want 1", snap.Ifaces[0].Counters.Drops)
+	}
+}
+
+func TestIngestForwardsIPv6UDPAndDecrementsHopLimit(t *testing.T) {
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("2001:db8:2::/64"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("2001:db8:2::/64")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := buildUDPPacket(netip.MustParseAddrPort("[2001:db8:1::2]:40000"), netip.MustParseAddrPort("[2001:db8:2::2]:5353"), []byte("v6-forward"))
+	if err != nil {
+		t.Fatalf("buildUDPPacket: %v", err)
+	}
+	if v := e.Ingest(0, packetBuffer(raw), 1); v != VerdictForward {
+		t.Fatalf("IPv6 verdict = %v, want VerdictForward", v)
+	}
+	out := outDev.written()
+	if len(out) != 1 {
+		t.Fatalf("IPv6 egress writes = %d, want 1", len(out))
+	}
+	info, err := ip.Parse(out[0])
+	if err != nil {
+		t.Fatalf("Parse IPv6: %v", err)
+	}
+	if info.Version != ip.V6 || info.TTL != localTTL-1 {
+		t.Fatalf("IPv6 info = version %v hoplimit %d", info.Version, info.TTL)
+	}
+	l4 := out[0][info.L4Off : info.L4Off+info.L4Len]
+	if got := ip.L4Checksum(info.Src, info.Dst, 17, l4); got != 0 {
+		t.Fatalf("IPv6 UDP checksum invalid: 0x%04x", got)
+	}
+	if got := l4[8:]; !bytes.Equal(got, []byte("v6-forward")) {
+		t.Fatalf("IPv6 payload = %q", got)
+	}
+}

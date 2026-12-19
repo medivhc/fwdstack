@@ -76,7 +76,7 @@ func TestContractDataplaneTraceDegradedFallback(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stdout=%q stderr=%q)", code, stdout, stderr)
 	}
 	if !strings.Contains(stdout, "fwdstack: data plane started") ||
-		!strings.Contains(stdout, "forwarding=not_assembled") ||
+		!strings.Contains(stdout, "forwarding=udp") ||
 		!strings.Contains(stdout, "data plane stopped (run_for_elapsed)") {
 		t.Fatalf("stdout = %q, want started/stopped lifecycle despite degraded trace", stdout)
 	}

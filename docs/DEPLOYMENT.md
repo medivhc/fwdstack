@@ -2,10 +2,12 @@
 
 > 状态：与当前 P8（0.7.0）对齐；P40 补 IPv6 三平台状态与部署边界（§2.1），
 > P44 补 CLI 数据面生命周期（trace/路由/TUN/信号关闭），P46 把 IPv4 协议
-> 矩阵、三层与转发契约扩到 linux/darwin/android/windows 四 target。
-> fwdstack 目前是**库形态 + 配置检查工具 + 数据面生命周期 +
+> 矩阵、三层与转发契约扩到 linux/darwin/android/windows 四 target，P51 把
+> `forward.Engine` 基础 IPv4/IPv6 转发、接口读循环、UDP mux/ICMP 与
+> `hostpath`/`stats`/`clock` 接入 CLI 数据面。
+> fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
-> 性能门禁和混沌演练已落地，完整转发管线尚未落地。本文区分“现在
+> 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在
 > 可以做的验证/嵌入/发布”和“转发管线完成后的目标部署形态”，避免把规划当成
 > 已实现能力。文档总索引见 [README.md](README.md)。
 
@@ -17,12 +19,12 @@
 | `fwdstack -config <file> -check-config` | 可用 | 严格解析 YAML、合并默认值、一次性报告全部校验错误 |
 | `fwdstack -config <file> -print-config` | 可用 | 打印应用默认值后的有效配置 |
 | `fwdstack -version` | 可用 | 输出版本、commit 和构建时间 |
-| `fwdstack -config <file> [-run-for 5s]` | 可用（生命周期） | 初始化 trace、安装路由、打开 TUN，等待信号或到期后优雅关闭；不转发数据包 |
+| `fwdstack -config <file> [-run-for 5s]` | 可用（基础转发） | 初始化 trace、安装路由、打开 TUN、装配 `forward.Engine`（IPv4/IPv6 路由转发、UDP mux、ICMP、统计），等待信号或到期后优雅关闭 |
 | `scripts/release.sh` | 可用 | 构建 Linux tar.gz、SHA-256、解包 smoke test |
 | `fwdstack-demo` + 真实 TUN | 可用 | ICMP echo、UDP echo、TCP 代理三路径验收 |
 | 嵌入式 TCP 终结（`internal/tcpterm/native`） | 可用 | 需要调用方完成 TUN 收发和 `Inject` |
-| 完整 IP 转发 / NAT / 端口映射 | 否 | `forward`、`conntrack`、`nat`、`portmap` 仍是 stub |
-| 配置文件启动完整转发 daemon | 否 | 生命周期可启动，但 `forward.Engine` 尚未总装，不处理包 |
+| 完整 IP 转发 / NAT / 端口映射 | 部分 | `forward.Engine` 已实现基础 IPv4/IPv6 路由转发与本地 UDP/ICMP；`conntrack`、`nat`、`portmap` 仍是 stub |
+| 配置文件启动基础转发 daemon | 是（基础） | 生命周期 + 路由转发已接通；NAT44/portmap/CLI `queues[]` 挂载尚未接入 |
 
 因此，当前“部署”主要是：
 
@@ -32,7 +34,7 @@
 4. 用 `fwdstack-demo` 和 `scripts/e2e-product.sh` 做真实 TUN 三路径验收；
 5. 如果要在应用里使用 TCP 终结，按
    [TCP-FORWARDING.md](TCP-FORWARDING.md) 嵌入 `native` 引擎；
-6. 等待 `forward`、`portmap` 落地后再按第 6 节启动 daemon。
+6. 需要完整 NAT/端口映射能力时，等待 `conntrack`/`nat`/`portmap` 落地后再按第 6 节扩展部署；当前按第 6 节只能运行基础路由转发。
 
 配置格式与校验规则见 [CONFIG.md](CONFIG.md)，发布流程见
 [RELEASE.md](RELEASE.md)，端到端验收见 [E2E.md](E2E.md)。
@@ -210,11 +212,12 @@ ip addr show tun0
 - `SetSink` 必须在任何 `Inject`/`Dial` 之前设置，否则出站包会得到
   `ErrNoSink`。
 
-## 6. 目标 daemon 部署形态（转发管线尚未实现）
+## 6. 目标 daemon 部署形态（NAT/端口映射尚未接入）
 
-> 本节描述 `forward.Engine` 落地后的目标形态。当前二进制已经能加载并校验
-> 配置、初始化 trace、安装路由、打开 TUN、处理信号并优雅关闭，但不会转发
-> 数据包；不要用本节 unit 启动生产流量。
+> 本节描述完整网关形态。当前二进制已经能加载并校验配置、初始化 trace、
+> 安装路由、打开 TUN、装配 `forward.Engine` 按路由转发 IPv4/IPv6 包、处理
+> 本地 UDP/ICMP 并优雅关闭，但尚未接入 conntrack/NAT44/portmap 与 CLI
+> `queues[]` 挂载；不要把本节 unit 当作完整 NAT 网关或用于生产流量。
 
 ### 6.1 拓扑
 
@@ -273,8 +276,9 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-`--config` 与 YAML 文件现在可以被 CLI 校验，也可以启动生命周期，但该 unit
-仍不能转发流量：`forward.Engine` 尚未总装。部署前可先执行：
+`--config` 与 YAML 文件现在可以被 CLI 校验并启动基础转发数据面，但该 unit
+仍不提供 NAT44/端口映射；完整网关能力需要等待 `conntrack`/`nat`/`portmap`
+落地。部署前可先执行：
 
 ```sh
 fwdstack -config /etc/fwdstack/config.yaml -check-config
@@ -336,7 +340,8 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] 节点断连、网络抖动、磁盘满的确定性混沌演练可在 CI 运行。
 - [x] trace 路径可写；启动探针或运行期写失败时降级为内存 ring 并告警。
 - [x] `cmd/fwdstack` 能启动数据面生命周期、处理信号并优雅关闭（trace/路由/TUN）。
-- [ ] `forward.Engine.Ingest/Run`、conntrack、NAT44、portmap 已实现（`hostpath` 表已实现但尚未接入 `forward`）。
+- [x] `forward.Engine.Ingest/Run`、接口读循环、出口通道、本地 UDP/ICMP 与 `hostpath`/`stats`/`clock` 已接入。
+- [ ] conntrack、NAT44、portmap 与 CLI `queues[]` 运行时挂载已实现。
 - [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。
 - [ ] 明确 IPv6 只透传、不做 NAT66 的产品限制。

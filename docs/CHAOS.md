@@ -12,9 +12,9 @@ P7 的目标不是证明“永不故障”，而是回答三个可验收的问�
 2. 故障恢复后，状态是否能回到健康，且不会重复刷告警？
 3. 发布前是否有可重复执行的演练和检查清单？
 
-当前 `forward.Engine` 仍是 stub，因此 P7 的确定性演练聚焦已经存在的边界：
-链路设备契约、trace 落盘、队列/限速策略和告警决策层。完整转发总装后，应把
-`resilience.Controller` 接到 `forward` 的接口生命周期和出口队列上。
+P7 的确定性演练聚焦已经存在的边界：链路设备契约、trace 落盘、队列/限速策略
+和告警决策层。P51 起 `forward.Engine` 已具备接口读循环和出口通道，但
+`resilience.Controller` 尚未接到 `forward` 的接口生命周期和出口队列上。
 
 非目标：
 
@@ -227,7 +227,7 @@ sudo umount /mnt/fwdstack-trace
 
 - 当前确定性演练不覆盖真实内核 TUN 队列、epoll 边缘触发和网卡 offload；
   这些仍依赖 `scripts/e2e-product.sh` 和 staging 演练。
-- `forward.Engine` 总装后，需要把 `Link.Events`/`Read` 错误接到
+- 需要把 `forward.Engine` 的接口 `Read`/`Write` 错误接到
   `NodeDisconnected`，把 queue `ResultDropped` 接到 `QueueSaturated`，把
   `CheckStorage` 接到健康循环。
 - 真实混沌演练不应在共享生产主机上执行；`tc` 规则、tmpfs 和 TUN 操作都必须

@@ -181,7 +181,7 @@ func runCoreAPIEndpoint(t *testing.T, valid, invalid, missing, huge, daemon stri
 			id:      "E08-default-mode-starts-daemon",
 			args:    []string{"-config", daemon, "-run-for=1ms"},
 			code:    0,
-			wantOut: []string{"fwdstack: data plane started", "forwarding=not_assembled", "data plane stopped (run_for_elapsed)"},
+			wantOut: []string{"fwdstack: data plane started", "forwarding=udp", "data plane stopped (run_for_elapsed)"},
 		},
 		{
 			id:      "E09-missing-config-flag",

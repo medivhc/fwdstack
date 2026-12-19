@@ -5,6 +5,16 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P51 转发引擎总装与 CLI UDP 数据面：把 `internal/forward.Engine` 从 stub
+  落地为真实包管线（每接口并发读循环与出口 owner、IPv4/IPv6 解析/校验和/
+  分片重组、本地 UDP/ICMP 分发、TTL 递减、路由查找、可选 conntrack/NAT/队列
+  挂载、`hostpath`/`stats`/`clock` 接入、drop 计数与 trace），并在
+  `cmd/fwdstack` 生命周期中装配引擎、UDP mux 与 ICMP handler，启动行改为
+  `forwarding=udp`；新增真实 IPv4/UDP echo 业务路径 NDJSON 测试，验证
+  `tracekit.Query --event 'udp.*'` 命中 mux/deliver/write/close；更新
+  `scripts/trace-query-smoke.sh` 增加 `udp.*` 查询断言，并同步 README/FAQ/
+  CONFIG/TRACE/api-contract/DEPLOYMENT/CONTRACT-MATRIX。验证：gofmt、build、
+  vet、`go test ./... -count=1`、`-race`、独立 perf gate 与 smoke 全通过。
 - P50 契约/文档刷新：把 P49 并行合并后的运行时基础组件
   `hostpath`/`stats`/`clock` 从 FIFO 队列的 §3.18 校正为独立的
   §3.20，恢复 FIFO 队列小节为 §3.18，并把 P49 队列契约保持在 §3.19；

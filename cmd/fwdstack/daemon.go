@@ -1,29 +1,36 @@
 package main
 
-// Data-plane lifecycle for the fwdstack CLI.
+// Data-plane lifecycle and forwarding for the fwdstack CLI.
 //
-// The packet pipeline is still being assembled, but the command must own the
-// process-level lifecycle that operators and tracekit query rely on: create the
-// tracer, install configured routes, open configured interfaces, wait for a
-// shutdown signal (or a bounded diagnostic run) and tear everything down in
-// reverse order. Every phase emits a tracekit event so a daemon start/stop can
-// be audited end to end instead of being invisible to the trace files.
+// The command owns the process-level lifecycle that operators and tracekit
+// query rely on: create the tracer, install configured routes, open configured
+// interfaces, assemble the forwarding engine with its UDP mux and ICMP handler,
+// wait for a shutdown signal (or a bounded diagnostic run) and tear everything
+// down in reverse order. Every phase emits a tracekit event so a daemon
+// start/stop and packet path can be audited end to end instead of being
+// invisible to the trace files.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/forward"
+	"github.com/medivhc/fwdstack/internal/icmp"
+	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/trace"
 	"github.com/medivhc/fwdstack/internal/tunio"
+	"github.com/medivhc/fwdstack/internal/udp"
 )
 
 // daemonOptions injects the process boundary for tests. Zero values use the
@@ -31,6 +38,34 @@ import (
 type daemonOptions struct {
 	Signals    <-chan os.Signal
 	OpenDevice func(tunio.Config) (tunio.Device, error)
+	// BindUDP registers local UDP echo endpoints on the data-plane mux. The
+	// zero value starts no local endpoints; forwarded UDP still uses the same
+	// engine path and the mux emits udp.mux.open/close lifecycle events.
+	BindUDP []netip.AddrPort
+}
+
+type daemonUDPTx struct {
+	engine func() *forward.Engine
+}
+
+func (t daemonUDPTx) Send(payload []byte, src, dst netip.AddrPort) error {
+	e := t.engine()
+	if e == nil {
+		return errors.New("fwdstack: data plane not ready")
+	}
+	return e.SendUDP(src, dst, payload)
+}
+
+type daemonICMPTx struct {
+	engine func() *forward.Engine
+}
+
+func (t daemonICMPTx) Send(b *pkt.Buffer) error {
+	e := t.engine()
+	if e == nil {
+		return errors.New("fwdstack: data plane not ready")
+	}
+	return e.Send(b, 0)
 }
 
 type openedIface struct {
@@ -77,12 +112,13 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		traceStatus = tr.Path()
 	}
 
+	const forwardingMode = "udp"
 	emit(trace.LevelInfo, "dataplane.start",
 		trace.Int("pid", int64(os.Getpid())),
 		trace.Int("ifaces", int64(len(cfg.Ifaces))),
 		trace.Int("routes", int64(len(cfg.Routes))),
 		trace.Str("trace_path", traceStatus),
-		trace.Str("forwarding", "not_assembled"),
+		trace.Str("forwarding", forwardingMode),
 	)
 
 	open := opts.OpenDevice
@@ -113,8 +149,25 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		opened = nil
 		return firstErr
 	}
+	var (
+		engine *forward.Engine
+		udpMux udp.Mux
+		echoWG sync.WaitGroup
+	)
 	stop := func(reason string, level trace.Level) int {
+		// Close devices first: a blocking TUN read only returns when the
+		// device is closed, which lets the engine's readers retire before
+		// Engine.Close waits for its goroutines and drains egress.
 		closeErr := closeIfaces()
+		if engine != nil {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = engine.Close(closeCtx)
+			cancel()
+		}
+		if udpMux != nil {
+			_ = udpMux.Close()
+		}
+		echoWG.Wait()
 		emit(level, "dataplane.stop",
 			trace.Str("reason", reason),
 			trace.Int("uptime_ms", time.Since(started).Milliseconds()),
@@ -191,8 +244,64 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		)
 	}
 
-	fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, trace=%s, forwarding=not_assembled)\n",
-		os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), traceStatus)
+	// Assemble the forwarding engine around the opened links, the route table
+	// and a UDP mux. Local UDP endpoints and forwarded packets share the same
+	// egress path, so tracekit observes udp.deliver/udp.write alongside the
+	// route/interface lifecycle events.
+	var enginePtr *forward.Engine
+	udpMux = udp.NewMux(udp.Config{Trace: tr}, daemonUDPTx{engine: func() *forward.Engine { return enginePtr }})
+	icmpHandler := icmp.NewHandler(icmp.Config{
+		Rate:  cfg.ICMP.Rate,
+		Burst: cfg.ICMP.Burst,
+		Trace: tr,
+	}, daemonICMPTx{engine: func() *forward.Engine { return enginePtr }})
+	var err error
+	engine, err = forward.New(cfg, forward.Dependencies{
+		Routes: routes,
+		UDP:    udpMux,
+		ICMP:   icmpHandler,
+		Trace:  tr,
+	})
+	if err != nil {
+		return fail("engine", fmt.Errorf("create forwarding engine: %w", err))
+	}
+	enginePtr = engine
+	for i, item := range opened {
+		addrs := make([]netip.Prefix, 0, len(cfg.Ifaces[i].Addrs))
+		for _, raw := range cfg.Ifaces[i].Addrs {
+			p, perr := netip.ParsePrefix(strings.TrimSpace(raw))
+			if perr != nil {
+				return fail("engine", fmt.Errorf("interface %s: parse addr %q: %w", item.name, raw, perr))
+			}
+			addrs = append(addrs, p)
+		}
+		if err := engine.AddInterface(forward.Interface{
+			ID:      item.index,
+			Name:    item.name,
+			Device:  item.dev,
+			MTU:     cfg.Ifaces[i].MTU,
+			Addrs:   addrs,
+			Forward: cfg.Ifaces[i].Forward,
+		}); err != nil {
+			return fail("engine", fmt.Errorf("attach interface %s: %w", item.name, err))
+		}
+	}
+	for _, addr := range opts.BindUDP {
+		ep, berr := udpMux.Bind(addr)
+		if berr != nil {
+			return fail("udp", fmt.Errorf("bind UDP %s: %w", addr, berr))
+		}
+		echoWG.Add(1)
+		go func(ep udp.Endpoint) {
+			defer echoWG.Done()
+			daemonUDPEcho(ep)
+		}(ep)
+	}
+	runErr := make(chan error, 1)
+	go func() { runErr <- engine.Run(ctx) }()
+
+	fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, trace=%s, forwarding=%s)\n",
+		os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), traceStatus, forwardingMode)
 
 	signalCh := opts.Signals
 	if signalCh == nil {
@@ -217,7 +326,35 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	case sig := <-signalCh:
 		reason = "signal:" + sig.String()
 		emit(trace.LevelInfo, "dataplane.signal", trace.Str("signal", sig.String()))
+	case err := <-runErr:
+		// The engine only returns when its context is cancelled or its
+		// lifecycle is closed. Treat an unexpected return as a stop cause
+		// rather than hanging forever.
+		if err != nil {
+			emit(trace.LevelWarn, "dataplane.engine.error", trace.Str("error", err.Error()))
+			reason = "engine_error"
+		} else {
+			reason = "engine_stopped"
+		}
 	}
 
 	return stop(reason, level)
+}
+
+func daemonUDPEcho(ep udp.Endpoint) {
+	buf := make([]byte, 65535)
+	for {
+		n, src, err := ep.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		if n < 0 {
+			continue
+		}
+		if _, err := ep.WriteTo(buf[:n], src); err != nil {
+			// An unrouteable or closed egress is observable via udp.write.error
+			// in the trace; the echo loop keeps serving future datagrams.
+			continue
+		}
+	}
 }

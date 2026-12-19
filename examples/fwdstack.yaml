@@ -5,8 +5,9 @@
 # Print the effective configuration (defaults applied) with:
 #   go run ./cmd/fwdstack -config examples/fwdstack.yaml -print-config
 #
-# The data plane lifecycle is implemented (trace, routes, TUN open/close and
-# signal shutdown); packet forwarding is not assembled yet.
+# The data plane lifecycle and basic IPv4/IPv6 forwarding are implemented
+# (trace, routes, TUN open/close, egress and signal shutdown); conntrack, NAT,
+# port_map and CLI queue mounting are still not wired into the daemon.
 
 log_level: info
 trace: true

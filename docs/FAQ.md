@@ -13,12 +13,14 @@
 - 不带参数：打印 usage 并以退出码 2 结束，因为 daemon 需要 `-config`；
 - 带 `-config <file>` 但不给 `-check-config`/`-print-config`：先严格校验配置，
   然后启动数据面生命周期：按 `trace`/`trace_path` 初始化 tracer、安装 `routes`、
-  打开 `ifaces`，等待 `SIGINT`/`SIGTERM`；收到信号后逆序关闭接口并刷新 trace。
-  包转发尚未总装，启动行固定包含 `forwarding=not_assembled`。
+  打开 `ifaces`、装配 `forward.Engine`（读循环、路由出口、UDP mux 与 ICMP），
+  等待 `SIGINT`/`SIGTERM`；收到信号后逆序关闭接口、停止引擎并刷新 trace。
+  启动行固定包含 `forwarding=udp`。
 - 加 `-run-for <duration>`：执行同样的生命周期，到期后自动停止，适合冒烟与
   trace 验证，且不声明接口时不需要 root/TUN。
 
-配置本身是有效的；当前缺少的是 `forward.Engine` 的包转发管线，而不是启动流程。
+配置本身是有效的。当前可以按 `routes` 转发 IPv4/IPv6 包并处理本地 UDP/ICMP；
+`conntrack`/`nat`/`port_map` 与配置队列挂载仍未接入 daemon。
 
 部署前建议运行：
 
@@ -33,11 +35,12 @@ go run ./cmd/fwdstack -version
 ### Q2：`go test ./...` 通过，是否说明整个转发栈可用？
 
 不是。测试覆盖的是已经实现的包（IP、路由、ICMP、UDP、TUN、native TCP、
-配置加载/校验等）。`forward`、`conntrack`、`nat`、`portmap` 和 gVisor
-adapter 仍是 stub，有些方法会返回 `fwdstack: not implemented`，有些会直接
-`panic`；`internal/hostpath`、`internal/stats`、`internal/clock` 与
-`internal/queue/fifo`（含注册表）已实现并通过包级测试，但尚未接入
-`forward`，`queue/tuncake` 仍为 stub。
+`forward`、配置加载/校验等）。`forward.Engine` 已实现基础 IPv4/IPv6 转发、
+接口读循环、出口通道、本地 UDP/ICMP 分发与统计快照，并接入
+`hostpath`/`stats`/`clock`；`conntrack`、`nat`、`portmap`、`queue/tuncake`
+和 gVisor adapter 仍是 stub，有些方法会返回 `fwdstack: not implemented`，有些
+会直接 `panic`。`internal/queue/fifo`（含注册表）已实现并可作为
+`forward.Interface.Queue` 挂载，但 CLI 尚未从 `queues[]` 自动构造队列。
 
 ### Q3：哪些能力现在可以真正使用？
 
@@ -46,11 +49,13 @@ adapter 仍是 stub，有些方法会返回 `fwdstack: not implemented`，有些
 - native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
 - YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
 - 数据面生命周期：tracekit 初始化、路由安装、TUN 打开/关闭、信号驱动的优雅退出
+- 基础转发引擎：IPv4/IPv6 解析与重组、路由查找、TTL 递减、每接口出口通道与
+  可选出队队列、本地 UDP endpoint 投递/回包、ICMP 处理、全部接口并发读循环
 - 出口队列：`internal/queue` 类型注册表与 `internal/queue/fifo` 有界 FIFO
-  （尚未接入 `forward`，可在库级直接使用）
-- 本机地址/监听/已终结 TCP 匹配：`internal/hostpath`（尚未接入 `forward`）
-- 运行计数快照：`internal/stats`；可注入单调时钟/定时器：`internal/clock`
-  （均可在库级直接使用，尚未接入 `forward` 或运维端点）
+  （可挂到 `forward.Interface.Queue`；CLI 配置挂载尚未实现）
+- 本机地址/监听/已终结 TCP 匹配：`internal/hostpath`（已接入 `forward`）
+- 运行计数快照：`internal/stats`（`forward.Snapshot` 聚合接口/全局与子系统计数）；
+  可注入单调时钟/定时器：`internal/clock`（均可在库级直接使用）
 - 版本/commit/构建时间元数据、tar.gz 发布归档和 SHA-256 校验
 - 真实 TUN 三路径验收：ICMP echo、UDP echo、TCP 代理
 - 转发决策基准（规则规模 × 并发梯度）与 `go test` 内置的性能回归门禁
@@ -70,21 +75,23 @@ fwdstack -config /etc/fwdstack/config.yaml -run-for 5s
 ```
 
 直接运行（不带 `-check-config`/`-print-config`）会初始化 trace、安装路由、
-打开 TUN 并等待信号；`forward.Engine` 尚未总装，所以不会转发数据包，启动行
-标记 `forwarding=not_assembled`。配置格式、字段和验证规则见
-[CONFIG.md](CONFIG.md)。
+打开 TUN、装配 `forward.Engine`（按路由转发 IPv4/IPv6 包，本地 UDP/ICMP 走
+mux/handler）并等待信号；启动行标记 `forwarding=udp`。当前仍不包含
+conntrack/NAT44/portmap，也不会自动挂载 `queues[]` 中的出口队列；本地 UDP
+endpoint 的绑定目前通过库级 `daemonOptions.BindUDP`/`udp.Mux.Bind` 提供。
+配置格式、字段和验证规则见 [CONFIG.md](CONFIG.md)。
 
-### Q5：`forward.Engine.Ingest` 为什么直接 panic？
+### Q5：`forward.Engine` 现在会做什么？
 
-它仍是 stub：
+它已从 stub 落地为可用的数据面总装：`Ingest` 完成 IP 解析/校验和/分片重组、
+本地 UDP/ICMP 分发、策略检查、可选 conntrack/NAT 调用、TTL 递减、路由查找与
+出口投递；`Run` 为每个已注册接口驱动读循环和出口 owner；`Send`/`SendUDP`
+把本地生成的包送进同一路由/出口路径；`AddInterface`/`RemoveInterface`
+维护接口并同步 `hostpath` 与 `stats`；`Snapshot` 返回统计快照；`Close`
+停止读循环、排空出口缓冲并关闭队列。
 
-```go
-func (e *Engine) Ingest(...) Verdict { panic(errs.ErrNotImplemented) }
-```
-
-`Run`、`AddInterface`、`RemoveInterface`、`Close` 返回
-`ErrNotImplemented`，`Snapshot` 也会 panic。当前不要在生产路径调用
-`forward.Engine`。
+边界：`conntrack`/`nat` 表仍是 stub，CLI 也尚未注入；Egress 写错误/队列满会
+记入 drop 统计，接口队列只在调用方显式传入 `Interface.Queue` 时启用。
 
 ### Q6：gVisor 对照在哪里？
 
@@ -284,17 +291,17 @@ cfg.MaxConnsPerListener = 128
 ### Q25：`-L/-R` 配置了但没有监听/转发
 
 当前 `portmap.NewManager(...).Apply` 返回 `ErrNotImplemented`，
-`Status` 会 panic；`forward`/`conntrack`/`nat` 也都还是 stub。
-`hostpath` 已提供本地地址/listener/连接匹配表，但尚未接入 `forward`。
-配置示例只描述字段形状和预期语义，不能直接运行。参见
-[TCP-FORWARDING.md](TCP-FORWARDING.md)。
+`Status` 会 panic；`conntrack` 与 `nat` 仍是 stub。`forward.Engine` 已实现
+基础路由转发并接入 `hostpath`/UDP mux/ICMP，但没有 NAT/端口映射时不能提供
+地址共享或 `-L/-R` 语义。配置示例只描述字段形状和预期语义，不能直接运行。
+参见 [TCP-FORWARDING.md](TCP-FORWARDING.md)。
 
 ### Q26：TCP 转发包为什么不能直接注入 native 引擎？
 
-native 是**本地终结**平面，不是转发平面。普通转发 TCP 只需要
-conntrack/NAT/路由，不应参与 TCP 状态机；这部分属于尚未实现的
-`forward.Engine`。只有目的地址属于本机 listener 或本地 `Dial` 的流量才应
-进入 native。
+native 是**本地终结**平面，不是转发平面。普通转发 TCP 不应进入 TCP 状态机：
+`forward.Engine` 对未命中本机 TCP listener/连接的包按路由递减 TTL 后转发
+（有 conntrack/NAT 时再改写五元组；这两个子系统仍是 stub）。只有目的地址属于
+本机 listener 或本地 `Dial` 的流量才应进入 native。
 
 ### Q27：支持 NAT66 / IPv6 共享地址吗？
 

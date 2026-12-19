@@ -48,7 +48,7 @@ fwdstack 目前没有 HTTP 管理端点、指标端点或 gRPC 服务；`stats.C
 | E05 | `-config <valid> -check-config` | 0 | `fwdstack: configuration OK (<path>)` | 空 | 恰好一行；路径原样回显 | `E05-check-config-valid` |
 | E06 | `-config <invalid> -check-config` | 1 | 空 | `fwdstack: config <path>: invalid configuration:` + 每条问题 | 聚合报告全部问题，每条 `  - field: detail`；`log_level`/`nat.mode`/`tcp.max_conns` 各出现一次 | `E06-check-config-invalid` |
 | E07 | `-config <valid> -print-config` | 0 | 生效配置 YAML | 空 | 输出可被 `config.Parse` 重新读取；重复执行逐字节一致；默认值与 iface 默认 MTU 已填充 | `E07-print-config` |
-| E08 | `-config <daemon> -run-for=1ms` | 0 | `fwdstack: data plane started (...)` + `fwdstack: data plane stopped (run_for_elapsed)` | 空 | 有界启动生命周期：校验配置、初始化 trace、安装路由、打开接口，到期后逆序关闭并刷新 trace；启动行固定包含 `forwarding=not_assembled` | `E08-default-mode-starts-daemon` |
+| E08 | `-config <daemon> -run-for=1ms` | 0 | `fwdstack: data plane started (...)` + `fwdstack: data plane stopped (run_for_elapsed)` | 空 | 有界启动生命周期：校验配置、初始化 trace、安装路由、打开接口、装配 `forward.Engine` 与 UDP mux/ICMP，到期后逆序关闭并刷新 trace；启动行固定包含 `forwarding=udp` | `E08-default-mode-starts-daemon` |
 | E09 | `-check-config`（无 `-config`） | 2 | 空 | `fwdstack: -config is required with -check-config or -print-config` | 用法错误；不读取 stdin、不猜默认路径 | `E09-missing-config-flag` |
 | E10 | `-nope` | 2 | 空 | `flag provided but not defined: -nope` + usage | 未知 flag 一律失败，不做前缀/缩写匹配 | `E10-unknown-flag` |
 | E11 | `-version extra` | 2 | 空 | `fwdstack: unexpected argument "extra"` + usage | 不接受位置参数；即使前面的 flag 可独立成功也先拒绝 | `E11-positional-argument` |
@@ -149,8 +149,9 @@ fwdstack 目前没有 HTTP 管理端点、指标端点或 gRPC 服务；`stats.C
 
 - 不定义 HTTP/REST、gRPC、Unix socket 或指标端点；运行时观测尚未实现。
 - 不承诺 `internal/` 包可被模块外导入，也不为其提供语义化版本。
-- 不把“配置校验通过”表述为“可以转发”：E08 只启动数据面生命周期并固定输出
-  `forwarding=not_assembled`，包转发管线尚未总装。
+- 不把“配置校验通过”表述为“具备完整 NAT 网关能力”：E08 已启动基础数据面
+  （IPv4/IPv6 路由转发、UDP mux、ICMP）并固定输出 `forwarding=udp`，但
+  conntrack/NAT44/portmap 与 CLI `queues[]` 挂载仍不是端点契约范围。
 - 不覆盖真实 TUN、权限、跨平台二进制执行；这些见
   [xplat-smoke.md](xplat-smoke.md) 与 [E2E.md](E2E.md)。
 

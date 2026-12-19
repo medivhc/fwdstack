@@ -26,11 +26,14 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > 归还缓冲池），为后续转发总装提供可插拔队列实现；P49 补配置 `queues[]` →
 > FIFO 注册表跨包契约与 FIFO 队列 3 项基准，并把 P48 并行合并重复的 FIFO
 > 小节编号校正为 §3.18；P49 另落地 `hostpath`/`stats`/`clock` 运行时基础组件
-> 并补包级契约（§3.20），README 能力矩阵与已知限制同步更新。
-> 但 `forward.Engine`、`conntrack`、`nat`、`portmap` 仍是
-> 只有接口和类型的 stub。**当前版本还不能作为完整的转发守护进程运行，但已经
-> 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
-> 并验证主要故障的降级路径。**
+> 并补包级契约（§3.20），README 能力矩阵与已知限制同步更新；P51 落地
+> `forward.Engine` 并接入 CLI 数据面：接口并发读循环、IPv4/IPv6 路由转发、
+> 每接口出口通道、本地 UDP mux/ICMP、`hostpath`/`stats`/`clock`，NDJSON 业务
+> 路径可由 `tracekit query --event 'udp.*'` 验证。但 `conntrack`、`nat`、
+> `portmap` 仍是只有接口和类型的 stub，`queues[]` 尚未自动挂载。
+> **当前版本可以运行基础路径转发 daemon（无 NAT/端口映射），并能在启动前
+> 严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁、验证主要
+> 故障的降级路径。**
 
 本文按一条**部署旅程**组织：先确认能不能用，再逐步走到部署、验证和排障。可以
 顺序读，也可以直接跳到当前需要的阶段。
@@ -84,25 +87,26 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 | 确定性混沌演练（断连/抖动/磁盘满） | 可用 | `internal/chaos`、`scripts/chaos-drill.sh` |
 | trace 磁盘满降级为内存 ring | 可用 | `internal/trace` |
 | 数据面生命周期（trace/路由/TUN/信号关闭） | 可用 | `cmd/fwdstack`、`scripts/trace-query-smoke.sh` |
+| 基础转发引擎（接口读循环、IPv4/IPv6 转发、UDP mux/ICMP、统计） | 可用（P51） | `internal/forward`、`cmd/fwdstack` |
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack`（接口/类型已定义，方法返回 `errs.ErrNotImplemented`） |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
-| 完整转发管线、接口 worker | 未实现 | `internal/forward` |
-| FIFO 出口队列与类型注册表 | 可用（P48；尚未接入 forward） | `internal/queue`、`internal/queue/fifo` |
-| 本机地址/监听/已终结 TCP 匹配 | 可用（P49；尚未接入 forward） | `internal/hostpath` |
-| 运行计数快照聚合 | 可用（P49；尚未接入 forward/指标端点） | `internal/stats` |
-| 可注入单调时钟与定时器 | 可用（P49） | `internal/clock` |
+| FIFO 出口队列与类型注册表 | 可用（P48；可挂 `forward.Interface.Queue`，CLI 尚未自动挂载） | `internal/queue`、`internal/queue/fifo` |
+| 本机地址/监听/已终结 TCP 匹配 | 可用（P49/P51；已接入 `forward`） | `internal/hostpath` |
+| 运行计数快照聚合 | 可用（P49/P51；已接入 `forward`，无指标端点） | `internal/stats` |
+| 可注入单调时钟与定时器 | 可用（P49/P51；已接入 `forward`） | `internal/clock` |
 | tun-cake 队列适配器 | 未实现 | `internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
-| 完整转发 daemon（包转发管线） | 未实现 | `cmd/fwdstack` 只完成生命周期，`internal/forward` 仍是 stub |
+| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP） | 可用（P51；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
 
 “可用”表示有实现和测试，不表示已经达到生产强度；完整状态与已知限制见
 [docs/FAQ.md](docs/FAQ.md) 和 [docs/TCP-TERM.md](docs/TCP-TERM.md)。
 
 ### 1.3 现在不适合的场景
 
-- 需要直接把 fwdstack 当作转发守护进程长期跑在网关上（daemon 未总装）。
-- 需要 conntrack/NAT44/端口映射/`-L/-R` 的真实转发行为。
+- 需要 conntrack/NAT44/端口映射/`-L/-R` 的真实转发行为（当前仅基础 IPv4/IPv6
+  路由转发，不处理有状态 NAT/映射）。
+- 需要把 `queues[]` 配置自动挂载到接口或做完整网关容量承诺。
 - 需要 IPv6 转发面 NAT66/NAT64 或 IPv6 分片重组。
 - 需要多节点/集群能力：没有 daemon、节点间控制面、集群编排或高可用选主，
   当前验证范围是单进程内的数据面算子、跨平台契约和部署前配置。
@@ -252,7 +256,8 @@ RELEASE_E2E_SKIP_TUN=1 ./scripts/release-e2e.sh
 阶段、环境变量和最近一次实跑记录见 [docs/release-e2e.md](docs/release-e2e.md)。
 
 > 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验配置并启动
-> 数据面生命周期（trace、路由、TUN、信号关闭），但不会转发数据包。
+> 数据面（trace、路由、TUN、基础转发、UDP mux/ICMP、信号关闭）；当前不包含
+> conntrack/NAT44/端口映射，也不会自动挂载 `queues[]`。
 
 ## 4. 配置
 
@@ -291,7 +296,8 @@ tcp:
 顶层结构：`log_level`、`trace`/`trace_path`、`ifaces[]`、`routes[]`、
 `conntrack`、`nat`、`icmp`、`tcp`、`queues[]`、`port_map[]`。其中
 `conntrack`/`nat`/`port_map` 目前只被解析和校验，运行时尚未接通；`queues`
-的 FIFO 与注册表已实现，但尚未接入 `forward`/CLI 生命周期。
+的 FIFO 与注册表已实现并可挂载 `forward.Interface.Queue`，但 CLI 尚未从配置
+自动构造和挂载。
 
 ### 4.2 默认值与有效配置回显
 
@@ -351,25 +357,30 @@ fwdstack: config bad.yaml: invalid configuration:
 | 有界诊断运行 | `fwdstack -config <file> -run-for 5s` | 0/1 | 启动后到期自动停止 |
 | 用法错误 | 缺 `-config`、未知参数、`-check-config` 与 `-print-config` 同用 | 2 | usage/错误到 stderr |
 
-### 5.2 数据面生命周期（当前不转发）
+### 5.2 数据面生命周期与基础转发
 
 ```sh
 $ fwdstack -config examples/fwdstack.yaml -run-for 1s
-fwdstack: data plane started (pid=1234, ifaces=2, routes=2, trace=./out/trace.ndjson, forwarding=not_assembled)
+fwdstack: data plane started (pid=1234, ifaces=2, routes=2, trace=./out/trace.ndjson, forwarding=udp)
 fwdstack: data plane stopped (run_for_elapsed)
 $ echo $?
 0
 ```
 
-不带 `-run-for` 时等待 `SIGINT`/`SIGTERM`，收到后先关闭接口，再写
-`dataplane.stop`，最后 `trace.stop` 刷盘。启动阶段会按 `trace`/`trace_path`
-初始化 tracer、安装 `routes`、打开 `ifaces`；任何一步失败都会写
-`dataplane.start.error` 并以退出码 1 结束。打开真实 TUN 需要
-`/dev/net/tun` 与 root/`CAP_NET_ADMIN`；只想验证生命周期与 trace 时，用不含
-`ifaces` 的配置。数据包转发仍未总装，启动行固定标记
-`forwarding=not_assembled`。trace 查询见
-[docs/TRACE.md](docs/TRACE.md)，可用 `./scripts/trace-query-smoke.sh`
-复验（无需 root/TUN）。
+不带 `-run-for` 时等待 `SIGINT`/`SIGTERM`，收到后先关闭接口以解除读循环阻塞，
+再停止 `forward.Engine`/UDP mux、排空出口缓冲并写 `dataplane.stop`，最后
+`trace.stop` 刷盘。启动阶段会按 `trace`/`trace_path` 初始化 tracer、安装
+`routes`、打开 `ifaces`、装配 `forward.Engine`（每个接口的读循环/出口通道、
+本地 UDP mux、ICMP handler）；任何一步失败都会写 `dataplane.start.error` 并以
+退出码 1 结束。打开真实 TUN 需要 `/dev/net/tun` 与 root/`CAP_NET_ADMIN`；
+只想验证生命周期与 trace 时，用不含 `ifaces` 的配置。
+
+数据包按 `routes` 做 IPv4/IPv6 基础转发（递减 TTL、校验和、入口策略），本地
+目的 UDP/ICMP 可走 mux/handler；`forward.Snapshot()` 聚合全局/接口和子系统
+计数。`conntrack`/NAT44/portmap 与 `queues[]` 自动挂载仍未接入。启动行固定
+标记 `forwarding=udp`。trace 查询见 [docs/TRACE.md](docs/TRACE.md)，可用
+`./scripts/trace-query-smoke.sh` 复验（无需 root/TUN；同时查询 `dataplane.*`
+与 `udp.*`）。
 
 ### 5.3 三平台安装
 
@@ -440,7 +451,7 @@ for {
 完整说明、`-L/-R` 配置模型和包所有权约定见
 [docs/TCP-FORWARDING.md](docs/TCP-FORWARDING.md)。
 
-### 5.5 目标 daemon 形态（转发管线尚未实现）
+### 5.5 目标 daemon 形态（NAT/端口映射尚未接入）
 
 目标部署形态、环境准备、权限、systemd 草案和当前可执行的验证步骤见
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。跨平台安装与升级见
@@ -581,7 +592,8 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 ### 7.3 可观测性
 
 - **统计快照**：`internal/stats.Collector` 聚合全局/接口计数与
-  conntrack/NAT/queue/tcpterm 快照，但尚未接入 `forward`，也没有 HTTP 指标端点。
+  conntrack/NAT/queue/tcpterm 快照；`forward.Engine` 已接入计数与队列源，
+  但还没有 HTTP 指标端点。
 - **trace**：NDJSON 事件，路径由 `trace_path` 指定；磁盘满时降级为内存 ring，
   见 [docs/TRACE.md](docs/TRACE.md)。
 - **告警**：`internal/alert` 提供模型、fanout 和去重；`internal/resilience`
@@ -593,15 +605,17 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 
 ### 7.4 已知限制与当前边界
 
-- 还没有完整转发的 daemon：`cmd/fwdstack` 能加载/校验配置、初始化 trace、
-  安装路由、打开 TUN、处理信号并优雅关闭，但不会转发数据包。
+- 基础转发已接通：`cmd/fwdstack` 能加载/校验配置、初始化 trace、安装路由、
+  打开 TUN、按路由转发 IPv4/IPv6 包、处理本地 UDP/ICMP、处理信号并优雅关闭；
+  但还不是完整 NAT 网关。
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
-- 完整转发快路径（conntrack → NAT → route → queue）尚未接通：
-  `internal/conntrack`、`internal/nat`、`internal/portmap`、`internal/forward`
-  目前只有接口与类型，方法返回 `errs.ErrNotImplemented`（部分方法直接
-  panic）。`internal/hostpath`、`internal/stats` 与 `internal/clock` 已实现并
-  通过包级测试，`internal/queue` 与 `internal/queue/fifo` 也已实现有界
-  FIFO/注册表，但 `forward` 尚未创建或驱动这些组件；
+- 有状态转发路径（conntrack → NAT → route → queue）尚未完整接通：
+  `internal/forward` 已实现包管线并预留 conntrack/NAT/接口队列挂载点，但
+  `internal/conntrack`、`internal/nat`、`internal/portmap` 仍是 stub（方法返回
+  `errs.ErrNotImplemented`，部分方法直接 panic）；`internal/hostpath`、
+  `internal/stats`、`internal/clock` 已接入 `forward`。`internal/queue` 与
+  `internal/queue/fifo` 已实现有界 FIFO/注册表，可在库级挂载到
+  `forward.Interface.Queue`，但 CLI 尚未从 `queues[]` 自动创建队列；
   `internal/queue/tuncake` 仍为 stub。
 - `route.Lookup` 已改为不可变快照上的最长前缀索引，并按前缀长度分桶；尚未实现
   每流路由缓存，规则变更仍会重建整份快照。
@@ -616,8 +630,8 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
   真实 TUN 三路径验收不等于生产容量承诺，见 [docs/E2E.md](docs/E2E.md)。
 - P7 混沌演练是确定性库级演练，不模拟内核/网卡/云网络故障；真实 `tc netem`、
   TUN down 和受限 tmpfs 演练只在 staging 执行，见 [docs/CHAOS.md](docs/CHAOS.md)。
-- 降级控制器已实现，但完整转发总装前尚未接入 `forward` 的接口生命周期和出口
-  队列；接入点与后续工作见 [docs/CHAOS.md](docs/CHAOS.md)。
+- 降级控制器已实现，但尚未接入 `forward` 的接口生命周期和出口队列；接入点
+  与后续工作见 [docs/CHAOS.md](docs/CHAOS.md)。
 
 ## 8. 参考
 
@@ -637,8 +651,8 @@ usage: fwdstack -config <file> [-check-config|-print-config]
 
 fwdstack loads and validates YAML configuration. Without a mode flag it
 starts the data-plane lifecycle: it initialises tracekit, installs routes,
-opens configured interfaces and waits for a shutdown signal. Packet
-forwarding is not assembled in this build.
+opens configured interfaces, assembles the forwarding engine (IPv4/IPv6
+route forwarding, UDP mux and ICMP) and waits for a shutdown signal.
 
 flags:
   -check-config
@@ -721,7 +735,7 @@ flag provided but not defined: -nope
 ### 8.3 仓库结构
 
 ```
-cmd/fwdstack/              配置检查 + 数据面生命周期 CLI（转发管线尚未总装）
+cmd/fwdstack/              配置检查 + 数据面生命周期与基础转发 CLI
 cmd/fwdstack-demo/         真实 TUN 三路径验收用的 demo 程序
 examples/                  可直接校验的示例配置
 internal/tunio/            平台 TUN 适配（Linux TUN / Windows Wintun / Android VpnService fd）
@@ -740,10 +754,10 @@ internal/contracts/        跨包与跨平台契约测试
 internal/conntrack/        连接跟踪（stub）
 internal/nat/              NAT44（stub）
 internal/portmap/          -L/-R 端口映射（stub）
-internal/forward/          转发总装（stub）
-internal/hostpath/         本机地址与本地终结跟踪（P49，尚未接入 forward）
+internal/forward/          转发总装（P51：读循环/路由转发/出口/本地 UDP/ICMP/统计）
+internal/hostpath/         本机地址与本地终结跟踪（P49，已接入 forward）
 internal/queue/            出口队列接口与注册表（FIFO 在 fifo/；tuncake/ 仍为 stub）
-internal/stats/            运行计数快照聚合（P49，尚未接入 forward）
+internal/stats/            运行计数聚合（P49，已接入 forward；无指标端点）
 internal/trace/            tracekit 封装与磁盘满降级
 internal/alert/            告警模型、fanout、去重与 trace 接入点
 internal/resilience/       故障信号到降级动作/告警的策略层
