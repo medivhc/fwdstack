@@ -455,3 +455,85 @@ func TestIngestForwardsIPv6UDPAndDecrementsHopLimit(t *testing.T) {
 		t.Fatalf("IPv6 payload = %q", got)
 	}
 }
+
+func TestIngestReassemblesIPv6FragmentsAndForwards(t *testing.T) {
+	inDev := newMemDevice("tun0")
+	outDev := newMemDevice("tun1")
+	routes := route.New()
+	if err := routes.Add(route.Route{Dst: netip.MustParsePrefix("2001:db8:2::/64"), IfIndex: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(config.Config{}, Dependencies{Routes: routes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	if err := e.AddInterface(Interface{ID: 0, Device: inDev, Addrs: []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AddInterface(Interface{ID: 1, Device: outDev, Addrs: []netip.Prefix{netip.MustParsePrefix("2001:db8:2::/64")}, Forward: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := buildUDPPacket(netip.MustParseAddrPort("[2001:db8:1::2]:40000"), netip.MustParseAddrPort("[2001:db8:2::2]:5353"), []byte("fragmented-v6-forward"))
+	if err != nil {
+		t.Fatalf("buildUDPPacket: %v", err)
+	}
+	transport := raw[40:]
+	fragment := func(offset, n int, more bool) []byte {
+		out := make([]byte, 40+8+n)
+		copy(out, raw[:40])
+		out[6] = 44
+		binary.BigEndian.PutUint16(out[4:6], uint16(8+n))
+		out[40] = 17
+		frag := uint16(offset)
+		if more {
+			frag |= 1
+		}
+		binary.BigEndian.PutUint16(out[42:44], frag)
+		binary.BigEndian.PutUint32(out[44:48], 0x11223344)
+		copy(out[48:], transport[offset:offset+n])
+		return out
+	}
+	second := fragment(24, len(transport)-24, false)
+	first := fragment(0, 24, true)
+
+	// The first fragment to arrive is buffered, not counted as a malformed
+	// drop, and produces no egress write.
+	if v := e.Ingest(0, packetBuffer(second), 1); v != VerdictDrop {
+		t.Fatalf("partial fragment verdict = %v, want VerdictDrop", v)
+	}
+	if snap := e.Snapshot(); snap.Global.Drops != 0 {
+		t.Fatalf("partial fragment drops = %d, want 0", snap.Global.Drops)
+	}
+	if got := len(outDev.written()); got != 0 {
+		t.Fatalf("partial fragment egress writes = %d, want 0", got)
+	}
+
+	if v := e.Ingest(0, packetBuffer(first), 2); v != VerdictForward {
+		t.Fatalf("completing fragment verdict = %v, want VerdictForward", v)
+	}
+	out := outDev.written()
+	if len(out) != 1 {
+		t.Fatalf("reassembled IPv6 egress writes = %d, want 1", len(out))
+	}
+	info, err := ip.Parse(out[0])
+	if err != nil {
+		t.Fatalf("Parse reassembled forwarded IPv6: %v", err)
+	}
+	if info.Version != ip.V6 || info.IsFrag || info.Proto != 17 || info.IHL != 40 || info.TTL != localTTL-1 {
+		t.Fatalf("reassembled forwarded info = %+v", info)
+	}
+	l4 := out[0][info.L4Off : info.L4Off+info.L4Len]
+	if got := ip.L4Checksum(info.Src, info.Dst, 17, l4); got != 0 {
+		t.Fatalf("forwarded IPv6 UDP checksum invalid: 0x%04x", got)
+	}
+	if got := l4[8:]; !bytes.Equal(got, []byte("fragmented-v6-forward")) {
+		t.Fatalf("forwarded IPv6 payload = %q", got)
+	}
+	if snap := e.Snapshot(); snap.Global.Drops != 0 {
+		t.Fatalf("snapshot after IPv6 reassembly = %+v", snap)
+	}
+	if got := e.reasm.Stats().Reassembled; got != 1 {
+		t.Fatalf("reassembled IPv6 datagrams = %d, want 1", got)
+	}
+}

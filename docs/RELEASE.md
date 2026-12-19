@@ -25,8 +25,8 @@
 
 - **平台 TUN**：Linux `/dev/net/tun`（可选 `IFF_VNET_HDR`）、Windows Wintun
   DLL、Android `VpnService` fd，以及已有 fd 接管。
-- **包与路由**：固定上限缓冲池、IPv4/IPv6 解析与校验和、IPv4 分片重组、
-  不可变快照上的最长前缀路由。
+- **包与路由**：固定上限缓冲池、IPv4/IPv6 解析与校验和、IPv4/IPv6 分片重组
+  （P52 补齐 IPv6，含乱序、重叠、上限与超时）、不可变快照上的最长前缀路由。
 - **本机 L4 终结**：ICMPv4/ICMPv6 echo 与错误生成/限速、UDP endpoint 复用、
   native TCP 终结（握手、重传、SACK、窗口、FIN/RST）。
 - **配置与运维**：YAML/JSON 加载、默认值归一化、聚合校验、有效配置回显；
@@ -42,22 +42,22 @@
 
 | 缺口 | 包/入口 | 影响 |
 |---|---|---|
-| 完整转发管线、接口 worker、出口队列 | `internal/forward` | 没有总装后的转发 daemon |
-| 连接跟踪与 TCP 状态表 | `internal/conntrack` | 无状态化转发/NAT 基础 |
-| NAT44（SNAT/DNAT） | `internal/nat` | 不能做地址转换 |
+| 完整有状态转发（conntrack/NAT/端口映射）、CLI 队列挂载 | `internal/forward`、`internal/conntrack`、`internal/nat`、`internal/portmap`、`cmd/fwdstack` | 基础 IPv4/IPv6 路由转发 daemon 已可用，但 NAT/端口映射与 `queues[]` 自动挂载尚未接入 |
+| 连接跟踪与 TCP 状态表 | `internal/conntrack` | 仍是 stub，无状态化转发/NAT 基础 |
+| NAT44（SNAT/DNAT） | `internal/nat` | 仍是 stub，不能做地址转换 |
 | `-L/-R` 端口映射 | `internal/portmap` | 配置可写但不生效 |
-| FIFO / tun-cake 队列 | `internal/queue` | 无出口整形与背压 |
+| FIFO / tun-cake 队列 | `internal/queue` | FIFO 可用并可挂 `forward.Interface.Queue`，CLI 尚未自动挂载；tun-cake 仍是 stub |
 | gVisor TCP adapter | `internal/tcpterm/gvisor` | 只有 native TCP 实现 |
-| 转发 daemon / 完整启动流程 | `cmd/fwdstack` | `-config` 只校验/打印，不启动数据面 |
+| 完整 NAT 网关启动流程 | `cmd/fwdstack` | `-config` 已启动基础 IPv4/IPv6 转发 daemon；NAT44/portmap 未接入 |
 
 其它边界：
 
 - 发布归档只覆盖 `linux/amd64` 与 `linux/arm64`；Windows 走源码/Wintun DLL，
   Android 走 App 内嵌库，暂不生成 MSI/ZIP/AAR。
 - 纯 Go 项目，不存在 Python wheel；验证替代见 §7。
-- IPv6 分片重组未实现；性能数字只用于同机回归，不是生产容量承诺。
-- `forward`、`conntrack`、`nat`、`portmap`、`queue` 等 stub 包的存在不改变
-  “当前不可生产转发”的结论。
+- 性能数字只用于同机回归，不是生产容量承诺；IPv6 分片重组已由 P52 支持。
+- `conntrack`、`nat`、`portmap` 等 stub 包的存在不改变“当前不能作为完整
+  NAT 网关生产部署”的结论；`forward` 基础数据面与 FIFO 队列已落地。
 
 ### 1.2 平台支持矩阵
 
@@ -69,8 +69,9 @@
 | darwin/arm64、darwin/amd64 | 无（未实现 `tun_darwin`/NetworkExtension） | macOS CI 原生 `go build`/`go test -short`；Linux 只交叉编译 | — | 仅构建；TCP/UDP 与 linux 走同一套一致性契约 |
 | 其它 GOOS | 无 | 可编译，`tunio.Open`/`FromFD` 返回明确错误 | — | 仅构建 |
 
-“数据面可用”指 `tunio.Device` 能收发完整 IP 包；`forward`、`conntrack`、`nat`、
-`portmap` 仍未完成，不因平台支持而变成生产可用。平台差异、交叉编译与冒烟命令
+“数据面可用”指 `tunio.Device` 能收发完整 IP 包；`forward` 已可做基础
+IPv4/IPv6 路由转发，但 `conntrack`、`nat`、`portmap` 仍未完成，不因平台支持
+而变成完整 NAT 网关或生产可用。平台差异、交叉编译与冒烟命令
 见 [PLATFORMS.md](PLATFORMS.md)，安装步骤见 [INSTALL.md](INSTALL.md)。
 
 ### 1.3 v1.1 候选后的 IPv6/边缘加固（P34）

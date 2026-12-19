@@ -1,4 +1,4 @@
-// Package ip parses and validates IPv4/IPv6 headers, checksums and IPv4
+// Package ip parses and validates IPv4/IPv6 headers, checksums and IPv4/IPv6
 // fragment reassembly.
 package ip
 
@@ -53,6 +53,16 @@ type Info struct {
 	MoreFrag bool
 	FragID   uint32
 	IsFrag   bool
+
+	// FragHdrOff, FragPrevOff and FragNext describe the IPv6 Fragment header
+	// when IsFrag is set. FragHdrOff is the offset of the 8-byte Fragment
+	// header, FragPrevOff is the offset of the Next Header byte that points at
+	// it (6 for the fixed header or the start of the preceding extension
+	// header), and FragNext is the Fragment header's Next Header field. They
+	// are zero for IPv4 and non-fragmented IPv6 packets.
+	FragHdrOff  int
+	FragPrevOff int
+	FragNext    uint8
 }
 
 // Parse parses an IPv4 or IPv6 packet without modifying it. Trailing bytes
@@ -135,6 +145,7 @@ func parseIPv6(b []byte) (Info, error) {
 
 	next := b[6]
 	off := minIPv6Header
+	prevNextOff := 6
 	for depth := 0; ; depth++ {
 		switch next {
 		case protoHopByHop, protoRouting, protoDestOptions:
@@ -149,6 +160,7 @@ func parseIPv6(b []byte) (Info, error) {
 				return Info{}, fmt.Errorf("%w: invalid IPv6 extension header length", ErrMalformed)
 			}
 			next = b[off]
+			prevNextOff = off
 			off += hlen
 			info.IHL = off
 
@@ -164,6 +176,7 @@ func parseIPv6(b []byte) (Info, error) {
 				return Info{}, fmt.Errorf("%w: invalid IPv6 AH length", ErrMalformed)
 			}
 			next = b[off]
+			prevNextOff = off
 			off += hlen
 			info.IHL = off
 
@@ -180,6 +193,9 @@ func parseIPv6(b []byte) (Info, error) {
 			info.FragOff = int(frag & 0xfff8)
 			info.MoreFrag = frag&0x1 != 0
 			next = b[off]
+			info.FragHdrOff = off
+			info.FragPrevOff = prevNextOff
+			info.FragNext = next
 			off += 8
 			info.IHL = off
 			// Only the first fragment contains the fragmentable part's
@@ -338,14 +354,15 @@ func checksum(data []byte) uint32 {
 	return sum
 }
 
-// FragStats reports IPv4 reassembly activity.
+// FragStats reports IPv4/IPv6 reassembly activity.
 type FragStats struct {
 	Reassembled uint64
 	Dropped     uint64
 	Timeouts    uint64
 }
 
-// Reassembler reassembles IPv4 fragments. IPv6 fragments are passed through.
+// Reassembler reassembles IPv4 and IPv6 fragments. Non-fragmented packets are
+// passed through untouched.
 type Reassembler interface {
 	// Feed consumes b; when complete it returns a newly owned buffer.
 	Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer, complete bool, err error)

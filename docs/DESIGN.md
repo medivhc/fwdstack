@@ -52,7 +52,7 @@
 MVP（阶段 1，W-10..W-15）：
 
 - Linux TUN（`IFF_TUN | IFF_NO_PI`，可选 `IFF_VNET_HDR`），多接口（至少 2 个 TUN）。
-- IPv4/IPv6 解析与校验；IPv4 分片重组；IPv6 基本扩展头与转发。
+- IPv4/IPv6 解析与校验；IPv4/IPv6 分片重组；IPv6 基本扩展头与转发。
 - 路由表（最长前缀匹配、metric、直连/网关、MTU）。
 - IPv4 conntrack + NAT44（SNAT、DNAT、端口分配、超时回收）。
 - ICMPv4 本地应答/错误生成/错误转发；ICMPv6 最小集合。
@@ -178,8 +178,9 @@ tun-cake 是“TUN 层用户态 CAKE qdisc”，它的 `Engine` 是单 goroutine
 
 1. **链路读取**：`tunio.Device.Read` 批量读；记录 `IngressTS`、`IfIndex`。
 2. **基本校验**：版本、首部长度、总长度、IPv4 首部校验和；截断包丢弃。
-3. **IPv4 分片重组**：非首片/分片进入重组表；完整后继续。IPv6 分片按 D3
-   透传（不重组），除非目的是本机 TCP（见 §5.4）。
+3. **IPv4/IPv6 分片重组**：分片进入有界重组表；完整后去除 IPv4 分片字段
+   或 IPv6 Fragment 头并继续后续本地/转发判定（P52）。重组失败/超时/超限
+   丢弃并按原因计数；IPv6 不做 NAT（D3）。
 4. **本地 TCP 判定**：`hostpath.MatchTCP(tuple)`。命中则交给 `tcpterm`，
    **不再进入 conntrack/NAT**（理由见 §6.4）。这是唯一的“先于 conntrack”分支。
 5. **conntrack 查找/创建**：按原始方向 tuple 查找；未命中时按协议创建 entry
@@ -445,7 +446,7 @@ func ValidateChecksum(b []byte, info Info) bool
 func SetTTL(b []byte, info *Info, ttl uint8)
 func UpdateChecksum(b []byte, info Info) // IPv4 首部
 
-// Reassembler 只处理 IPv4；IPv6 分片按 D3 透传。
+// Reassembler 处理 IPv4 与 IPv6 分片；非分片包原样透传。
 type Reassembler interface {
     // Feed 返回完整包（可能是新 buffer）与 complete；未完成时返回 nil,false。
     // 无论是否 complete，输入 b 的所有权都归 Reassembler；complete=true 时
@@ -461,7 +462,9 @@ type Reassembler interface {
 - IPv4：校验 version/IHL/total length；首部校验和必须验证。分片偏移以 8 字节为单位；
   首片包含 L4 头；重组完成后再交给 conntrack。
 - IPv6：解析固定头 + 常见扩展头（Hop-by-Hop、Routing、Fragment、Destination Options）；
-  MVP 只要求能正确跳过扩展头并转发；分片不重组（D3）。
+  P52 起分片按 RFC 8200 重组：保留不可分片扩展头链，去除 8 字节 Fragment 头，
+  把前一个 Next Header 指向 Fragment 头的 Next Header，并更新 IPv6 载荷长度；
+  载荷为空的原子分片也可还原为未分片包。IPv6 仍不做 NAT（D3）。
 - 截断/畸形包返回 `ErrMalformed`，由 pipeline 计数并丢弃，不 panic。
 - 分片重组表有界：默认 1024 个 key / 4 MiB，30s 超时；超限丢弃最旧/新包并计数。
 - `Info` 是值类型，不分配；`Parse` 不修改包体。
@@ -1196,15 +1199,16 @@ func RewriteReply(e *conntrack.Entry, b *pkt.Buffer, info *ip.Info) error
 
 ### 5.4 分片、MTU 与 hairpin
 
-- **入站 IPv4 分片**：在 conntrack 之前重组；否则非首片没有 L4 头，无法做 NAT。
-  重组失败/超时丢包并计数。
+- **入站 IPv4/IPv6 分片**：在 conntrack 与本地 L4 判定之前重组；否则非首片没有
+  L4 头，无法做 NAT/端口匹配。重组失败/超时/超限丢包并计数。
 - **出站分片**：NAT 改写后如果 `len > egress MTU`：
   - DF=0：按 IPv4 分片；每个分片复制 L4 校验和（L4 校验和覆盖整个数据报，
     分片共享同一个值），重新计算每个 IP 首部校验和；
   - DF=1：丢弃并生成 ICMP frag needed（IPv4）或 packet too big（IPv6），
     携带出口 MTU。
-- **IPv6**：D3 透传；不重组、不做 NAT。转发时只递减 hop limit、查路由、
-  按 MTU 生成 ICMPv6 packet too big。IPv6 分片原样转发。
+- **IPv6**：D3 透传；不做 NAT，但 P52 起在入站路径重组分片，重组完成后再做
+  本地判定或转发。转发时只递减 hop limit、查路由、按 MTU 生成 ICMPv6 packet
+  too big。未完成的分片在有界表中等待，超时/超限计数丢弃。
 - **Hairpin**：内网客户端访问外部发布地址时，DNAT 到内部目标后再 SNAT 到
   网关地址；回复路径要能命中同一 entry。MVP 默认关闭；开启时需要额外路由/
   回环测试，避免把包送回 TUN 形成环。
@@ -1976,8 +1980,9 @@ TCP 终结（W-13 验收，不阻塞 G1 转发）：
 3. **IPv6-only 场景限制**：如果 nexus 网络是 IPv6-only，MVP 的 NAT44 无法提供
    地址共享；只能透传。必须在产品文档中写明，不能假装支持。
 4. **NAT66 不在 MVP**；阶段 2 评估 NAT66/NPTv6，接口预留（§5.5）。
-5. **IPv6 分片**：MVP 透传，不重组；如果目的为本机 TCP，gVisor 是否需要重组
-   要在 W-13 验证；若 gVisor 不支持，则本地 IPv6 TCP 暂不支持，明确报错。
+5. **IPv6 分片**：P52 已在 `internal/ip` 与 `forward.Engine` 实现有界重组，
+   本地 UDP/ICMP 与转发路径都在完整包上继续；原型阶段曾计划透传不重组，现已
+   按实际实现更新。IPv6 仍不做 NAT66/NAT64。
 
 ---
 

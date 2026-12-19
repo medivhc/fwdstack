@@ -1,7 +1,7 @@
 # fwdstack
 
 fwdstack 是一个面向 Linux TUN、Windows Wintun 与 Android VpnService 的 Go 用户态
-L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UDP 本地处理、TCP
+L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、ICMP/UDP 本地处理、TCP
 终结，以及规划中的 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是
 在单个进程内完成手机 VPN、边缘网关或容器网络的数据面。
 
@@ -29,14 +29,12 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > 并补包级契约（§3.20）；P51 固定配置 → `conntrack`/`nat`、配置 → TCP
 > 终结/portmap 适配器与 `forward` 总装/FIFO/`stats` 快照 3 条跨包契约，补记
 > P50 `hostpath` 基准并新增 3 项包级基准（§3.21 与 `benchmarks.md` §39）；
-> P51-next 落地真实 `forward` 转发引擎与 CLI UDP 数据面（§3.22），P52 补配置 →
-> 转发/本地 UDP/ICMP、`Interface.Queue` → FIFO → 统计与 CLI 双接口转发/ICMP
-> 3 条跨包契约，并新增 4 项转发引擎/CLI UDP 基准（§3.23 与 `benchmarks.md` §41）。
-> README 能力矩阵与已知限制同步更新。
-> 但 `conntrack`/`nat`/`port_map`/`queue/tuncake` 与 gVisor adapter 的运行路径
-> 仍是 stub（§3.21 已固定显式 `ErrNotImplemented` 与配置映射边界），CLI 尚未
-> 自动从 `queues[]` 挂载队列。
-> **当前版本还不能作为完整的转发守护进程运行，但已经
+> P51 落地 `forward.Engine` 与 CLI UDP 数据面；P52 实现 IPv6 分片重组并接入
+> `forward.Engine` 的本地/转发路径（§3.23），去除 Fragment 头、保持不可分片
+> 扩展头链并重算载荷长度，同时覆盖乱序、重叠、资源上限与超时。`conntrack`/
+> `nat`/`portmap` 的运行路径仍是 stub（§3.21 已固定显式
+> `ErrNotImplemented` 与配置映射边界）。
+> **当前版本已经可以运行基础 IPv4/IPv6 转发 daemon，但还不是完整 NAT 网关；
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
 > 并验证主要故障的降级路径。**
 
@@ -75,7 +73,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 |---|---|---|
 | 平台 TUN 打开、单包读写、`IFF_VNET_HDR`、已有 fd 接管 | 可用 | `internal/tunio`（Linux TUN、Windows Wintun、Android VpnService fd） |
 | 包缓冲与固定上限缓冲池 | 可用 | `internal/pkt` |
-| IPv4/IPv6 解析、IPv4 校验和、IPv4 分片重组 | 可用 | `internal/ip` |
+| IPv4/IPv6 解析、IPv4 校验和、IPv4/IPv6 分片重组 | 可用（P52 补齐 IPv6） | `internal/ip` |
 | 最长前缀路由表（不可变快照 + 长度分桶索引） | 可用 | `internal/route` |
 | ICMPv4/ICMPv6 本地应答、错误生成、限速 | 可用 | `internal/icmp` |
 | UDP 本地 endpoint 复用器 | 可用 | `internal/udp` |
@@ -92,7 +90,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 | 确定性混沌演练（断连/抖动/磁盘满） | 可用 | `internal/chaos`、`scripts/chaos-drill.sh` |
 | trace 磁盘满降级为内存 ring | 可用 | `internal/trace` |
 | 数据面生命周期（trace/路由/TUN/信号关闭） | 可用 | `cmd/fwdstack`、`scripts/trace-query-smoke.sh` |
-| 基础转发引擎（接口读循环、IPv4/IPv6 转发、UDP mux/ICMP、统计） | 可用（P51） | `internal/forward`、`cmd/fwdstack` |
+| 基础转发引擎（接口读循环、IPv4/IPv6 转发、UDP mux/ICMP、统计） | 可用（P51；P52 接入 IPv6 分片重组） | `internal/forward`、`cmd/fwdstack` |
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack`（接口/类型已定义，方法返回 `errs.ErrNotImplemented`） |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
@@ -112,7 +110,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 - 需要 conntrack/NAT44/端口映射/`-L/-R` 的真实转发行为（当前仅基础 IPv4/IPv6
   路由转发，不处理有状态 NAT/映射）。
 - 需要把 `queues[]` 配置自动挂载到接口或做完整网关容量承诺。
-- 需要 IPv6 转发面 NAT66/NAT64 或 IPv6 分片重组。
+- 需要 IPv6 转发面 NAT66/NAT64（IPv6 分片重组已由 P52 支持）。
 - 需要多节点/集群能力：没有 daemon、节点间控制面、集群编排或高可用选主，
   当前验证范围是单进程内的数据面算子、跨平台契约和部署前配置。
 - 需要生产容量承诺：真实 TUN 验收和基准只证明路径与内容正确性。
@@ -625,8 +623,9 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
 - `route.Lookup` 已改为不可变快照上的最长前缀索引，并按前缀长度分桶；尚未实现
   每流路由缓存，规则变更仍会重建整份快照。
 - `-L/-R` 端口映射、nexus 发布和 tun-cake 队列只有接口，没有运行时实现。
-- 转发面 IPv6 只计划做透传；MVP 不做 NAT66/NAT64，也没有 IPv6 分片重组。
-  native TCP 可以处理 IPv6 连接，但不改变转发面的上述限制。
+- 转发面 IPv6 不做 NAT66/NAT64，只做透传与 IPv6 分片重组（P52 在 `forward`
+  入站路径去除 Fragment 头并保留不可分片扩展头链）。native TCP 可以处理 IPv6
+  连接，但不改变转发面的上述限制。
 - gVisor adapter 仍是 stub；native TCP 是当前唯一可用的终结实现。
 - `internal/tunio` 提供 Linux TUN、Windows Wintun 和 Android VpnService fd 三种
   后端；Windows 需要外部 `wintun.dll`，Android 只能通过 `FromVpnService` 接入，

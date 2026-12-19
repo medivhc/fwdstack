@@ -15,11 +15,9 @@
 > 配置 `queues[]` → FIFO 跨包契约、FIFO 队列基准，并把重复的 P48 FIFO 小节
 > 编号校正为 §3.18；P49 另把 `hostpath`/`stats`/`clock` 运行时基础组件落地
 > 并补包级契约，编号为 §3.20；P51 补配置 → `conntrack`/`nat`、TCP/portmap
-> 适配器与 `forward` 总装/FIFO/`stats` 快照跨包契约（§3.21）；P51-next 落地
-> 真实转发引擎与 CLI UDP 数据面（§3.22）；P52 补配置 → 转发/本地 UDP/ICMP、
-> `Interface.Queue` → FIFO → 统计与 CLI 双接口转发/ICMP 契约（§3.23），并补记
-> P50 hostpath 基准、P51 3 项运行时边界基准与 P52 4 项转发/CLI UDP 基准
-> （`benchmarks.md` §39、§41，相关入口见 §42）。
+> 适配器与 `forward` 总装/FIFO/`stats` 快照跨包契约（§3.21）；P51 落地
+> `forward.Engine` 与 CLI UDP 数据面（§3.22），P52 补齐 IPv6 分片重组并接入
+> `forward.Engine` 入站路径（§3.23）。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -71,7 +69,7 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17）；P48 落地 FIFO 出口队列与注册表（§3.18）；P49 补配置 queues → FIFO 跨包契约与 FIFO 基准并校正重复编号（§3.19）；P49 另落地 hostpath/stats/clock 运行时基础契约（§3.20）；P51 固定配置 → conntrack/NAT、TCP/portmap 适配器与 forward 总装/FIFO/stats 快照 3 条跨包契约，删除重复 §3.20（§3.21）；P51-next 落地真实转发引擎与 CLI UDP 数据面（重复 §3.21 校正为 §3.22）；P52 补真实配置 → 转发/本地 UDP/ICMP、`Interface.Queue` → FIFO → 统计生命周期与 CLI 双接口转发/ICMP 3 条跨包契约（§3.23） |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17）；P48 落地 FIFO 出口队列与注册表（§3.18）；P49 补配置 queues → FIFO 跨包契约与 FIFO 基准并校正重复编号（§3.19）；P49 另落地 hostpath/stats/clock 运行时基础契约（§3.20）；P51 固定配置 → conntrack/NAT、TCP/portmap 适配器与 forward 总装/FIFO/stats 快照 3 条跨包契约，删除重复 §3.20（§3.21）；P51 落地转发引擎与 CLI UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入转发入站路径（§3.23） |
 
 ## 4. 验证报告与基线
 

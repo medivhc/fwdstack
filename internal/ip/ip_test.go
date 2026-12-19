@@ -390,6 +390,285 @@ func TestReassemblerLimit(t *testing.T) {
 	}
 }
 
+func TestReassembleIPv6OutOfOrder(t *testing.T) {
+	src := mustAddrPort("[2001:db8::10]:1000")
+	dst := mustAddrPort("[2001:db8::20]:2000")
+	payload := []byte("0123456789abcdefghijklmnopqrstuv")
+	full := buildIPv6UDPTest(t, src, dst, payload)
+	transport := full[minIPv6Header:]
+	header := append([]byte(nil), full[:minIPv6Header]...)
+	header[6] = protoFragment
+	const id = 0x12345678
+	first := makeIPv6FragmentTest(t, header, 17, 0, 24, true, id, transport[:24])
+	second := makeIPv6FragmentTest(t, header, 17, 24, len(transport)-24, false, id, transport[24:])
+
+	r := NewReassembler()
+	b2 := &pkt.Buffer{B: append([]byte(nil), second...), Len: len(second)}
+	i2, err := Parse(b2.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !i2.IsFrag || i2.FragHdrOff != minIPv6Header || i2.FragNext != 17 || i2.FragOff != 24 || i2.MoreFrag {
+		t.Fatalf("unexpected IPv6 fragment info: %+v", i2)
+	}
+	if out, complete, err := r.Feed(i2, b2, 0); err != nil || complete || out != nil {
+		t.Fatalf("second fragment: out=%v complete=%v err=%v", out, complete, err)
+	}
+
+	b1 := &pkt.Buffer{B: append([]byte(nil), first...), Len: len(first), Meta: pkt.Meta{IfIndex: 11}}
+	i1, err := Parse(b1.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, complete, err := r.Feed(i1, b1, 10)
+	if err != nil || !complete || out == nil {
+		t.Fatalf("first fragment: out=%v complete=%v err=%v", out, complete, err)
+	}
+	if out.Meta.IfIndex != 11 {
+		t.Fatalf("output metadata lost: %+v", out.Meta)
+	}
+	oi, err := Parse(out.Bytes())
+	if err != nil {
+		t.Fatalf("Parse reassembled IPv6: %v", err)
+	}
+	if oi.Version != V6 || oi.IsFrag || oi.Proto != 17 || oi.IHL != minIPv6Header || oi.L4Off != minIPv6Header {
+		t.Fatalf("bad reassembled IPv6 packet: %+v", oi)
+	}
+	if oi.L4Len != 8+len(payload) {
+		t.Fatalf("reassembled L4Len = %d, want %d", oi.L4Len, 8+len(payload))
+	}
+	if out.Bytes()[6] != 17 || binary.BigEndian.Uint16(out.Bytes()[4:6]) != uint16(len(full)-minIPv6Header) {
+		t.Fatalf("reassembled IPv6 header not patched: next=%d payload_len=%d", out.Bytes()[6], binary.BigEndian.Uint16(out.Bytes()[4:6]))
+	}
+	if got := L4Checksum(oi.Src, oi.Dst, 17, out.Bytes()[oi.L4Off:oi.L4Off+oi.L4Len]); got != 0 {
+		t.Fatalf("reassembled IPv6 UDP checksum invalid: 0x%04x", got)
+	}
+	if !bytes.Equal(out.Bytes()[oi.L4Off+8:], payload) {
+		t.Fatal("reassembled IPv6 payload differs")
+	}
+	stats := r.Stats()
+	if stats.Reassembled != 1 || stats.Dropped != 0 || stats.Timeouts != 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}
+
+func TestReassembleIPv6WithUnfragmentableExtension(t *testing.T) {
+	src := mustAddrPort("[2001:db8::10]:1000")
+	dst := mustAddrPort("[2001:db8::20]:2000")
+	full := buildIPv6UDPTest(t, src, dst, []byte("unfragmentable-headers"))
+	transport := full[minIPv6Header:]
+	header := make([]byte, minIPv6Header+8)
+	copy(header[:minIPv6Header], full[:minIPv6Header])
+	header[6] = protoDestOptions
+	header[minIPv6Header] = protoFragment
+	header[minIPv6Header+1] = 0 // 8-byte destination-options header
+	const id = 0xabcdef01
+	first := makeIPv6FragmentTest(t, header, 17, 0, 16, true, id, transport[:16])
+	second := makeIPv6FragmentTest(t, header, 17, 16, len(transport)-16, false, id, transport[16:])
+
+	firstInfo, err := Parse(first)
+	if err != nil {
+		t.Fatalf("Parse first: %v", err)
+	}
+	if firstInfo.FragHdrOff != minIPv6Header+8 || firstInfo.FragPrevOff != minIPv6Header || firstInfo.FragNext != 17 {
+		t.Fatalf("fragment header metadata = %+v", firstInfo)
+	}
+	r := NewReassembler()
+	b1 := &pkt.Buffer{B: first, Len: len(first)}
+	if _, complete, err := r.Feed(firstInfo, b1, 1); err != nil || complete {
+		t.Fatalf("Feed first: complete=%v err=%v", complete, err)
+	}
+	secondInfo, err := Parse(second)
+	if err != nil {
+		t.Fatalf("Parse second: %v", err)
+	}
+	b2 := &pkt.Buffer{B: second, Len: len(second)}
+	out, complete, err := r.Feed(secondInfo, b2, 2)
+	if err != nil || !complete || out == nil {
+		t.Fatalf("Feed second: out=%v complete=%v err=%v", out, complete, err)
+	}
+	oi, err := Parse(out.Bytes())
+	if err != nil {
+		t.Fatalf("Parse reassembled: %v", err)
+	}
+	if oi.IsFrag || oi.Proto != 17 || oi.IHL != minIPv6Header+8 || oi.L4Off != minIPv6Header+8 || oi.L4Len != len(transport) {
+		t.Fatalf("bad reassembled IPv6 packet: %+v", oi)
+	}
+	if out.Bytes()[minIPv6Header] != 17 {
+		t.Fatalf("pre-fragment Next Header = %d, want 17", out.Bytes()[minIPv6Header])
+	}
+	if got := L4Checksum(oi.Src, oi.Dst, 17, out.Bytes()[oi.L4Off:oi.L4Off+oi.L4Len]); got != 0 {
+		t.Fatalf("reassembled IPv6 UDP checksum invalid: 0x%04x", got)
+	}
+}
+
+func TestReassembleIPv6WithFragmentableExtension(t *testing.T) {
+	src := mustAddrPort("[2001:db8::30]:3000")
+	dst := mustAddrPort("[2001:db8::40]:4000")
+	full := buildIPv6UDPTest(t, src, dst, []byte("fragmentable-headers"))
+	transport := full[minIPv6Header:]
+	dest := []byte{17, 0, 0, 0, 0, 0, 0, 0} // destination options -> UDP
+	fragPart := append(append([]byte(nil), dest...), transport...)
+	header := append([]byte(nil), full[:minIPv6Header]...)
+	header[6] = protoFragment
+	const id = 0x55667788
+	first := makeIPv6FragmentTest(t, header, protoDestOptions, 0, 16, true, id, fragPart[:16])
+	second := makeIPv6FragmentTest(t, header, protoDestOptions, 16, len(fragPart)-16, false, id, fragPart[16:])
+
+	r := NewReassembler()
+	b2 := &pkt.Buffer{B: second, Len: len(second)}
+	i2, err := Parse(b2.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, complete, err := r.Feed(i2, b2, 1); err != nil || complete {
+		t.Fatalf("Feed second: complete=%v err=%v", complete, err)
+	}
+	b1 := &pkt.Buffer{B: first, Len: len(first)}
+	i1, err := Parse(b1.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, complete, err := r.Feed(i1, b1, 2)
+	if err != nil || !complete || out == nil {
+		t.Fatalf("Feed first: out=%v complete=%v err=%v", out, complete, err)
+	}
+	oi, err := Parse(out.Bytes())
+	if err != nil {
+		t.Fatalf("Parse reassembled: %v", err)
+	}
+	if oi.IsFrag || oi.Proto != 17 || oi.IHL != minIPv6Header+8 || oi.L4Off != minIPv6Header+8 || oi.L4Len != len(transport) {
+		t.Fatalf("bad reassembled IPv6 packet: %+v", oi)
+	}
+	if out.Bytes()[6] != protoDestOptions {
+		t.Fatalf("reassembled fixed Next Header = %d, want %d", out.Bytes()[6], protoDestOptions)
+	}
+	if got := L4Checksum(oi.Src, oi.Dst, 17, out.Bytes()[oi.L4Off:oi.L4Off+oi.L4Len]); got != 0 {
+		t.Fatalf("reassembled IPv6 UDP checksum invalid: 0x%04x", got)
+	}
+}
+
+func TestReassembleIPv6AtomicFragmentAndPassThrough(t *testing.T) {
+	src := mustAddrPort("[2001:db8::50]:5000")
+	dst := mustAddrPort("[2001:db8::60]:6000")
+	payload := []byte("atomic-fragment")
+	full := buildIPv6UDPTest(t, src, dst, payload)
+	transport := full[minIPv6Header:]
+	header := append([]byte(nil), full[:minIPv6Header]...)
+	header[6] = protoFragment
+	atomic := makeIPv6FragmentTest(t, header, 17, 0, len(transport), false, 0x01020304, transport)
+	info, err := Parse(atomic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsFrag || info.MoreFrag || info.FragOff != 0 {
+		t.Fatalf("atomic fragment info = %+v", info)
+	}
+	r := NewReassembler()
+	b := &pkt.Buffer{B: atomic, Len: len(atomic)}
+	out, complete, err := r.Feed(info, b, 0)
+	if err != nil || !complete || out == nil {
+		t.Fatalf("Feed atomic: out=%v complete=%v err=%v", out, complete, err)
+	}
+	if !bytes.Equal(out.Bytes(), full) {
+		t.Fatal("atomic fragment was not restored to the unfragmented packet")
+	}
+	if stats := r.Stats(); stats.Reassembled != 1 || stats.Dropped != 0 {
+		t.Fatalf("stats after atomic fragment: %+v", stats)
+	}
+
+	// Non-fragmented IPv6 passes through with the caller's buffer intact.
+	plain := &pkt.Buffer{B: append([]byte(nil), full...), Len: len(full)}
+	plainInfo, err := Parse(plain.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, complete, err := r.Feed(plainInfo, plain, 1)
+	if err != nil || !complete || pass != plain {
+		t.Fatalf("IPv6 pass-through: out=%v complete=%v err=%v", pass, complete, err)
+	}
+}
+
+func TestReassemblerIPv6RejectsMalformedAndOverlap(t *testing.T) {
+	src := mustAddrPort("[2001:db8::10]:1000")
+	dst := mustAddrPort("[2001:db8::20]:2000")
+	full := buildIPv6UDPTest(t, src, dst, []byte("0123456789abcdef"))
+	transport := full[minIPv6Header:]
+	header := append([]byte(nil), full[:minIPv6Header]...)
+	header[6] = protoFragment
+	const id = 0x0badf00d
+
+	// A non-final fragment whose payload is not a multiple of 8 bytes.
+	tooShort := makeIPv6FragmentTest(t, header, 17, 0, 7, true, id, transport[:7])
+	info, err := Parse(tooShort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewReassembler()
+	b := &pkt.Buffer{B: tooShort, Len: len(tooShort)}
+	if _, _, err := r.Feed(info, b, 0); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("non-multiple-of-8 fragment error = %v, want ErrMalformed", err)
+	}
+
+	// Overlapping bytes that disagree must be rejected like IPv4 overlaps.
+	first := makeIPv6FragmentTest(t, header, 17, 0, 16, true, id, transport[:16])
+	second := makeIPv6FragmentTest(t, header, 17, 8, 16, false, id, transport[8:24])
+	second[minIPv6Header+8] ^= 0xff // corrupt first overlapping byte
+	b1 := &pkt.Buffer{B: first, Len: len(first)}
+	i1, err := Parse(b1.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Feed(i1, b1, 1); err != nil {
+		t.Fatal(err)
+	}
+	b2 := &pkt.Buffer{B: second, Len: len(second)}
+	i2, err := Parse(b2.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Feed(i2, b2, 2); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("overlap error = %v, want ErrMalformed", err)
+	}
+	if stats := r.Stats(); stats.Dropped != 2 {
+		t.Fatalf("dropped = %d, want 2", stats.Dropped)
+	}
+}
+
+func buildIPv6UDPTest(t *testing.T, src, dst netip.AddrPort, payload []byte) []byte {
+	t.Helper()
+	l4 := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint16(l4[0:2], src.Port())
+	binary.BigEndian.PutUint16(l4[2:4], dst.Port())
+	binary.BigEndian.PutUint16(l4[4:6], uint16(len(l4)))
+	copy(l4[8:], payload)
+	sum := L4Checksum(src.Addr(), dst.Addr(), 17, l4)
+	if sum == 0 {
+		sum = 0xffff
+	}
+	binary.BigEndian.PutUint16(l4[6:8], sum)
+	return makeIPv6(src.Addr(), dst.Addr(), 17, l4)
+}
+
+func makeIPv6FragmentTest(t *testing.T, header []byte, fragNext uint8, offset, n int, more bool, id uint32, payload []byte) []byte {
+	t.Helper()
+	if len(header) < minIPv6Header || offset%8 != 0 || len(payload) != n {
+		t.Fatalf("bad IPv6 fragment arguments header=%d offset=%d n=%d len=%d", len(header), offset, n, len(payload))
+	}
+	out := make([]byte, len(header)+8+len(payload))
+	copy(out, header)
+	binary.BigEndian.PutUint16(out[4:6], uint16((len(header)-minIPv6Header)+8+len(payload)))
+	out[len(header)] = fragNext
+	frag := uint16(offset)
+	if more {
+		frag |= 0x1
+	}
+	binary.BigEndian.PutUint16(out[len(header)+2:len(header)+4], frag)
+	binary.BigEndian.PutUint32(out[len(header)+4:len(header)+8], id)
+	copy(out[len(header)+8:], payload)
+	return out
+}
+
 func makeFragment(t *testing.T, full []byte, offset, n int, more bool, id uint16, ifIndex int) ([]byte, []byte) {
 	t.Helper()
 	ihl := int(full[0]&0x0f) * 4
