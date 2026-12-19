@@ -41,7 +41,7 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 
 | 类别 | 事件 |
 | --- | --- |
-| 会话/生命周期 | `trace.start`、`trace.stop`、`dataplane.start`、`dataplane.stop`、`dataplane.signal`、`iface.open`、`iface.close`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close`、`tcp.listen`、`tcp.listener.close`、`tcp.conn.open`、`tcp.conn.close`、`tcp.shutdown.begin`、`tcp.shutdown.done` |
+| 会话/生命周期 | `trace.start`、`trace.stop`、`dataplane.start`、`dataplane.stop`、`dataplane.signal`、`iface.open`、`iface.close`、`queue.attach`、`udp.mux.open`、`udp.mux.close`、`udp.endpoint.bind`、`udp.endpoint.close`、`tcp.listen`、`tcp.listener.close`、`tcp.conn.open`、`tcp.conn.close`、`tcp.shutdown.begin`、`tcp.shutdown.done` |
 | 错误 | `dataplane.start.error`、`iface.close.error`、`udp.deliver.error`、`udp.write.error`、`icmp.handle.error`、`icmp.tx_error`、`route.invalid` |
 | 降级 | `trace.degraded`（持久化不可用，切换到内存 ring） |
 | 状态转换 | `route.add`、`route.remove`、`route.replace`、`icmp.error`、`icmp.error_suppressed`、`icmp.rate_limited`、`tcp.conn.idle_timeout`、`tcp.conn.recover`、`tcp.conn.retransmit`、`tcp.conn.reset_sent`、`tcp.shutdown.force` |
@@ -65,6 +65,7 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 | 生命周期开始 | `dataplane.start` | `pid`、`ifaces`、`routes`、`trace_path`、`forwarding=udp` |
 | 路由安装 | `route.add` | `dst`、`ifindex`、`metric` |
 | 接口打开 | `iface.open` | `iface`、`ifindex`、`mtu`、`addrs`、`forward` |
+| 出口队列挂载 | `queue.attach` | `iface`、`ifindex`、`kind`、`limit`（`queues[]` 优先，缺省回退 `ifaces[].queue`；每个成功挂载接口一条） |
 | 收到关闭信号 | `dataplane.signal` | `signal` |
 | 引擎启动/运行 | `udp.mux.open`、`udp.endpoint.bind`、`udp.deliver`、`udp.write`、`udp.mux.close` | UDP 本地复用器生命周期与真实报文投递/回包 |
 | 启动失败 | `dataplane.start.error` | `stage`、`error` |
@@ -72,6 +73,10 @@ udpMux := udp.NewMux(udp.Config{Trace: tr}, tx)
 | 接口关闭 | `iface.close` / `iface.close.error` | `iface`、`ifindex`、`error` |
 | 生命周期结束 | `dataplane.stop` | `reason`、`uptime_ms`、`ifaces`、`routes` |
 | tracer 关闭 | `trace.stop` | 无 |
+
+启动阶段会先构造配置的 FIFO 出口队列再打开设备；运行时未知的 queue kind
+（如 `tuncake`）以 `dataplane.start.error stage=queue` 失败，不产生
+`iface.open`/`queue.attach`。启动行包含 `queues=N`。
 
 `-run-for <duration>` 只用于诊断/冒烟：到期后以
 `dataplane.stop reason=run_for_elapsed` 退出，不需要外部信号。正常 daemon

@@ -31,9 +31,11 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 > P50 `hostpath` 基准并新增 3 项包级基准（§3.21 与 `benchmarks.md` §39）；
 > P51 落地 `forward.Engine` 与 CLI UDP 数据面；P52 实现 IPv6 分片重组并接入
 > `forward.Engine` 的本地/转发路径（§3.23），去除 Fragment 头、保持不可分片
-> 扩展头链并重算载荷长度，同时覆盖乱序、重叠、资源上限与超时。`conntrack`/
-> `nat`/`portmap` 的运行路径仍是 stub（§3.21 已固定显式
-> `ErrNotImplemented` 与配置映射边界）。
+> 扩展头链并重算载荷长度，同时覆盖乱序、重叠、资源上限与超时；P53 把配置
+> `queues[]`/`ifaces[].queue` 自动挂载为 FIFO 出口队列（`queues[]` 优先，
+> 默认 limit 10240，启动行 `queues=N`，trace `queue.attach`，`tuncake` 在
+> 打开设备前以 `stage=queue` 失败，§3.24）。`conntrack`/`nat`/`portmap` 的
+> 运行路径仍是 stub（§3.21 已固定显式 `ErrNotImplemented` 与配置映射边界）。
 > **当前版本已经可以运行基础 IPv4/IPv6 转发 daemon，但还不是完整 NAT 网关；
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
 > 并验证主要故障的降级路径。**
@@ -94,13 +96,13 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 | conntrack 表、TCP 状态跟踪 | 未实现 | `internal/conntrack`（接口/类型已定义，方法返回 `errs.ErrNotImplemented`） |
 | NAT44（SNAT/DNAT） | 未实现 | `internal/nat` |
 | `-L/-R` 端口映射 | 未实现 | `internal/portmap` |
-| FIFO 出口队列与类型注册表 | 可用（P48；可挂 `forward.Interface.Queue`，CLI 尚未自动挂载） | `internal/queue`、`internal/queue/fifo` |
+| FIFO 出口队列与类型注册表 | 可用（P48；P53 起 CLI 按 `queues[]`/`ifaces[].queue` 自动挂载） | `internal/queue`、`internal/queue/fifo` |
 | 本机地址/监听/已终结 TCP 匹配 | 可用（P49/P51；已接入 `forward`） | `internal/hostpath` |
 | 运行计数快照聚合 | 可用（P49/P51；已接入 `forward`，无指标端点） | `internal/stats` |
 | 可注入单调时钟与定时器 | 可用（P49/P51；已接入 `forward`） | `internal/clock` |
 | tun-cake 队列适配器 | 未实现 | `internal/queue/tuncake` |
 | gVisor TCP adapter | 未实现 | `internal/tcpterm/gvisor` |
-| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP） | 可用（P51；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
+| 基础转发 daemon（IPv4/IPv6 路由转发 + UDP mux/ICMP + FIFO 出口队列） | 可用（P51；P52 分片重组、P53 队列挂载；NAT/端口映射未接入） | `cmd/fwdstack`、`internal/forward` |
 
 “可用”表示有实现和测试，不表示已经达到生产强度；完整状态与已知限制见
 [docs/FAQ.md](docs/FAQ.md) 和 [docs/TCP-TERM.md](docs/TCP-TERM.md)。
@@ -109,7 +111,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 
 - 需要 conntrack/NAT44/端口映射/`-L/-R` 的真实转发行为（当前仅基础 IPv4/IPv6
   路由转发，不处理有状态 NAT/映射）。
-- 需要把 `queues[]` 配置自动挂载到接口或做完整网关容量承诺。
+- 需要完整网关容量承诺或 AQM/tun-cake 整形（FIFO 出口队列已可由 CLI 自动挂载，`tuncake` 仍是 stub）。
 - 需要 IPv6 转发面 NAT66/NAT64（IPv6 分片重组已由 P52 支持）。
 - 需要多节点/集群能力：没有 daemon、节点间控制面、集群编排或高可用选主，
   当前验证范围是单进程内的数据面算子、跨平台契约和部署前配置。
@@ -260,7 +262,9 @@ RELEASE_E2E_SKIP_TUN=1 ./scripts/release-e2e.sh
 
 > 提供配置但不给 `-check-config`/`-print-config` 时，CLI 会校验配置并启动
 > 数据面（trace、路由、TUN、基础转发、UDP mux/ICMP、信号关闭）；当前不包含
-> conntrack/NAT44/端口映射，也不会自动挂载 `queues[]`。
+> conntrack/NAT44/端口映射；配置的 `queues[]` 或 `ifaces[].queue` 会自动挂载
+> 为有界 FIFO 出口队列（`queues[]` 优先；`tuncake` 运行时仍不可用，会在打开
+> 设备前以 `stage=queue` 失败）。
 
 ## 4. 配置
 
@@ -298,9 +302,11 @@ tcp:
 
 顶层结构：`log_level`、`trace`/`trace_path`、`ifaces[]`、`routes[]`、
 `conntrack`、`nat`、`icmp`、`tcp`、`queues[]`、`port_map[]`。其中
-`conntrack`/`nat`/`port_map` 目前只被解析和校验，运行时尚未接通；`queues`
-的 FIFO 与注册表已实现并可挂载 `forward.Interface.Queue`，但 CLI 尚未从配置
-自动构造和挂载。
+`conntrack`/`nat`/`port_map` 目前只被解析和校验，运行时尚未接通；
+`queues[]` 与 `ifaces[].queue` 的 FIFO 队列已由 CLI 在启动时自动构造并挂载到
+`forward.Interface.Queue`（`queues[]` 对该接口权威，缺省时回退到
+`ifaces[].queue`，默认 limit 10240；`tuncake` 仍只是配置层可识别名称，运行时
+会在打开设备前失败）。
 
 ### 4.2 默认值与有效配置回显
 
@@ -373,15 +379,18 @@ $ echo $?
 不带 `-run-for` 时等待 `SIGINT`/`SIGTERM`，收到后先关闭接口以解除读循环阻塞，
 再停止 `forward.Engine`/UDP mux、排空出口缓冲并写 `dataplane.stop`，最后
 `trace.stop` 刷盘。启动阶段会按 `trace`/`trace_path` 初始化 tracer、安装
-`routes`、打开 `ifaces`、装配 `forward.Engine`（每个接口的读循环/出口通道、
-本地 UDP mux、ICMP handler）；任何一步失败都会写 `dataplane.start.error` 并以
-退出码 1 结束。打开真实 TUN 需要 `/dev/net/tun` 与 root/`CAP_NET_ADMIN`；
+`routes`、构造配置的 FIFO 出口队列、打开 `ifaces`、装配 `forward.Engine`
+（每个接口的读循环/出口通道、本地 UDP mux、ICMP handler）并挂载队列；任何
+一步失败都会写 `dataplane.start.error` 并以退出码 1 结束。未实现的运行时队列
+kind（如 `tuncake`）会在打开设备前以 `stage=queue` 失败，已构造的队列在启动
+失败与关闭路径中回收缓冲。打开真实 TUN 需要 `/dev/net/tun` 与 root/`CAP_NET_ADMIN`；
 只想验证生命周期与 trace 时，用不含 `ifaces` 的配置。
 
 数据包按 `routes` 做 IPv4/IPv6 基础转发（递减 TTL、校验和、入口策略），本地
 目的 UDP/ICMP 可走 mux/handler；`forward.Snapshot()` 聚合全局/接口和子系统
-计数。`conntrack`/NAT44/portmap 与 `queues[]` 自动挂载仍未接入。启动行固定
-标记 `forwarding=udp`。trace 查询见 [docs/TRACE.md](docs/TRACE.md)，可用
+计数。`conntrack`/NAT44/portmap 仍未接入；配置的 FIFO 出口队列会自动挂载，
+每个成功挂载的接口写 `queue.attach` trace 事件。启动行固定标记
+`forwarding=udp` 与 `queues=N`（成功挂载的出口队列数）。trace 查询见 [docs/TRACE.md](docs/TRACE.md)，可用
 `./scripts/trace-query-smoke.sh` 复验（无需 root/TUN；同时查询 `dataplane.*`
 与 `udp.*`）。
 
@@ -613,13 +622,13 @@ Linux TUN、Windows Wintun 和 Android VpnService fd，以及当前是否具备�
   但还不是完整 NAT 网关。
 - 配置只支持单文件 YAML/JSON；没有热加载、环境变量展开或 `include`。
 - 有状态转发路径（conntrack → NAT → route → queue）尚未完整接通：
-  `internal/forward` 已实现包管线并预留 conntrack/NAT/接口队列挂载点，但
+  `internal/forward` 已实现包管线并预留 conntrack/NAT 挂载点，但
   `internal/conntrack`、`internal/nat`、`internal/portmap` 仍是 stub（方法返回
   `errs.ErrNotImplemented`，部分方法直接 panic）；`internal/hostpath`、
   `internal/stats`、`internal/clock` 已接入 `forward`。`internal/queue` 与
-  `internal/queue/fifo` 已实现有界 FIFO/注册表，可在库级挂载到
-  `forward.Interface.Queue`，但 CLI 尚未从 `queues[]` 自动创建队列；
-  `internal/queue/tuncake` 仍为 stub。
+  `internal/queue/fifo` 已实现有界 FIFO/注册表，CLI 按 `queues[]`（权威）与
+  `ifaces[].queue`（回退）自动构造并挂载到 `forward.Interface.Queue`；
+  `internal/queue/tuncake` 仍为 stub，配置 `tuncake` 会在打开设备前失败。
 - `route.Lookup` 已改为不可变快照上的最长前缀索引，并按前缀长度分桶；尚未实现
   每流路由缓存，规则变更仍会重建整份快照。
 - `-L/-R` 端口映射、nexus 发布和 tun-cake 队列只有接口，没有运行时实现。

@@ -1702,8 +1702,9 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   `queue_full`/`closed`/`nil_buffer`；`FlowHash` 不参与（单队列保序）。
 - 注册表 `queue.Registry` 拒绝 nil/空 kind、重复注册；kind 大小写不敏感并
   去除首尾空白。`fifo.Register(r)` 注册默认 FIFO；`tuncake` 仍待公共 facade。
-- 用途：确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）；`forward`
-  总装尚未创建或驱动队列。
+- 用途：确定性测试、无 AQM 的性能基线（§9 的“非 AQM 丢弃为 0”）；CLI 总装
+  已按 `queues[]`/`ifaces[].queue` 自动构造 FIFO 并经 `forward.Interface.Queue`
+  挂载（P53），启动失败与关闭时回收缓冲并写 `queue.attach`。
 
 ### 8.5 tun-cake 适配
 

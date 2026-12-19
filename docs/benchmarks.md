@@ -4455,8 +4455,9 @@ B/op 与 allocs/op 完全一致。
 
 - 三项都是包级基准，不含 `forward` 队列挂载路径（P52 已在
   `docs/CONTRACT-MATRIX.md` §3.23 固定库级 `Interface.Queue` 挂载与统计
-  生命周期，CLI 尚未自动从 `queues[]` 创建队列；队列挂载本身也未纳入本节
-  基准），不能代表完整出口路径或真实 TUN 写背压。
+  生命周期，P53 已把配置 `queues[]`/`ifaces[].queue` 自动挂载到 CLI 出口
+  接口并发出 `queue.attach`，见 §3.24；但 CLI 端到端队列路径本身仍未纳入
+  本节基准），不能代表完整出口路径或真实 TUN 写背压。
 - `BenchmarkFIFOFullDrop` 衡量满队列拒绝/归还路径；队列满时丢新包、旧包保留
   由 §3.18 与 §3.19 的契约测试固定，不把 drop 延迟写入门禁。
 - `BenchmarkFIFODequeueBatch` 是“32 次入队 + 单次批量出队”的全周期，不是纯

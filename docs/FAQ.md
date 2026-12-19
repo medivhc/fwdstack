@@ -19,8 +19,8 @@
 - 加 `-run-for <duration>`：执行同样的生命周期，到期后自动停止，适合冒烟与
   trace 验证，且不声明接口时不需要 root/TUN。
 
-配置本身是有效的。当前可以按 `routes` 转发 IPv4/IPv6 包并处理本地 UDP/ICMP；
-`conntrack`/`nat`/`port_map` 与配置队列挂载仍未接入 daemon。
+配置本身是有效的。当前可以按 `routes` 转发 IPv4/IPv6 包并处理本地 UDP/ICMP，
+并按配置自动挂载 FIFO 出口队列；`conntrack`/`nat`/`port_map` 仍未接入 daemon。
 
 部署前建议运行：
 
@@ -39,8 +39,9 @@ go run ./cmd/fwdstack -version
 接口读循环、出口通道、本地 UDP/ICMP 分发与统计快照，并接入
 `hostpath`/`stats`/`clock`；`conntrack`、`nat`、`portmap`、`queue/tuncake`
 和 gVisor adapter 仍是 stub，有些方法会返回 `fwdstack: not implemented`，有些
-会直接 `panic`。`internal/queue/fifo`（含注册表）已实现并可作为
-`forward.Interface.Queue` 挂载，但 CLI 尚未从 `queues[]` 自动构造队列。
+会直接 `panic`。`internal/queue/fifo`（含注册表）已实现，并由 CLI 按
+`queues[]`（权威）或 `ifaces[].queue`（回退）自动构造并挂载到
+`forward.Interface.Queue`；`tuncake` 运行时仍未实现。
 
 ### Q3：哪些能力现在可以真正使用？
 
@@ -52,7 +53,8 @@ go run ./cmd/fwdstack -version
 - 基础转发引擎：IPv4/IPv6 解析与分片重组、路由查找、TTL 递减、每接口出口通道与
   可选出队队列、本地 UDP endpoint 投递/回包、ICMP 处理、全部接口并发读循环
 - 出口队列：`internal/queue` 类型注册表与 `internal/queue/fifo` 有界 FIFO
-  （可挂到 `forward.Interface.Queue`；CLI 配置挂载尚未实现）
+  （CLI 按 `queues[]`/`ifaces[].queue` 自动挂到 `forward.Interface.Queue`，
+  默认 limit 10240，trace 记录 `queue.attach`；`tuncake` 仍为 stub）
 - 本机地址/监听/已终结 TCP 匹配：`internal/hostpath`（已接入 `forward`）
 - 运行计数快照：`internal/stats`（`forward.Snapshot` 聚合接口/全局与子系统计数）；
   可注入单调时钟/定时器：`internal/clock`（均可在库级直接使用）
@@ -76,9 +78,11 @@ fwdstack -config /etc/fwdstack/config.yaml -run-for 5s
 
 直接运行（不带 `-check-config`/`-print-config`）会初始化 trace、安装路由、
 打开 TUN、装配 `forward.Engine`（按路由转发 IPv4/IPv6 包，本地 UDP/ICMP 走
-mux/handler）并等待信号；启动行标记 `forwarding=udp`。当前仍不包含
-conntrack/NAT44/portmap，也不会自动挂载 `queues[]` 中的出口队列；本地 UDP
-endpoint 的绑定目前通过库级 `daemonOptions.BindUDP`/`udp.Mux.Bind` 提供。
+mux/handler）并等待信号；启动行标记 `forwarding=udp` 与 `queues=N`（成功
+挂载的出口队列数）。当前仍不包含 conntrack/NAT44/portmap；`queues[]` 与
+`ifaces[].queue` 会自动挂载为 FIFO 出口队列，但 `tuncake` 运行时不可用，会在
+打开设备前以 `stage=queue` 失败。本地 UDP endpoint 的绑定目前通过库级
+`daemonOptions.BindUDP`/`udp.Mux.Bind` 提供。
 配置格式、字段和验证规则见 [CONFIG.md](CONFIG.md)。
 
 ### Q5：`forward.Engine` 现在会做什么？
@@ -91,7 +95,8 @@ endpoint 的绑定目前通过库级 `daemonOptions.BindUDP`/`udp.Mux.Bind` 提�
 停止读循环、排空出口缓冲并关闭队列。
 
 边界：`conntrack`/`nat` 表仍是 stub，CLI 也尚未注入；Egress 写错误/队列满会
-记入 drop 统计，接口队列只在调用方显式传入 `Interface.Queue` 时启用。
+记入 drop 统计，接口队列可由 CLI 配置自动挂载，也可由库级调用方显式传入
+`Interface.Queue`。
 
 ### Q6：gVisor 对照在哪里？
 
