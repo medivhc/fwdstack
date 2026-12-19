@@ -1507,3 +1507,54 @@ git diff --check
 | `TestContractDataplanePrioAQMDropThreshold` | CLI prio `limit=4`/`rate=800`/`burst=35b`/`bands=2`/`dscp=46=0`/`default_band=1`/`drop_threshold=2`：h03/l02 两包命中共享阈值丢弃，tun1 按严格优先级写出 h01/h02/l01（DSCP 46/46/0，真实首延迟 >=180 ms），trace 2 条 `forward.drop(reason=aqm,ifindex=1,bytes=31)` 与 `queue.attach(kind=prio,limit=4)`，退出 0、设备关闭 |
 | CLI 配置 → 队列挂载与非法 raw | `TestRunDataplaneMountsShaperQueue`/`TestRunDataplaneMountsFairQueue`/`TestRunDataplaneMountsPrioQueue` 的合法 raw 分别加入 `drop_threshold`（fair 另加 `flow_drop_threshold`）并验证挂载成功；`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen` 覆盖两字段负数、非整数与超 limit，均在打开设备前以退出 1/`stage=queue` 失败且无 `iface.open`/`queue.attach`、刷 `trace.stop` |
 | 文档与边界 | `docs/benchmarks.md` §54 记录本轮无新增基准；docs/CONFIG §9、docs/DESIGN 附录 D、docs/FAQ Q36、docs/DEPLOYMENT §10、docs/RELEASE §10、docs/TRACE P60、docs/api-contract §13、README/docs/README 只追加 P60 小节，`examples/fwdstack.yaml` 只追加注释示例；本文件既有编号与旧 P59 续记保留不变，旧节“仍不做 AQM 丢弃”由本节 P60 边界覆盖 |
+
+## 9. P61 续记：AQM 硬边界/flow 优先级/SendUDP/空值 CLI 契约与 4 项 AQM 基准（2026-12-20）
+
+> 追加节：不改既有 §1–§8 与既有 §3.x 编号；§8 的 P60 AQM 记录保留不变。分支
+> `p61-par-contract`，基于 `origin/main@e3c1d66`；只新增契约测试、基准与文档，
+> 不改生产代码。§8 已列出 P60 的 AQM 包级/跨包/CLI 用例，但核对实现与声明后
+> 仍有以下未覆盖项：`closed`/`nil_buffer`/`exceeds_burst`/`queue_full`/关闭阈值
+> 与 AQM 的优先级未在 fair/prio 上固定；`fair` 共享阈值“先于 flow 查找/创建并
+> 优先于 `flow_table_full`”与 per-flow 阈值“仅在既有 flow 且通过 `flow_limit`
+> 后”未被测试直接约束；`prio` 共享阈值对低/高 band 同样生效且不改变 band
+> 状态/调度未被单元测试固定；§8 文字声称 `SendUDP` 返回 `ErrAQMDropped` 且硬
+> 丢弃仍为 `ErrEgressFull`，但既有 forward 测试只覆盖 `Ingest`/`Send`；
+> `shaper` 的 AQM 与 ECN 阈值交互只有包级单元测试，缺少 IPv6 下经
+> `config.Parse` → `queue.Registry` → `*shaper.Shaper` → `forward.Engine.Run` +
+> `clock.VirtualClock` + `stats.Collector` 的端到端契约；CLI 非法 raw 用例只含
+> 负数/非整数/超 `limit`，未覆盖 §8 声明的“空值”且未覆盖 `fair` 的两个字段；
+> `docs/benchmarks.md` §54 尚无 AQM 早丢弃基准数字。本轮补齐这些缺口，并把 4 项
+> AQM 基准追加为 `docs/benchmarks.md` §55（接续现有最大 §54，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestP61AQMPrecedenceAllQueues` | `internal/queue/shaper` 对 shaper/fair/prio 三类队列逐项验证：`closed` 先于 AQM 返回 `ResultClosed`/`closed=1` 且 `aqm_drop=0`；`nil` buffer 返回 `ResultDropped`/`nil_buffer=1`；49 B 包超 35 B 桶返回 `ResultDropped`/`exceeds_burst=1` 且不增队列；`drop_threshold=limit=2` 满队列返回 `ResultDropped`/`queue_full=1`；`drop_threshold=0` 关闭时满队列仍 `queue_full=1`；均只有唯一原因、packets/backlog 不变，`Close` 后池零泄漏 |
+| `TestP61FairAQMFlowBoundaryPrecedence` | `fair` `flows=1`/`drop_threshold=1`/`flow_drop_threshold=1`：flow 1 入队后，flow 2 新 flow 命中共享阈值返回 `ResultAQMDropped` 而非 `flow_table_full`，`len(flows)==1`（不创建被拒 flow 表项），仅 `aqm_drop=1`；随后 `flows=2`/`flow_limit=1`/`flow_drop_threshold=1`/共享阈值 0：既有 flow 1 第二包先命中 `flow_limit` 返回 `ResultDropped`/`flow_full=1` 而非 `aqm_drop`，新 flow 2 不受 per-flow 阈值影响可入队，`len(flows)==2`，出队归还池零泄漏 |
+| `TestP61PrioAQMDropsBothBandsWithoutSchedulingMutation` | `prio` `bands=2`/`dscp=46=0`/`default_band=1`/`drop_threshold=2`：低/高各 1 包入队后，下一低包与下一高包均返回 `ResultAQMDropped`；两 band 计数保持 `1/1` 不变，满令牌下 `NextDeadline(0)==(0,false)`，统计 2 包/62 B/2 drop/`aqm_drop=2`，出队仍严格先高后低，`Close` 后池 0 |
+| `TestP61ForwardSendUDPAQMDropAndHardLimitDistinction` | `forward.Engine` 两条路由各挂 shaper 并预填 1 个 35 B UDPv4 包：AQM 队列 `limit=4`/`drop_threshold=1` 下 `SendUDP`（payload 3 B → 31 B）返回 `ErrAQMDropped` 且非 `ErrEgressFull`，目标设备无写，队列 1 包/35 B/1 drop/1 backlog/`aqm_drop=1`，全局+目标接口各 1 drop，trace `forward.drop(reason=aqm,ifindex=1,bytes=31)`；硬上限队列 `limit=1`/无 AQM 下 `SendUDP` 返回 `ErrEgressFull` 且非 `ErrAQMDropped`，无写，`queue_full=1`/`aqm_drop=0`，trace `forward.drop(reason=queue_full,ifindex=2,bytes=31)` 且累计恰好两条 forward drop；`Close` 后池 0 |
+| `TestContractShaperAQMAndECNInterplayIPv6ForwardRunAndStats` | `config.Parse` IPv6 双接口/路由 + `queues[1]` shaper `limit=3`/`rate=800`/`burst=53b`/`ecn_threshold=2`/`drop_threshold=2` → `shaper.Register` 注册表 → `forward.New`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；49 B IPv6/UDP：即时 p0（DSCP46/ECT(0)）低于阈值保持 2 写出；p1（DSCP10/ECT(0)）与 p2（DSCP34/ECT(1)）入队至 count=2；p3（DSCP46/ECT(1)）命中 AQM 返回 `VerdictDrop`/`ResultAQMDropped`，不写且不标 ECN；Run 前队列 3 包/147 B/1 drop/0 mark/backlog 2/98 B/`aqm_drop=1`、全局 4 包/1 drop；精确 450 ms（1 ns 前不写）与 490 ms 后仅写出 p0/p1/p2，其中 p1 在 count=2 时 ECT(0)→CE、p2 在 count=1 时 ECT(1) 保持；三包均 49 B/TTL=63/IPv6 地址/DSCP+ECN/traffic class ECN 位/UDP 校验和/端口/payload 保持，p3 从不写出；队列/collector/engine 快照 3 包/147 B/1 drop/1 `ECNMarks`/0 backlog/`aqm_drop=1`，取消+`Close` 后池 0 |
+| `TestContractDataplaneAQMEmptyThresholdsFailBeforeDeviceOpen` | CLI 四例：`shaper`、`fair`、`prio` 的 `raw.drop_threshold: ""` 以及 `fair` 的 `raw.flow_drop_threshold: ""`；`config.Parse` 接受 YAML 后 `runDataplane` 在 `stage=queue` 以退出码 1 失败，`OpenDevice` 调用 0 次、无 `iface.open`/`queue.attach`，`dataplane.start.error`/`dataplane.stop`/`trace.stop` 各 1，stderr 含对应 kind 与字段名 |
+| `BenchmarkShaperAQMDropThreshold` / `BenchmarkFairAQMSharedDropThreshold` / `BenchmarkFairAQMFlowDropThreshold` / `BenchmarkPrioAQMDropThreshold` | 新增 4 项 `internal/queue/shaper` AQM 早丢弃包级基准（3 轮 × 每轮 `-count=5`、`GOMAXPROCS=1 taskset -c 19 ... -benchtime=2s`）：1 Gbit/s + 64 KiB 桶、`Limit=DefaultLimit`、`Pool(128)`，预填 1 个 64 B 包后逐迭代池取/拷贝/`Enqueue` 断言 `ResultAQMDropped`，均 `Packets=1`/`BacklogPackets=1`/`Drops=b.N`/`ECNMarks=0`/仅 `aqm_drop=b.N`；shaper 合并中位 **129.6 ns/op**（127.8–133.5）、fair 共享 **128.0 ns/op**（124.6–133.9，flow 表仍 1）、fair 既有 flow **129.2 ns/op**（125.1–136.2）、prio **127.2 ns/op**（123.8–148.0，band 计数仍 0/1）；每项 15 样本 B/op、allocs/op 均稳定 104/2；方法与边界见 `docs/benchmarks.md` §55 |
+
+复验命令：
+
+```sh
+go test ./internal/queue/shaper -run '^TestP61' -count=1 -v
+go test ./internal/forward -run '^TestP61' -count=1 -v
+go test ./internal/contracts -run '^TestContractShaperAQMAndECNInterplayIPv6ForwardRunAndStats$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneAQMEmptyThresholdsFailBeforeDeviceOpen$' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' -bench '^Benchmark(Shaper|Fair|Prio)AQM' -benchmem -benchtime=2s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/contracts ./cmd/fwdstack ./internal/queue/shaper ./internal/forward -count=1
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增包级/forward/跨包契约测试与 CLI 空值契约测试全部 PASS；4 项 AQM
+基准 3×5 PASS，合并中位数与范围见 `docs/benchmarks.md` §55，B/op 与 allocs/op
+在各自 15 个样本内均为 104/2；`gofmt -l .` 无输出，`go build ./...`、
+`go vet ./...`、目标 4 包 `-race`、`go test ./... -count=1 -p 1` 与
+`git diff --check` 全绿。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor
+adapter 仍为 stub。
