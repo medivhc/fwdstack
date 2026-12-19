@@ -467,6 +467,7 @@ queues:
       bands: 3
       dscp: "46=0,34=1"
       default_band: 2
+      ecn_threshold: 4
 `)
 
 	signals := make(chan os.Signal, 1)
@@ -520,6 +521,8 @@ func TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen(t *testing.T) {
 		{"bad rate", "    raw:\n      rate: fast\n", "invalid rate"},
 		{"bad bands", "    raw:\n      rate: 8mbit\n      bands: 0\n", "bands"},
 		{"bad dscp", "    raw:\n      rate: 8mbit\n      dscp: \"64=0\"\n", "dscp"},
+		{"bad ecn threshold", "    raw:\n      rate: 8mbit\n      ecn_threshold: -1\n", "ecn_threshold"},
+		{"ecn threshold above limit", "    raw:\n      rate: 8mbit\n      ecn_threshold: 20000\n", "ecn_threshold"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

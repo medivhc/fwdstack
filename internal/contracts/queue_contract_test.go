@@ -471,6 +471,7 @@ queues:
       bands: 3
       dscp: "46=0,34=1"
       default_band: 2
+      ecn_threshold: 8
   - iface: 1
     kind: prio
     limit: 6
@@ -495,7 +496,8 @@ queues:
 	if cfg.Queues[0].Kind != shaper.PrioKind || cfg.Queues[0].Limit != 8 {
 		t.Fatalf("queues[0] = %+v", cfg.Queues[0])
 	}
-	if cfg.Queues[0].Raw["bands"] != "3" || cfg.Queues[0].Raw["dscp"] != "46=0,34=1" {
+	if cfg.Queues[0].Raw["bands"] != "3" || cfg.Queues[0].Raw["dscp"] != "46=0,34=1" ||
+		cfg.Queues[0].Raw["ecn_threshold"] != "8" {
 		t.Fatalf("queues[0].Raw = %v", cfg.Queues[0].Raw)
 	}
 

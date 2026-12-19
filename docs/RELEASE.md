@@ -46,7 +46,7 @@
 | 连接跟踪与 TCP 状态表 | `internal/conntrack` | 仍是 stub，无状态化转发/NAT 基础 |
 | NAT44（SNAT/DNAT） | `internal/nat` | 仍是 stub，不能做地址转换 |
 | `-L/-R` 端口映射 | `internal/portmap` | 配置可写但不生效 |
-| FIFO / shaper / fair / prio / tun-cake 队列 | `internal/queue` | FIFO、token-bucket 整形 `shaper`、flow-fair DRR `fair` 与多 band 严格优先级 `prio` 可用，CLI 按 `queues[]`/`ifaces[].queue` 自动挂载到 `forward.Interface.Queue`（P53/P54/P55/P56）；tun-cake 仍是 stub，配置后会在打开设备前失败 |
+| FIFO / shaper / fair / prio / tun-cake 队列 | `internal/queue` | FIFO、token-bucket 整形 `shaper`、flow-fair DRR `fair` 与多 band 严格优先级 `prio` 可用，CLI 按 `queues[]`/`ifaces[].queue` 自动挂载到 `forward.Interface.Queue`（P53/P54/P55/P56）；P57 起 `prio` 支持可选 `ecn_threshold` 阈值 ECN 标记；tun-cake 仍是 stub，配置后会在打开设备前失败 |
 | gVisor TCP adapter | `internal/tcpterm/gvisor` | 只有 native TCP 实现 |
 | 完整 NAT 网关启动流程 | `cmd/fwdstack` | `-config` 已启动基础 IPv4/IPv6 转发 daemon；NAT44/portmap 未接入 |
 

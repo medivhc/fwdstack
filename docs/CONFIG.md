@@ -251,11 +251,14 @@ NAT44 只接受 IPv4；IPv6 规则会被校验拒绝。相同 `iface + proto + d
 | `bands` | 否 | band 数量，整数 1..8，默认 4；band 0 最高，`bands-1` 最低 |
 | `dscp` | 否 | 逗号分隔的 `dscp=band` 映射，如 `"46=0,34=1,8=2"`；DSCP 0..63，band 0..`bands-1`，重复 DSCP 非法 |
 | `default_band` | 否 | 未映射 DSCP 的默认 band，0..`bands-1`，默认 `bands-1`（最低优先级） |
+| `ecn_threshold` | 否 | 共享排队包数阈值，整数 0..`limit`，默认 0（关闭）；>0 时 `Dequeue` 成功取包前若所有 band 的总排队包数 ≥ 阈值，ECT(0)=2/ECT(1)=1 报文标为 CE=3，同步 `Meta.ECN` 并重算 IPv4 首部校验和，IPv6 改写 traffic class ECN 位；Not-ECT/已 CE/畸形包不改写 |
 
 `prio` 的 `rate` 必填，桶深与 `shaper` 相同；`Dequeue` 仅在共享桶足够支付选中
 band 队头时返回包，否则返回 nil 并由 `NextDeadline` 给出精确重填时间。丢弃原因：
-`queue_full`、`exceeds_burst`、`nil_buffer` 与 `closed`；不支持 AQM/ECN 标记，只
-调度既有的 DSCP/ECN 分类。
+`queue_full`、`exceeds_burst`、`nil_buffer` 与 `closed`。可选 `ecn_threshold`
+按全部 band 共享的总排队包数做阈值 ECN 标记：仅在成功出队前判断，命中时把
+ECT(0)/ECT(1) 改为 CE；未达阈值、Not-ECT、已 CE 或畸形包保持原样，每次实际
+标记计入 `Stats().ECNMarks`。`prio` 仍不做 AQM 丢弃。
 
 示例：
 
@@ -285,6 +288,7 @@ queues:
       bands: 3
       dscp: "46=0,34=1"
       default_band: 2
+      ecn_threshold: 4
 ```
 
 > 注意：CLI 启动时会按 `queues[]` 自动构造 FIFO/`shaper`/`fair`/`prio` 队列并挂载到对应接口的
@@ -292,7 +296,7 @@ queues:
 > 为准，否则回退到 `ifaces[].queue`。`limit` 省略或为 0 时采用默认 10240，
 > 显式值是该接口的硬上限；挂载成功写 `queue.attach`（`iface`、`ifindex`、
 > `kind`、`limit`）并计入启动行 `queues=N`。`shaper`/`fair`/`prio` 的
-> `rate`/`burst` 与 `fair`/`prio` 的调度/分类参数由运行时工厂解析校验
+> `rate`/`burst` 与 `fair`/`prio` 的调度/分类/ECN 参数由运行时工厂解析校验
 > （配置层只检查 `raw` 键非空），参数缺失或非法会在打开设备前以
 > `stage=queue` 失败并退出 1。`tuncake` 目前只是配置层可识别的名字，运行时
 > 注册表注册 `fifo`、`shaper`、`fair` 与 `prio`，`internal/queue/tuncake`
@@ -365,7 +369,9 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   精确 deadline/超桶丢弃/关闭排空与 CLI 真实整形转发延迟（§3.28），并固定
   `fair` flow-fair DRR 队列、FlowHash 标注与 CLI 挂载（§3.29），P56 固定
   `fair` 经 `forward.Engine.Run` 虚拟时钟 DRR/丢弃/关闭排空与 CLI 真实 DRR
-  转发数据面契约及 4 项 fair 基准（§3.30，基准见 `docs/benchmarks.md` §48）；
+  转发数据面契约及 4 项 fair 基准（§3.30，基准见 `docs/benchmarks.md` §48），
+  P57 固定 `prio` 的 `ecn_threshold` 阈值 ECN 标记、IPv4/IPv6 ECN 改写与校验和、
+  `ECNMarks` 统计及 CLI/forward 契约（§3.31）；
   `conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 

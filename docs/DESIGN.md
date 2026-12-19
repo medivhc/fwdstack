@@ -1763,11 +1763,33 @@ MVP 自带一个简单 FIFO（P48 已实现，`internal/queue/fifo`）：
   只尝试最高优先级非空 band 的队头，共享 token 不足时返回 nil，低优先级 band
   不得绕过，`NextDeadline` 精确给出凑够该队头所需的绝对纳秒时间。
 - `DequeueBatch` 按严格优先级/FIFO 顺序取出当前可发送的报文；`Close`
-  无视 token 排空所有 band 并归还池，且幂等。`Prio` 不做 AQM/ECN 标记，
-  不使用 `FlowHash`（那是 `fair` 的调度键）。
+  无视 token 排空所有 band 并归还池，且幂等。`Prio` 在 P57 增加可选
+  `ecn_threshold` 阈值 ECN 标记（见 §8.4.4），不做 AQM 丢弃，也不使用
+  `FlowHash`（那是 `fair` 的调度键）。
 - CLI 注册 `shaper.RegisterPrio`；`prio` 的缺 rate、坏 rate、越界
   bands/default_band、非法/重复 dscp 映射等参数错误在打开设备前以
   `stage=queue` 失败，不会创建 `iface.open`/`queue.attach`。
+
+### 8.4.4 prio 阈值 ECN 标记（P57）
+
+`prio` 增加可选 raw 参数 `ecn_threshold`（整数 0..`limit`，默认 0 关闭）：
+
+- `Prio.Dequeue` 在共享 token bucket 足够、即将成功返回队头报文之前检查
+  所有 band 共享的总排队包数 `count >= ecn_threshold`；仅此时尝试 ECN 标记。
+  阈值不按 band、flow 或字节计算，启用时对所有 band 生效，严格优先级、令牌桶
+  与 `NextDeadline` 调度保持不变。
+- `markPrioECN`（`internal/queue/shaper/ecn.go`）用 `ip.Parse` 解析包：IPv4 将
+  TOS 低 2 位从 ECT(0)=2 或 ECT(1)=1 改为 CE=3，同步 `Buffer.Meta.ECN=3`，
+  再用 `ip.UpdateChecksum(raw, info)` 重算 IPv4 首部校验和（DSCP 位保持）；
+  IPv6 改写第二个首部字节的 ECN 位（traffic class 低 2 位）并同步元数据，
+  无首部校验和。
+- Not-ECT(0)、已 CE(3)、非 IP/畸形/空包不改写也不报错；仅成功出队才计数，
+  每次实际 ECT→CE 转换使 `Prio.Stats().ECNMarks`（及队列快照）加一；默认
+  `ecn_threshold=0` 时行为与 P56 完全一致。
+- `NewPrio` 校验 `ecn_threshold` 为 0..`limit` 的整数（未知/重复 raw 键仍拒绝）；
+  CLI 注册/挂载与非法值在打开设备前 `stage=queue` 失败的边界沿用 P56。
+- 该能力是“阈值 ECN 标记”，不是基于队列时延/概率的 AQM 丢弃；`prio` 仍不做
+  AQM 丢包，`shaper`/`fair` 仍不含 ECN 标记。
 
 ### 8.5 tun-cake 适配
 

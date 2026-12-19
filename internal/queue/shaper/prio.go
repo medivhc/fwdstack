@@ -32,12 +32,13 @@ const (
 // FIFO order. Like the FIFO, Shaper and Fair queues it is single-owner and not
 // safe for concurrent use.
 type Prio struct {
-	limit       int
-	pool        *pkt.Pool
-	bands       []prioBand
-	bandOf      [MaxDSCP + 1]int
-	defaultBand int
-	closed      bool
+	limit        int
+	pool         *pkt.Pool
+	bands        []prioBand
+	bandOf       [MaxDSCP + 1]int
+	defaultBand  int
+	ecnThreshold int
+	closed       bool
 
 	count        int
 	backlogBytes int
@@ -48,10 +49,11 @@ type Prio struct {
 	lastRefill int64
 	refillRem  uint64
 
-	packets uint64
-	bytes   uint64
-	drops   uint64
-	reasons map[string]uint64
+	packets  uint64
+	bytes    uint64
+	drops    uint64
+	ecnMarks uint64
+	reasons  map[string]uint64
 }
 
 type prioBand struct {
@@ -71,10 +73,15 @@ var (
 //	burst        - optional token-bucket depth in bytes (default 64 KiB)
 //	bands        - optional number of priority bands, 1..8 (default 4),
 //	               with band 0 highest priority
-//	dscp         - optional comma-separated DSCP-to-band map such as
-//	               "46=0,34=1,8=2" (DSCP 0..63, band 0..bands-1)
-//	default_band - optional band for unlisted DSCP values, 0..bands-1
-//	               (default bands-1, the lowest priority)
+//	dscp          - optional comma-separated DSCP-to-band map such as
+//	                "46=0,34=1,8=2" (DSCP 0..63, band 0..bands-1)
+//	default_band  - optional band for unlisted DSCP values, 0..bands-1
+//	                (default bands-1, the lowest priority)
+//	ecn_threshold - optional total queued-packet threshold, 0..limit
+//	                (default 0, disabled). When > 0 and the shared queue
+//	                holds at least this many packets, dequeued ECT(0)/ECT(1)
+//	                packets are marked CE in the IP header (and IPv4
+//	                checksum) before being returned.
 //
 // Unknown parameters, missing/invalid rate and invalid values are rejected
 // with queue.ErrInvalidConfig.
@@ -96,10 +103,10 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 			return nil, fmt.Errorf("%w: prio duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "bands", "dscp", "default_band":
+		case "rate", "burst", "bands", "dscp", "default_band", "ecn_threshold":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: prio unknown raw parameter %q (want rate, burst, bands, dscp or default_band)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: prio unknown raw parameter %q (want rate, burst, bands, dscp, default_band or ecn_threshold)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -140,16 +147,24 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 			return nil, fmt.Errorf("%w: prio dscp: %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	ecnThreshold := 0
+	if raw, ok := params["ecn_threshold"]; ok {
+		ecnThreshold, err = parseRawInt(raw, "ecn_threshold", 0, limit)
+		if err != nil {
+			return nil, fmt.Errorf("%w: prio %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Prio{
-		limit:       limit,
-		pool:        cfg.Pool,
-		bands:       make([]prioBand, bandCount),
-		bandOf:      bandOf,
-		defaultBand: defaultBand,
-		rateBits:    rateBits,
-		maxTokens:   maxTokens,
-		tokens:      maxTokens,
+		limit:        limit,
+		pool:         cfg.Pool,
+		bands:        make([]prioBand, bandCount),
+		bandOf:       bandOf,
+		defaultBand:  defaultBand,
+		ecnThreshold: ecnThreshold,
+		rateBits:     rateBits,
+		maxTokens:    maxTokens,
+		tokens:       maxTokens,
 	}, nil
 }
 
@@ -242,6 +257,9 @@ func (s *Prio) Dequeue(now int64) *pkt.Buffer {
 		return nil
 	}
 	s.tokens -= milliBits(b.Len)
+	if s.ecnThreshold > 0 && s.count >= s.ecnThreshold && markPrioECN(b) {
+		s.ecnMarks++
+	}
 	s.popHead(pb)
 	return b
 }
@@ -278,6 +296,7 @@ func (s *Prio) Stats() queue.Stats {
 		Packets:        s.packets,
 		Bytes:          s.bytes,
 		Drops:          s.drops,
+		ECNMarks:       s.ecnMarks,
 		BacklogPackets: s.count,
 		BacklogBytes:   s.backlogBytes,
 	}

@@ -27,7 +27,9 @@
 > flow-fair DRR 出口整形队列 `fair`、FlowHash 标注与 CLI 挂载契约（§3.29）；
 > P56 补齐 `fair` 配置 → 注册表 → `forward.Engine.Run` 与 CLI `runDataplane`
 > 真实 DRR 数据面契约（§3.30），并补 4 项 fair 基准（§48，相关报告与入口
-> 顺延为 §49）。
+> 顺延为 §49）；P57 为 `prio` 增加可选 `ecn_threshold` 阈值 ECN 标记（共享
+> 排队包数达阈值时将 ECT(0)/ECT(1) 改写为 CE，更新 IPv4 校验和/元数据与
+> `ECNMarks`，§3.31）。
 > 根目录 [README](../README.md) 提供产品定位、能力矩阵和快速开始；本页按使用
 > 场景索引其余文档与验收报告。
 
@@ -79,7 +81,7 @@ sudo ./scripts/e2e-product.sh
 | [TCP-TERM.md](TCP-TERM.md) | native TCP 状态机、指标、追踪与基准 |
 | [RELIABILITY.md](RELIABILITY.md) | 断连、超时、坏包、重试的可靠性契约与测试 |
 | [CONTRACT-REVIEW.md](CONTRACT-REVIEW.md) | 配置/CLI 契约与 TCP 数据路径边界审查记录 |
-| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17）；P48 落地 FIFO 出口队列与注册表（§3.18）；P49 补配置 queues → FIFO 跨包契约与 FIFO 基准并校正重复编号（§3.19）；P49 另落地 hostpath/stats/clock 运行时基础契约（§3.20）；P51 固定配置 → conntrack/NAT、TCP/portmap 适配器与 forward 总装/FIFO/stats 快照 3 条跨包契约，删除重复 §3.20（§3.21）；P51 落地转发引擎与 CLI UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入转发入站路径（§3.23）；P53 固定配置/路由 → forward 的 IPv6/IPv4 乱序分片转发与本地 UDP 交付/回包、IPv4 重叠冲突拒绝及 hostpath+native 本地 TCP 终结边界（§3.25）；P54 新增 shaper token-bucket 整形队列、配置→registry 契约与 egress deadline 调度（§3.26），并补本机 TCP 完整流、未分片 IPv6 本地/错误边界与 CLI IPv6 数据面（§3.27）；P55 补齐 shaper 经 forward.Engine.Run 精确 deadline/超桶丢弃/关闭排空与 CLI 真实整形转发契约（§3.28）；P55 并行新增 flow-fair DRR `fair` 队列、FlowHash 标注与 CLI 挂载（§3.29）；P56 补齐 `fair` 配置→注册表→`forward.Engine.Run` 与 CLI 真实 DRR 数据面契约、4 项 fair 基准并恢复 fair 历史小节（§3.30） |
+| [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) | 已实现模块之间的跨包输入/输出/错误语义矩阵；P38 补 UDP 长度/填充边界、payload 所有权与 v4-mapped 地址归一化；P40 复验 IPv6 三平台矩阵 40/24/24（§3.11）；P41 增补扩展头链 16/17 层上限的四 target 契约（§3.12）；FS-iter(A) 扩到协议矩阵 52 叶子、扩展头 48 叶子（§3.13）；P42 补 6 条协议边界与 2 条扩展头分片时序用例，协议矩阵 76、扩展头 56 叶子（§3.14）；P46 把共享 `xplatTargets` 扩到 linux/darwin/android/windows，IPv4 协议矩阵 28 叶子、三层 24 叶子，四侧签名一致（§3.15）；P47 补 CLI 生命周期失败/关闭契约（§3.16）；P48 扩 E16–E19 并补 trace 内存/降级回退与路由字段映射契约（§3.17）；P48 落地 FIFO 出口队列与注册表（§3.18）；P49 补配置 queues → FIFO 跨包契约与 FIFO 基准并校正重复编号（§3.19）；P49 另落地 hostpath/stats/clock 运行时基础契约（§3.20）；P51 固定配置 → conntrack/NAT、TCP/portmap 适配器与 forward 总装/FIFO/stats 快照 3 条跨包契约，删除重复 §3.20（§3.21）；P51 落地转发引擎与 CLI UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入转发入站路径（§3.23）；P53 固定配置/路由 → forward 的 IPv6/IPv4 乱序分片转发与本地 UDP 交付/回包、IPv4 重叠冲突拒绝及 hostpath+native 本地 TCP 终结边界（§3.25）；P54 新增 shaper token-bucket 整形队列、配置→registry 契约与 egress deadline 调度（§3.26），并补本机 TCP 完整流、未分片 IPv6 本地/错误边界与 CLI IPv6 数据面（§3.27）；P55 补齐 shaper 经 forward.Engine.Run 精确 deadline/超桶丢弃/关闭排空与 CLI 真实整形转发契约（§3.28）；P55 并行新增 flow-fair DRR `fair` 队列、FlowHash 标注与 CLI 挂载（§3.29）；P56 补齐 `fair` 配置→注册表→`forward.Engine.Run` 与 CLI 真实 DRR 数据面契约、4 项 fair 基准并恢复 fair 历史小节（§3.30）；P57 为 `prio` 增加 `ecn_threshold` 阈值 ECN 标记与 IPv4/IPv6 校验和/元数据/`ECNMarks`、forward 与 CLI 契约（§3.31） |
 
 ## 4. 验证报告与基线
 

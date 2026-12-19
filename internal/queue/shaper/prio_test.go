@@ -3,10 +3,13 @@ package shaper
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"testing"
 
+	"github.com/medivhc/fwdstack/internal/ip"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/queue"
+	"github.com/medivhc/fwdstack/internal/testutil"
 )
 
 func newPrioPacket(t *testing.T, pool *pkt.Pool, size int, dscp uint8, payload string) *pkt.Buffer {
@@ -20,11 +23,12 @@ func TestNewPrioConfigValidation(t *testing.T) {
 	q, err := NewPrio(queue.Config{
 		Limit: 12,
 		Raw: map[string]string{
-			"rate":         "8mbit",
-			"burst":        "64kb",
-			"bands":        "4",
-			"dscp":         "46=0, 34=1, 8 = 2",
-			"default_band": "3",
+			"rate":          "8mbit",
+			"burst":         "64kb",
+			"bands":         "4",
+			"dscp":          "46=0, 34=1, 8 = 2",
+			"default_band":  "3",
+			"ecn_threshold": "5",
 		},
 	})
 	if err != nil {
@@ -32,6 +36,9 @@ func TestNewPrioConfigValidation(t *testing.T) {
 	}
 	if q.limit != 12 || q.rateBits != 8_000_000 || q.maxTokens != (64<<10)*milliBitsPerByte {
 		t.Fatalf("prio limits/rate = limit %d rate %d maxTokens %d", q.limit, q.rateBits, q.maxTokens)
+	}
+	if q.ecnThreshold != 5 {
+		t.Fatalf("prio ecnThreshold = %d, want 5", q.ecnThreshold)
 	}
 	if len(q.bands) != 4 || q.defaultBand != 3 {
 		t.Fatalf("prio bands/default = %d/%d, want 4/3", len(q.bands), q.defaultBand)
@@ -46,8 +53,8 @@ func TestNewPrioConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPrio defaults: %v", err)
 	}
-	if def.limit != queue.DefaultLimit || len(def.bands) != DefaultPrioBands || def.defaultBand != DefaultPrioBands-1 {
-		t.Fatalf("prio defaults = limit %d bands %d default %d", def.limit, len(def.bands), def.defaultBand)
+	if def.limit != queue.DefaultLimit || len(def.bands) != DefaultPrioBands || def.defaultBand != DefaultPrioBands-1 || def.ecnThreshold != 0 {
+		t.Fatalf("prio defaults = limit %d bands %d default %d ecn %d", def.limit, len(def.bands), def.defaultBand, def.ecnThreshold)
 	}
 	if got := def.bandFor(46); got != DefaultPrioBands-1 {
 		t.Fatalf("default mapping of DSCP 46 = %d, want %d", got, DefaultPrioBands-1)
@@ -93,6 +100,9 @@ func TestNewPrioConfigValidation(t *testing.T) {
 		{"dscp band too high", queue.Config{Raw: map[string]string{"rate": "1000", "bands": "2", "dscp": "46=2"}}},
 		{"dscp band non-int", queue.Config{Raw: map[string]string{"rate": "1000", "dscp": "46=high"}}},
 		{"dscp duplicate", queue.Config{Raw: map[string]string{"rate": "1000", "dscp": "46=0,46=1"}}},
+		{"ecn threshold negative", queue.Config{Raw: map[string]string{"rate": "1000", "ecn_threshold": "-1"}}},
+		{"ecn threshold above limit", queue.Config{Limit: 4, Raw: map[string]string{"rate": "1000", "ecn_threshold": "5"}}},
+		{"ecn threshold non-int", queue.Config{Raw: map[string]string{"rate": "1000", "ecn_threshold": "high"}}},
 		{"unknown key", queue.Config{Raw: map[string]string{"rate": "1000", "delay": "1ms"}}},
 		{"empty key", queue.Config{Raw: map[string]string{"": "x", "rate": "1000"}}},
 		{"duplicate normalized key", queue.Config{Raw: map[string]string{"Rate": "1000", "rate": "2000"}}},
@@ -408,4 +418,177 @@ func TestPrioRegistry(t *testing.T) {
 	if _, err := reg.New(queue.Config{Kind: PrioKind, Raw: map[string]string{}}); !errors.Is(err, queue.ErrInvalidConfig) {
 		t.Fatalf("registry New(prio missing rate) = %v, want ErrInvalidConfig", err)
 	}
+}
+
+func newIPv4PriorityPacket(t *testing.T, dscp, ecn uint8, payload string) *pkt.Buffer {
+	t.Helper()
+	b := testutil.BuildIPv4UDP(
+		netip.MustParseAddrPort("10.0.0.1:1234"),
+		netip.MustParseAddrPort("10.0.0.2:5678"),
+		[]byte(payload),
+	)
+	b.B[1] = dscp<<2 | ecn
+	ip.UpdateChecksum(b.B, ip.Info{Version: ip.V4, IHL: 20})
+	b.Meta.DSCP = dscp
+	b.Meta.ECN = ecn
+	return b
+}
+
+func newIPv6PriorityPacket(dscp, ecn uint8) *pkt.Buffer {
+	tc := dscp<<2 | ecn
+	raw := make([]byte, 40)
+	raw[0] = 0x60 | tc>>4
+	raw[1] = (tc & 0x0f) << 4
+	raw[6] = 59 // no next header
+	raw[7] = 64
+	return &pkt.Buffer{B: raw, Len: len(raw), Meta: pkt.Meta{DSCP: dscp, ECN: ecn}}
+}
+
+func assertIPv4ECN(t *testing.T, b *pkt.Buffer, wantDSCP, wantECN uint8) {
+	t.Helper()
+	info, err := ip.Parse(b.Bytes())
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !ip.ValidateChecksum(b.Bytes(), info) {
+		t.Fatalf("IPv4 checksum invalid after ECN marking: %x", b.Bytes()[:20])
+	}
+	if info.DSCP != wantDSCP || info.ECN != wantECN {
+		t.Fatalf("IP DSCP/ECN = %d/%d, want %d/%d", info.DSCP, info.ECN, wantDSCP, wantECN)
+	}
+	if b.Meta.DSCP != wantDSCP || b.Meta.ECN != wantECN {
+		t.Fatalf("Meta DSCP/ECN = %d/%d, want %d/%d", b.Meta.DSCP, b.Meta.ECN, wantDSCP, wantECN)
+	}
+}
+
+func TestPrioECNThresholdMarkingIPv4AndIPv6(t *testing.T) {
+	q, err := NewPrio(queue.Config{
+		Limit: 8,
+		Raw: map[string]string{
+			"rate":          "100gbit",
+			"burst":         "1mb",
+			"bands":         "2",
+			"dscp":          "46=0",
+			"ecn_threshold": "3",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two lower-priority ECT(0) packets plus one high-priority ECT(0)
+	// packet reach the shared threshold of 3. The high-priority head is
+	// marked CE when dequeued while the later lower-band packets are below
+	// the threshold and stay ECT(0).
+	high := newIPv4PriorityPacket(t, 46, 2, "high")
+	low1 := newIPv4PriorityPacket(t, 0, 2, "low1")
+	low2 := newIPv4PriorityPacket(t, 0, 2, "low2")
+	for _, p := range []*pkt.Buffer{low1, low2, high} {
+		if got := q.Enqueue(p, 0); got != queue.ResultQueued {
+			t.Fatalf("Enqueue %q = %v", p.Bytes(), got)
+		}
+	}
+	if got := q.Dequeue(0); got != high {
+		t.Fatalf("Dequeue high = %v, want high packet", got)
+	}
+	assertIPv4ECN(t, high, 46, 3)
+	if st := q.Stats(); st.ECNMarks != 1 {
+		t.Fatalf("ECNMarks after high = %d, want 1", st.ECNMarks)
+	}
+	if got := q.Dequeue(0); got != low1 {
+		t.Fatalf("Dequeue low1 = %v, want low1", got)
+	}
+	assertIPv4ECN(t, low1, 0, 2)
+	if got := q.Dequeue(0); got != low2 {
+		t.Fatalf("Dequeue low2 = %v, want low2", got)
+	}
+	assertIPv4ECN(t, low2, 0, 2)
+	if st := q.Stats(); st.ECNMarks != 1 || st.BacklogPackets != 0 {
+		t.Fatalf("stats after below-threshold drain = %+v", st)
+	}
+	_ = q.Close()
+
+	// With threshold 1 every dequeue sees congestion: ECT(0) and ECT(1)
+	// become CE, while Not-ECT and already-CE packets are untouched.
+	q, err = NewPrio(queue.Config{
+		Limit: 8,
+		Raw: map[string]string{
+			"rate":          "100gbit",
+			"burst":         "1mb",
+			"bands":         "3",
+			"dscp":          "46=0,34=1",
+			"ecn_threshold": "1",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notECT := newIPv4PriorityPacket(t, 46, 0, "not-ect")
+	alreadyCE := newIPv4PriorityPacket(t, 46, 3, "ce")
+	ect0 := newIPv4PriorityPacket(t, 46, 2, "ect0")
+	ect1 := newIPv4PriorityPacket(t, 34, 1, "ect1")
+	for _, p := range []*pkt.Buffer{notECT, alreadyCE, ect0, ect1} {
+		if got := q.Enqueue(p, 0); got != queue.ResultQueued {
+			t.Fatalf("Enqueue = %v", got)
+		}
+	}
+	for _, tc := range []struct {
+		want *pkt.Buffer
+		dscp uint8
+		ecn  uint8
+	}{
+		{notECT, 46, 0}, {alreadyCE, 46, 3}, {ect0, 46, 3}, {ect1, 34, 3},
+	} {
+		got := q.Dequeue(0)
+		if got != tc.want {
+			t.Fatalf("Dequeue = %v, want %v", got, tc.want)
+		}
+		assertIPv4ECN(t, got, tc.dscp, tc.ecn)
+	}
+	if st := q.Stats(); st.ECNMarks != 2 || st.Packets != 4 || st.BacklogPackets != 0 {
+		t.Fatalf("stats after mixed ECN drain = %+v", st)
+	}
+	_ = q.Close()
+
+	// IPv6 keeps its DSCP bits while ECT(1) becomes CE; malformed packets
+	// are left untouched and never counted.
+	q, err = NewPrio(queue.Config{
+		Limit: 4,
+		Raw: map[string]string{
+			"rate":          "100gbit",
+			"burst":         "1mb",
+			"bands":         "1",
+			"ecn_threshold": "1",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6 := newIPv6PriorityPacket(46, 1)
+	bad := &pkt.Buffer{B: []byte{0x60}, Len: 1, Meta: pkt.Meta{ECN: 2}}
+	if got := q.Enqueue(v6, 0); got != queue.ResultQueued {
+		t.Fatalf("Enqueue IPv6 = %v", got)
+	}
+	if got := q.Dequeue(0); got != v6 {
+		t.Fatalf("Dequeue IPv6 = %v, want v6", got)
+	}
+	info, err := ip.Parse(v6.Bytes())
+	if err != nil {
+		t.Fatalf("Parse IPv6: %v", err)
+	}
+	if info.DSCP != 46 || info.ECN != 3 || v6.Meta.ECN != 3 {
+		t.Fatalf("IPv6 after mark = DSCP %d ECN %d meta %d, want 46/3/3", info.DSCP, info.ECN, v6.Meta.ECN)
+	}
+	if got := q.Enqueue(bad, 0); got != queue.ResultQueued {
+		t.Fatalf("Enqueue malformed = %v", got)
+	}
+	if got := q.Dequeue(0); got != bad {
+		t.Fatalf("Dequeue malformed = %v, want bad", got)
+	}
+	if bad.Meta.ECN != 2 {
+		t.Fatalf("malformed packet Meta.ECN = %d, want unchanged 2", bad.Meta.ECN)
+	}
+	if st := q.Stats(); st.ECNMarks != 1 {
+		t.Fatalf("ECNMarks after IPv6/malformed = %d, want 1", st.ECNMarks)
+	}
+	_ = q.Close()
 }

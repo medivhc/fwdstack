@@ -5,6 +5,23 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P57 `prio` 阈值 ECN 标记：`internal/queue/shaper/prio.go` 为多 band 严格优先级
+  整形队列新增可选 raw 参数 `ecn_threshold`（整数 0..`limit`，默认 0 关闭；
+  未知/重复键仍拒绝，越界/非整数在注册表构造与 CLI 打开设备前 `stage=queue`
+  失败）；该阈值按所有 band 共享的总排队包数计数，仅在令牌足够、即将成功
+  `Dequeue` 前判断 `count >= ecn_threshold`：命中时新增
+  `internal/queue/shaper/ecn.go` 的 `markPrioECN` 用 `ip.Parse` 将 ECT(0)=2 /
+  ECT(1)=1 报文改写为 CE=3，IPv4 同步 TOS 低 2 位并按 `ip.UpdateChecksum`
+  重算首部校验和，IPv6 改写 traffic class ECN 位，均更新 `Meta.ECN=3`；
+  Not-ECT、已 CE、非 IP/畸形/空包保持原样，仅实际 ECT→CE 转换使
+  `Stats().ECNMarks` 加一；严格优先级、同 band FIFO、共享 token bucket 与
+  deadline 调度在默认/未超阈值时不变。扩展 `prio` 配置校验、IPv4/IPv6
+  阈值跨 band 共享/元数据/校验和/畸形包与 `ECNMarks` 测试，新增
+  `forward` 引擎 `Ingest`/`Send` 经 `prio` 转发并标记 ECT 的集成测试，并更新
+  CLI 挂载/非法 `ecn_threshold` 启动失败与配置→注册表契约测试；同步 CONFIG、
+  DESIGN §8.4.4、CONTRACT-MATRIX §3.31、README、FAQ、TRACE、DEPLOYMENT、
+  RELEASE、api-contract、xplat-smoke 与 `examples/fwdstack.yaml`。
+
 - P56 fair 跨包/CLI 契约补齐、4 项包级基准与编号修复：新增
   `internal/contracts/p56_fair_contract_test.go`，固定 `config.Parse` fair
   （`rate=800`/`burst=35b`/`flows=2`/`quantum=31`/`flow_limit=2`，limit=6）→

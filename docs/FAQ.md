@@ -43,7 +43,8 @@ go run ./cmd/fwdstack -version
 `queues[]`（权威）或 `ifaces[].queue`（回退）自动构造并挂载到
 `forward.Interface.Queue`；`internal/queue/shaper` 提供 token-bucket 限速
 整形 `shaper`、按 5 元组 FlowHash 分流的 flow-fair DRR 整形 `fair` 与按 DSCP
-分 band 的严格优先级整形 `prio`；`tuncake` 运行时仍未实现。
+分 band 的严格优先级整形 `prio`（P57 起可选 `ecn_threshold` 阈值 ECN 标记）；
+`tuncake` 运行时仍未实现。
 
 ### Q3：哪些能力现在可以真正使用？
 
@@ -60,8 +61,10 @@ go run ./cmd/fwdstack -version
   `forward.Interface.Queue`，默认 limit 10240，trace 记录 `queue.attach`；
   `shaper`/`fair`/`prio` 用 raw `rate`/`burst`，`fair` 另支持
   `flows`/`quantum`/`flow_limit` 并按 `FlowHash` 分流，`prio` 支持
-  `bands`/`dscp`/`default_band` 并按 DSCP 分 band 严格优先级调度，均由
-  `NextDeadline` 驱动出口 owner 定时唤醒；`tuncake` 仍为 stub）
+  `bands`/`dscp`/`default_band` 并按 DSCP 分 band 严格优先级调度，`prio` 的
+  `ecn_threshold` 在共享排队包数达阈值时将 ECT(0)/ECT(1) 标为 CE 并更新
+  IPv4 校验和/`ECNMarks`，均由 `NextDeadline` 驱动出口 owner 定时唤醒；
+  `tuncake` 仍为 stub）
 - 本机地址/监听/已终结 TCP 匹配：`internal/hostpath`（已接入 `forward`）
 - 运行计数快照：`internal/stats`（`forward.Snapshot` 聚合接口/全局与子系统计数）；
   可注入单调时钟/定时器：`internal/clock`（均可在库级直接使用）
@@ -90,7 +93,8 @@ mux/handler）并等待信号；启动行标记 `forwarding=udp` 与 `queues=N`�
 `ifaces[].queue` 会自动挂载为 FIFO、`shaper`、`fair` 或 `prio` 出口队列
 （`shaper`/`fair`/`prio` 需在 `raw` 中配置 `rate`，可选 `burst`，默认 64 KiB；
 `fair` 还可配置 `flows`/`quantum`/`flow_limit`，`prio` 还可配置 `bands`/`dscp`/
-`default_band`；参数非法会失败），但 `tuncake` 运行时不可用，
+`default_band`/`ecn_threshold`（0..limit，>0 时按共享排队包数阈值标记 ECN）；
+参数非法会失败），但 `tuncake` 运行时不可用，
 会在打开设备前以 `stage=queue` 失败。本地 UDP endpoint 的绑定目前通过库级
 `daemonOptions.BindUDP`/`udp.Mux.Bind` 提供。
 配置格式、字段和验证规则见 [CONFIG.md](CONFIG.md)。

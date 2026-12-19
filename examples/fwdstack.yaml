@@ -110,6 +110,7 @@ queues:
   #     bands: 3
   #     dscp: "46=0,34=1"
   #     default_band: 2
+  #     ecn_threshold: 4   # mark ECT(0)/ECT(1) CE when shared backlog >= 4
 
 port_map:
   - id: local-web
