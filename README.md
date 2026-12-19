@@ -31,11 +31,13 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4/IPv6 分片重组、路由、IC
 > P50 `hostpath` 基准并新增 3 项包级基准（§3.21 与 `benchmarks.md` §39）；
 > P51 落地 `forward.Engine` 与 CLI UDP 数据面；P52 实现 IPv6 分片重组并接入
 > `forward.Engine` 的本地/转发路径（§3.23），去除 Fragment 头、保持不可分片
-> 扩展头链并重算载荷长度，同时覆盖乱序、重叠、资源上限与超时；P53 把配置
-> `queues[]`/`ifaces[].queue` 自动挂载为 FIFO 出口队列（`queues[]` 优先，
-> 默认 limit 10240，启动行 `queues=N`，trace `queue.attach`，`tuncake` 在
-> 打开设备前以 `stage=queue` 失败，§3.24）。`conntrack`/`nat`/`portmap` 的
-> 运行路径仍是 stub（§3.21 已固定显式 `ErrNotImplemented` 与配置映射边界）。
+> 扩展头链并重算载荷长度，同时覆盖乱序、重叠、资源上限与超时；P53 为 P52
+> 的 IPv6 分片重组补配置/路由 → `forward` 的 IPv6 乱序分片转发与本地 UDP、
+> IPv4 分片转发/重叠拒绝及 `hostpath`+native 本地 TCP 终结跨包契约（§3.24），
+> 并新增 IPv6 分片重组与 IPv4/IPv6 两片转发 3 项基准（`benchmarks.md` §43，
+> 相关报告与入口顺延为 §44）。`conntrack`/
+> `nat`/`portmap` 的运行路径仍是 stub（§3.21 已固定显式
+> `ErrNotImplemented` 与配置映射边界）。
 > **当前版本已经可以运行基础 IPv4/IPv6 转发 daemon，但还不是完整 NAT 网关；
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
 > 并验证主要故障的降级路径。**
@@ -551,7 +553,7 @@ sudo ./scripts/release-e2e.sh
 
 | 报告 / 产物 | 内容 |
 |---|---|
-| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29），P39 对 §29 做同机配对复测并补零长度/最大 payload/空缓冲边界（§31），P40 用 §27 的同一组命令复跑数据面全组与 8 个延迟场景，转发/Lookup 因 P37 索引下降 9%～50%、无 >10% 回归（§32），另把网关可达性折进路由索引，带网关转发 -13.6%/-23.0%（§33）；P43 新增同引擎并行会话吞吐与每会话保留内存基准，20 会话共享吞吐 0.64 GB/s、独立引擎 2.79 GB/s，基础内存约 5.8 KiB/会话（§34）；P43 另复验该索引并把前缀掩码移到快照构建时，IPv4 纯 Lookup 降 3.8%～8.1%、网关转发 ±1%、20 worker -4.3%～+0.4%（§35）；P45 数据面中位数门禁基线在 §36 补记（`TestDataPlaneMedianGate` 20 项）；P48 新增 `internal/config` 的 `BenchmarkWrite` 控制面基线（3×5 中位数 131,663 ns/op、167,424 B/op、555 allocs/op，§37）；P49 新增 `internal/queue/fifo` 3 项 3×5 基线（单包入出队 115.3 ns/op、满队列丢弃 118.5 ns/op、32 包批量周期 4,230 ns/op，§38）；P50 声明而漏记的 hostpath `BenchmarkMatchTCPLocalPrefix`（76.73 ns/op、0 alloc）与 P51 新增的 `BenchmarkCollectorSnapshotWithFIFO`（1,533 ns/op、1,688 B/op、9 allocs/op）、`BenchmarkTupleReverse`（9.469 ns/op、0 alloc）、`BenchmarkEngineMatch`（24.71 ns/op、0 alloc）见 §39；P52 新增转发引擎 IPv4/IPv6 入口（351.6/365.9 ns/op、128 B/op、3 allocs/op）、`SendUDP`（395.7 ns/op、224 B/op、4 allocs/op）与 CLI UDP echo 回环（4,449 ns/op、656 B/op、13 allocs/op）见 §41，相关报告与入口见 §42） |
+| [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29），P39 对 §29 做同机配对复测并补零长度/最大 payload/空缓冲边界（§31），P40 用 §27 的同一组命令复跑数据面全组与 8 个延迟场景，转发/Lookup 因 P37 索引下降 9%～50%、无 >10% 回归（§32），另把网关可达性折进路由索引，带网关转发 -13.6%/-23.0%（§33）；P43 新增同引擎并行会话吞吐与每会话保留内存基准，20 会话共享吞吐 0.64 GB/s、独立引擎 2.79 GB/s，基础内存约 5.8 KiB/会话（§34）；P43 另复验该索引并把前缀掩码移到快照构建时，IPv4 纯 Lookup 降 3.8%～8.1%、网关转发 ±1%、20 worker -4.3%～+0.4%（§35）；P45 数据面中位数门禁基线在 §36 补记（`TestDataPlaneMedianGate` 20 项）；P48 新增 `internal/config` 的 `BenchmarkWrite` 控制面基线（3×5 中位数 131,663 ns/op、167,424 B/op、555 allocs/op，§37）；P49 新增 `internal/queue/fifo` 3 项 3×5 基线（单包入出队 115.3 ns/op、满队列丢弃 118.5 ns/op、32 包批量周期 4,230 ns/op，§38）；P50 声明而漏记的 hostpath `BenchmarkMatchTCPLocalPrefix`（76.73 ns/op、0 alloc）与 P51 新增的 `BenchmarkCollectorSnapshotWithFIFO`（1,533 ns/op、1,688 B/op、9 allocs/op）、`BenchmarkTupleReverse`（9.469 ns/op、0 alloc）、`BenchmarkEngineMatch`（24.71 ns/op、0 alloc）见 §39；P52 新增转发引擎 IPv4/IPv6 入口（351.6/365.9 ns/op、128 B/op、3 allocs/op）、`SendUDP`（395.7 ns/op、224 B/op、4 allocs/op）与 CLI UDP echo 回环（4,449 ns/op、656 B/op、13 allocs/op）见 §41；P53 新增直接 IPv6 两片重组（1,270 ns/op、832 B/op、12 allocs/op）与 IPv4/IPv6 两片转发入站（1,691/1,616 ns/op、832/856 B/op、13 allocs/op）3 项基准见 §43，相关报告与入口见 §44） |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
 | [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟，P33 扩到四 target 并补 Packet Too Big/坏长度用例，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径，P38 补 UDP 长度/填充边界用例，P39/P40 复验 11 个顶层用例/208 个 RUN 节点，P40 另记录真实 TUN 三路径通过，FS-iter(A) 把协议矩阵扩到 13 用例/52 叶子、扩展头扩到 12 用例/48 叶子并精确校验（247 个 RUN 节点），P42 再补协议边界与扩展头分片时序到 19/14 用例（76/56 叶子，285 个 RUN 节点），P43 在四 target 上复验同一规模并确认路由索引改动不影响契约，P46 把 IPv4 矩阵/三层/转发契约扩到 linux/darwin/android/windows 四 target（28/24 叶子、351 个 RUN 节点）并新增 Windows 产物身份与契约编译冒烟 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
