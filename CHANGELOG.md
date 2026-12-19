@@ -5,19 +5,25 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
-- P55 flow-fair DRR 出口整形队列 `fair`：在 `internal/queue/shaper` 新增按
-  `pkt.Buffer.Meta.FlowHash` 分流的 per-flow FIFO + 共享 token bucket 队列
-  （`fair.go`），以 DRR `quantum` 在活跃 flow 间轮转，支持 `flows`（默认 256，
-  上限 4096）、`quantum`（默认 1500，上限 65535）与 `flow_limit`，丢弃原因新增
-  `flow_full`/`flow_table_full`，令牌不足时保留 DRR 状态并由 `NextDeadline`
-  给出精确重填时间，`Close` 排空全部 flow 并归还池，实现 `BatchDequeuer` 与
-  `RegisterFair` 工厂；`forward.Engine.Ingest`/`Send` 以无分配 FNV-1a 对
-  IPv4/IPv6 5 元组（TCP/UDP 端口、ICMP/ICMPv6 type/code/id）标注 `FlowHash`；
-  `config` 接受 `fair` kind，CLI 注册并自动挂载 `fair`（非法参数在打开设备前
-  以 `stage=queue` 失败）；新增 `fair_test.go`、`forward` FlowHash 与虚时钟
-  `fair` deadline 集成测试、配置→registry 契约与 CLI 挂载/失败测试，并同步
-  README、CONFIG、DESIGN、FAQ、TRACE、DEPLOYMENT、RELEASE、api-contract、
-  xplat-smoke、示例配置、文档索引与 CONTRACT-MATRIX §3.26。
+- P55 shaper 跨包契约、CLI 整形数据面与包级基准：新增
+  `internal/contracts/p55_shaper_contract_test.go`，固定 `config.Parse`
+  shaper 配置 → 注册表 → `forward.Engine.Run` + `clock.VirtualClock` +
+  `stats.Collector` 边界：首包同步立即写出，第二包由出口 owner 按
+  `NextDeadline` 布防虚拟定时器并在精确 270 ms 放行（269,999,999 ns 不写、
+  270,000,000 ns 写出），36 B 超桶包记 `exceeds_burst`，取消 + `Close` 排空
+  阻塞包并保持池零泄漏；新增 `cmd/fwdstack/shaper_contract_test.go`，固定
+  CLI `runDataplane` 真实 800 bits/s/35 B 桶下第二包至少延迟 180 ms 才经
+  tun1 写出、trace 记录 `queue.attach(iface=tun1,ifindex=1,kind=shaper,limit=8)`、
+  两包 TTL/校验和/payload 正确且优雅关闭。新增
+  `internal/queue/shaper/shaper_bench_test.go` 的
+  `BenchmarkShaperEnqueueDequeue`、`BenchmarkShaperBlockedDequeue` 与
+  `BenchmarkShaperNextDeadline`，3×5 合并中位数分别为 123.1 ns/op
+  （104 B/op、2 allocs/op）、3.803 ns/op（0/0）与 5.922 ns/op（0/0），记录在
+  `docs/benchmarks.md` §47（相关报告与入口顺延为 §48）。修复 P54 并行合并
+  遗留的重复 §3.24 与丢失 shaper 小节：P53 分片重组顺延为
+  `docs/CONTRACT-MATRIX.md` §3.25、P54 shaper 恢复为 §3.26、P54-par 为
+  §3.27、新增 P55 为 §3.28，并同步 §1/§4、顶部历史、README、docs/README、
+  CONFIG、DEPLOYMENT 与索引引用。仅改测试、基准与文档，不改生产代码。
 
 - P54 本机 TCP 完整流、IPv6 本地/错误边界与 CLI IPv6 契约及基准：新增
   `internal/contracts/p54_boundaries_contract_test.go` 与
@@ -31,8 +37,8 @@ versioning; dates are UTC.
   `BenchmarkForwardLocalICMPEcho`，3×5 合并中位数分别为 412.4 ns/op
   （240 B/op、4 allocs/op）、352.3 ns/op（128 B/op、3 allocs/op）与
   8,675 ns/op（约 65,907 B/op、8 allocs/op），记录在
-  `docs/benchmarks.md` §45（相关报告与入口顺延为 §46）；新增
-  `docs/CONTRACT-MATRIX.md` §3.25 并同步 §1/§4、顶部历史、README、
+  `docs/benchmarks.md` §45（相关报告与入口现见 §48）；新增
+  `docs/CONTRACT-MATRIX.md` §3.27 并同步 §1/§4、顶部历史、README、
   docs/README 与索引引用。仅改测试、基准与文档，不改生产代码。
 
 - P53 分片重组与本地终结跨包契约及基准：新增
@@ -49,8 +55,8 @@ versioning; dates are UTC.
   `BenchmarkForwardIngestIPv4Fragments`/`BenchmarkForwardIngestIPv6Fragments`，
   3×5 合并中位数分别为 1,270 ns/op（832 B/op、12 allocs/op）、1,691 ns/op
   （832 B/op、13 allocs/op）与 1,616 ns/op（856 B/op、13 allocs/op），记录在
-  `docs/benchmarks.md` §43（相关报告与入口现见 §46）；新增
-  `docs/CONTRACT-MATRIX.md` §3.24 并同步 §1/§4、顶部历史、README、docs/README
+  `docs/benchmarks.md` §43（相关报告与入口现见 §48）；新增
+  `docs/CONTRACT-MATRIX.md` §3.25 并同步 §1/§4、顶部历史、README、docs/README
   与 `docs/CONFIG.md` 引用。仅改测试、基准与文档，不改生产代码。
 
 - P52 IPv6 分片重组：`internal/ip` 的 `Reassembler` 在 IPv4 之外支持 IPv6

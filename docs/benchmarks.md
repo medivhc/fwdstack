@@ -71,8 +71,9 @@
 > `BenchmarkReassembleIPv6OutOfOrder`、`BenchmarkForwardIngestIPv4Fragments`
 > 与 `BenchmarkForwardIngestIPv6Fragments`（§43）；P54 在 `origin/main@b381b88`
 > 上为 IPv6 `SendUDP`、挂载 FIFO 的同步 `Ingest` 与本地 ICMPv4 echo
-> （handler+`Engine.Send`）新增 3 项 3×5 基线，见 §45，相关报告与入口顺延为
-> §46。
+> （handler+`Engine.Send`）新增 3 项 3×5 基线，见 §45；P55 在 `origin/main@6f9fba3`
+> 上为 `internal/queue/shaper` 的入出队、阻塞出队与 `NextDeadline` 新增 3 项
+> 3×5 基线（123.1/3.803/5.922 ns/op），见 §47，相关报告与入口顺延为 §48。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4661,7 +4662,7 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
   以及 `Engine.Ingest` 的 IPv4/IPv6 两片转发（未启用 `Run` 异步 egress
   owner、`Interface.Queue`、conntrack/NAT、本地 UDP 交付/回包、TCP 终结、
   多片重组、重叠/畸形分片拒绝或超时压力）；对应的跨包正确性断言见
-  `docs/CONTRACT-MATRIX.md` §3.24。
+  `docs/CONTRACT-MATRIX.md` §3.25。
 - `BenchmarkForwardIngestIPv4Fragments` / `IPv6Fragments` 的 `ns/op` 以一对
   分片（两次 Ingest）为单位，不能与 §41 的单包 `BenchmarkForwardIngestUDP*`
   直接相减当作重组开销；两者还包含池化拷贝、首片未完成路径和每次迭代的
@@ -4729,7 +4730,7 @@ allocs/op 恒为 8：回包由 `icmp.Handler` 新建小缓冲，`Engine.Send` �
   挂载 FIFO 的 IPv4 同步入站出站，以及本地 ICMPv4 echo 的 `Ingest`+`Send`
   往返；不包含 `Run` 异步 egress owner、CLI daemon/TUN、本地 UDP 交付、
   TCP 终结、分片重组、conntrack/NAT 或队列满丢弃压力；对应的跨包正确性断言见
-  `docs/CONTRACT-MATRIX.md` §3.25。
+  `docs/CONTRACT-MATRIX.md` §3.27。
 - `BenchmarkForwardIngestUDPWithQueue` 每次迭代同步排空队列，因此该数字包含
   `Enqueue` 与随后单次 `Dequeue` 的配对开销，不是队列积压或批量出队场景；
   批量出队见 §38 的 `BenchmarkFIFODequeueBatch`。
@@ -4742,7 +4743,75 @@ allocs/op 恒为 8：回包由 `icmp.Handler` 新建小缓冲，`Engine.Send` �
   与约 65,907/8（`LocalICMPEcho`），并检查队列 `BacklogPackets=0` 与
   `pool.Outstanding()==0`。
 
-## 46. 相关报告与入口
+## 47. P55 shaper 入出队、阻塞出队与 NextDeadline 基准（2026-12-19）
+
+> P55（分支 `p55-par-contract`，基于 `origin/main@6f9fba3`）只新增契约测试、
+> 基准与文档，不改生产代码。P54 已合入 `internal/queue/shaper` token-bucket
+> 整形队列与 `forward` 出口 deadline 唤醒，但 `docs/benchmarks.md` 尚无 shaper
+> 数字；§38 只覆盖 FIFO，§45 的队列基准只覆盖挂载 FIFO 的同步 `Ingest`。
+> 本节为 `internal/queue/shaper` 新增 3 项包级基准：满桶下的池化入出队、
+> 令牌不足时的阻塞 `Dequeue` 与同一阻塞状态的 `NextDeadline` 精确计算。所有
+> 基准固定单核、逐项单独执行，不加入 `TestHotPathPerformanceGate`、
+> `TestDataPlaneMedianGate`、`TestPerformanceGate` 或任何门禁预算。
+
+### 47.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkShaperEnqueueDequeue` | `Limit=queue.DefaultLimit`、共享 `pkt.Pool`、`raw.rate="1gbit"`、`raw.burst="64kb"`；每次迭代把 `now` 推进 1 ms（1 Gbit/s 下重填 125 kB，足以保持满桶），执行 `pkt.Pool.Get` → 拷贝 64 B payload → `Enqueue(buf, now)` → `Dequeue(now)` → `Pool.Put`。覆盖令牌桶毫秒/纳秒推进、满桶封顶、millibit 令牌增减、FIFO 指针入出队与池归还；断言 `ResultQueued` 且出队非 nil |
+| `BenchmarkShaperBlockedDequeue` | `Limit=8`、`raw.rate="800"`、`raw.burst="64b"`；`ResetTimer` 前先入队 64 B 并在 `t=0` 出队耗尽整桶，再入队第二个 64 B 包（`t=0` 时令牌为 0，保持阻塞）。每次迭代调用 `Dequeue(0)`，断言返回 nil；覆盖“令牌不足不丢包、返回 nil”的阻塞快速路径与统计读取，计时内不推进时间、不触发 `NextDeadline` |
+| `BenchmarkShaperNextDeadline` | 与阻塞基准相同的 800 bits/s + 64 B 桶初始化（首包已出队、第二包 64 B 在 `t=0` 阻塞）；每次迭代调用 `NextDeadline(0)` 并断言返回 `(640000000, true)`：64 B = 512 bit，512 / 800 = 0.64 s = 640 ms。覆盖阻塞队头长度读取、令牌缺口换算 millibit 与绝对纳秒 deadline 计算 |
+
+命令（逐项单独运行；固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkShaperEnqueueDequeue$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkShaperBlockedDequeue$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkShaperNextDeadline$' -benchmem -benchtime=2s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行，三项
+基准与重负载测试分开执行；每项共 15 个样本，B/op 与 allocs/op 在各自 15 个
+样本内完全一致。
+
+### 47.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkShaperEnqueueDequeue` | 119.7 | 122.3 | 125.1 | **123.1 ns/op** | 117.2–128.0 | 104 | 2 |
+| `BenchmarkShaperBlockedDequeue` | 3.835 | 3.803 | 3.797 | **3.803 ns/op** | 3.648–3.895 | 0 | 0 |
+| `BenchmarkShaperNextDeadline` | 5.922 | 5.940 | 5.870 | **5.922 ns/op** | 5.720–6.119 | 0 | 0 |
+
+`BenchmarkShaperEnqueueDequeue` 的轮间中位数 119.7–125.1 ns/op、全样本
+117.2–128.0 ns/op；与 §38 同口径的 `BenchmarkFIFOEnqueueDequeue`
+（115.3 ns/op、104 B/op、2 allocs/op）相差约 +7.8 ns/op，差异来自每次迭代的
+令牌重填/millibit 记账与桶深封顶，而 `pkt.Pool.Get/Put` 与 64 B 拷贝是两者
+共有的测试夹具，B/op 与 allocs/op 同为 104/2。两项阻塞基准轮间中位数都稳定
+约 1.2% 内：`Dequeue` 直接返回 nil 为 3.803 ns/op，`NextDeadline` 做精确
+640 ms 进位换算为 5.922 ns/op，均为 0 B/op、0 allocs/op。
+
+### 47.3 判读与边界
+
+- 三项只覆盖 `internal/queue/shaper` 包内路径，不含 `forward.Engine.Run`
+  egress owner 的 timer 布防/唤醒、CLI `runDataplane` 设备读写与真实等待、
+  满队列 `queue_full` 丢弃、超桶 `exceeds_burst` 丢弃、`Close` 排空或批量
+  `DequeueBatch`；这些正确性由 `docs/CONTRACT-MATRIX.md` §3.26/§3.28 的契约
+  测试固定。
+- `BenchmarkShaperEnqueueDequeue` 每次迭代都已满桶且同步出队，衡量的是无积压、
+  无阻塞的入出队配对热路径；它不覆盖突发流量耗尽令牌后的排队深度、尾延迟或
+  `forward` 的异步出口写背压。
+- 两项阻塞基准的队列构造、首包出队和阻塞包入队都在 `ResetTimer` 前完成；
+  计时内反复读取同一个阻塞状态，因此衡量单次 nil `Dequeue` 与 `NextDeadline`
+  计算/加锁成本，不是定时器到期延迟，也不推进虚拟时钟。
+- 本轮不改 `internal/config` 或 `bench/` 性能门禁；复跑时保持
+  `GOMAXPROCS=1`、CPU 亲和性与 `-benchtime=2s -count=5`，先确认 B/op 与
+  allocs/op 仍为 104/2、0/0、0/0，并检查 `NextDeadline(0)` 仍精确等于
+  640,000,000 ns。
+
+## 48. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

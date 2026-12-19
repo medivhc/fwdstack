@@ -7,8 +7,9 @@
 > `hostpath`/`stats`/`clock` 接入 CLI 数据面；P52 补齐 IPv6 分片重组并接入
 > `forward.Engine` 入站路径，P53 把配置 `queues[]`/`ifaces[].queue` 自动挂载
 > 为 FIFO 出口队列（§3.24），P54 增加 token-bucket 整形 `shaper` 队列并让
-> 出口 owner 按 `NextDeadline` 定时唤醒（§3.25），P55 增加按 5 元组 FlowHash
-> 分流的 flow-fair DRR `fair` 队列并接入 CLI（§3.26）。
+> 出口 owner 按 `NextDeadline` 定时唤醒（§3.26）；P55 固定 `shaper` 经
+> `forward.Engine.Run` 虚拟时钟 deadline/超桶丢弃/关闭排空与 CLI 真实整形
+> 转发延迟契约（§3.28）。
 > fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在

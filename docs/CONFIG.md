@@ -324,17 +324,18 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
 - `port_map` 尚未由 CLI 自动接入转发运行时：`internal/queue` 的 FIFO、
-  `shaper`、`fair` 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18、§3.25、§3.26）；配置
+  `shaper` 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18、§3.26）；配置
   `queues[]` → FIFO → `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的
   跨包边界已由 P51 固定（§3.21），P51-next 落地 `forward` 真实转发引擎
   （§3.22），P52 固定库级 `Interface.Queue` → FIFO → 统计生命周期与配置/路由
   → 转发/本地 UDP/ICMP、CLI 双接口转发契约（§3.23），P53 固定配置/路由 →
   `forward` 的 IPv4/IPv6 乱序分片转发/本地 UDP 交付与回包、IPv4 重叠冲突拒绝
-  及 `hostpath`+native 本地 TCP 终结跨包契约（§3.24），P54 固定配置 →
+  及 `hostpath`+native 本地 TCP 终结跨包契约（§3.25），P54 固定配置 →
   `shaper` 令牌桶整形、`forward` 出口 owner 按 `NextDeadline` 定时唤醒与 CLI
-  整形队列挂载（§3.25），P55 固定 `fair` flow-fair DRR 队列、FlowHash 标注与
-  CLI 挂载（§3.26）；`conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行
-  路径仍为 stub。
+  整形队列挂载（§3.26），并补本机 TCP 完整流、未分片 IPv6 本地/错误边界与
+  CLI IPv6 数据面契约（§3.27），P55 固定 `shaper` 经 `forward.Engine.Run`
+  精确 deadline/超桶丢弃/关闭排空与 CLI 真实整形转发延迟（§3.28）；
+  `conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 
 配置契约由 `internal/config/contract_test.go` 和
