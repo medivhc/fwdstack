@@ -2,7 +2,9 @@
 
 > 状态：P15 跨平台发布准备（2026-12-13，仓库版本 `0.7.0`）；P33 发布候选在
 > §1 汇总当前功能边界与平台支持矩阵，P34 在候选冻结后补 IPv6 扩展头链上限与
-> `/128` 主机路由加固，P36 复验三平台 IPv6 矩阵并刷新数据面/边缘基准。本文说明版本号、构建元数据、Linux
+> `/128` 主机路由加固，P36 复验三平台 IPv6 矩阵并刷新数据面/边缘基准；P46
+> 把 IPv4 协议矩阵、三层与 UDP/TCP 转发契约扩到 linux/darwin/android/windows
+> 四 target 并补 Windows 产物身份冒烟。本文说明版本号、构建元数据、Linux
 > 发布归档、校验和与解包验收；Windows/Android 的源码安装、
 > CI 构建与跨平台冒烟见 [INSTALL.md](INSTALL.md) 和
 > [RELEASE-NOTES-xplat.md](RELEASE-NOTES-xplat.md)。
@@ -33,7 +35,8 @@
   告警去重、确定性混沌演练（断连/抖动/磁盘满）。
 - **发布与验证**：Linux tar.gz + SHA-256 + 解包 smoke、真实 TUN 三路径验收、
   转发/Lookup/报文/TCP 基准与 `TestPerformanceGate` 回归门禁。
-- **跨平台契约**：linux/darwin/android 的 IPv6 分层、扩展头与协议对照矩阵。
+- **跨平台契约**：linux/darwin/android/windows 四 target 的 IPv4/IPv6 分层、
+  扩展头、协议对照矩阵与 UDP/TCP 转发一致性（P46 补齐 IPv4 侧 Windows/Android）。
 
 尚未实现（因此不能作为生产转发器）：
 

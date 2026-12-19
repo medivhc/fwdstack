@@ -5,7 +5,7 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 终结，以及规划中的 conntrack/NAT44/端口映射拆成可独立测试的内部包，目标是
 在单个进程内完成手机 VPN、边缘网关或容器网络的数据面。
 
-> **当前状态（2026-12-14，阶段 8，0.7.0）**
+> **当前状态（2026-12-19，阶段 8，0.7.0）**
 >
 > IP、路由、ICMP、UDP、TUN 和 native TCP 终结等数据面算子已经有实现和测试；
 > 配置加载、默认值、聚合校验和 CLI 配置检查已经可用；P6 补齐了版本元数据、
@@ -19,7 +19,10 @@ L3/L4 网络栈。它把 IP 解析/校验、IPv4 分片重组、路由、ICMP/UD
 > 1024 条规则下纯 Lookup 降到 25/36 ns（IPv4/IPv6）；P38 补齐 UDP
 > deliver-read/egress 的 IPv4/IPv6 吞吐与时延基准；P39 以同机配对复测确认
 > 无稳定 >10% 回归，并补零长度、最大 IPv4 payload 与空缓冲边界测试；P40
-> 把网关可达性预计算进路由索引，带网关转发 IPv4/IPv6 分别快 13.6%/23.0%。
+> 把网关可达性预计算进路由索引，带网关转发 IPv4/IPv6 分别快 13.6%/23.0%；
+> P46 把 IPv4 协议矩阵、三层与 UDP/TCP 转发契约扩到
+> linux/darwin/android/windows 四 target，并补 Windows 产物身份与契约编译
+> 冒烟。
 > 但 `forward.Engine`、`conntrack`、`nat`、`hostpath`、`portmap`、`queue` 仍是
 > 只有接口和类型的 stub。**当前版本还不能作为完整的转发守护进程运行，但已经
 > 可以在启动前严格校验部署配置、对 ICMP/UDP/TCP 做端到端验收、复跑性能门禁，
@@ -203,8 +206,10 @@ shutdown_signals=interrupt,terminated
 
 这一步不需要 root、TUN、Windows 或 macOS：它交叉编译
 `windows/amd64`、`android/arm64`、`darwin/arm64`、`darwin/amd64`，编译非宿主
-测试二进制，执行四 target 的 IPv6 模拟矩阵与三层/扩展头断言，校验宿主二进制
-身份与配置校验路径。用例清单与逐项状态见 [docs/xplat-smoke.md](docs/xplat-smoke.md)。
+测试二进制，在 linux/darwin/android/windows 四套模拟 target 上执行 IPv4/IPv6
+协议矩阵、三层与扩展头断言，校验 darwin/Android/Windows 产物身份、Windows
+平台与 Wintun 契约测试编译，以及宿主二进制身份与配置校验路径。用例清单与
+逐项状态见 [docs/xplat-smoke.md](docs/xplat-smoke.md)。
 
 ### 3.5 打发布归档并校验
 
@@ -431,8 +436,9 @@ for {
 目标部署形态、环境准备、权限、systemd 草案和当前可执行的验证步骤见
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。跨平台安装与升级见
 [docs/INSTALL.md](docs/INSTALL.md)，平台差异见 [docs/PLATFORMS.md](docs/PLATFORMS.md)。
-IPv6 三平台状态（Linux 原生 PASS，macOS/Windows/Android 为模拟 target）与
-部署边界见 [DEPLOYMENT.md §2.1](docs/DEPLOYMENT.md#21-ipv6-平台状态与部署边界)。
+IPv4/IPv6 四 target 契约状态（Linux 原生 PASS，macOS/Windows/Android 在 Linux
+上作为模拟 target 执行，原生设备路径为 NATIVE-ONLY）与部署边界见
+[DEPLOYMENT.md §2.1](docs/DEPLOYMENT.md#21-ipv6-平台状态与部署边界)。
 
 ## 6. 验证
 
@@ -462,7 +468,9 @@ go test ./internal/contracts -run 'TestXplat' -count=1
 跨平台转发语义、IPv4/IPv6 分层和协议对照矩阵见
 [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md)；TCP 状态机与指标见
 [docs/TCP-TERM.md](docs/TCP-TERM.md)。当前 `internal/contracts` 的 xplat
-套件是 11 个顶层用例、208 个 RUN 节点。
+套件是 11 个顶层用例、351 个 RUN 节点，Linux/darwin/Android/Windows 四套
+target 的 IPv4/IPv6 签名一致（macOS/Windows/Android 的原生执行边界见
+[docs/xplat-smoke.md](docs/xplat-smoke.md)）。
 
 ### 6.3 真实 TUN 三路径验收
 
@@ -513,7 +521,7 @@ sudo ./scripts/release-e2e.sh
 |---|---|
 | [docs/benchmarks.md](docs/benchmarks.md) | P1/P2/P5/P8/P17/P20/P24/P25/P27/P29/P31/P32/P33/P34/P35/P36/P37/P38/P39/P40/P43 基准方法、当前数字与自动回归门禁；P8 覆盖 1/16/128/1024 条规则与 1–20 worker 并发梯度，P17 记录门禁复校准与 xplat smoke，P20 记录路由索引前后对比，P24 补 IPv6 转发/并发/纯查找数字，P25 复跑数据面全组并确认无 >10% 回归，P27 与 P25 对比并补 IPv6 扩展头/ICMPv6/UDPv6 场景，P29 以 3×5 复测转发路径并与 P27 对比，P31 在 b4a1170 上刷新全组与 IPv6 场景，P32 在 4d80374 上再次复跑全组并核对 P31 之后的环比，P33 在 8d51ca2 上刷新转发路径三场景（固定单核/20 worker/IPv6 梯度），并在 bd450c0 上复跑全组作为发布候选基线，P34 复跑 37 项并补 IPv6 扩展头链深度与 /128 主机路由边缘基准，P35 在 6d856f8 上复跑 37 项，P36 在 578ca14 上再次复跑 37 项、恢复 §24 边缘基准并新增 /64+/128 混合前缀用例，P37 把路由查找改为整数键分桶并给出 Lookup/转发/20 worker 前后对比（§28），P38 补 UDP deliver-read/egress 的 IPv4/IPv6 吞吐与时延 3×5 表（§29），P39 对 §29 做同机配对复测并补零长度/最大 payload/空缓冲边界（§31），P40 用 §27 的同一组命令复跑数据面全组与 8 个延迟场景，转发/Lookup 因 P37 索引下降 9%～50%、无 >10% 回归（§32），另把网关可达性折进路由索引，带网关转发 -13.6%/-23.0%（§33）；P43 新增同引擎并行会话吞吐与每会话保留内存基准，20 会话共享吞吐 0.64 GB/s、独立引擎 2.79 GB/s，基础内存约 5.8 KiB/会话（§34）；P43 另复验该索引并把前缀掩码移到快照构建时，IPv4 纯 Lookup 降 3.8%～8.1%、网关转发 ±1%、20 worker -4.3%～+0.4%（§35） |
 | [docs/E2E.md](docs/E2E.md) + [docs/e2e-baseline.json](docs/e2e-baseline.json) | 真实 TUN ICMP/UDP/TCP 三路径验收方法，以及仓库内提交的参考基线 |
-| [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟，P33 扩到四 target 并补 Packet Too Big/坏长度用例，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径，P38 补 UDP 长度/填充边界用例，P39/P40 复验 11 个顶层用例/208 个 RUN 节点，P40 另记录真实 TUN 三路径通过，FS-iter(A) 把协议矩阵扩到 13 用例/52 叶子、扩展头扩到 12 用例/48 叶子并精确校验（247 个 RUN 节点），P42 再补协议边界与扩展头分片时序到 19/14 用例（76/56 叶子，285 个 RUN 节点），P43 在四 target 上复验同一规模并确认路由索引改动不影响契约 |
+| [docs/xplat-smoke.md](docs/xplat-smoke.md) | Linux/macOS/Android/Windows 数据面冒烟用例清单、本机实跑结果与原生补跑约定；P32 增加 IPv6 三平台对照矩阵、Android 产物身份与 VpnService 编译冒烟，P33 扩到四 target 并补 Packet Too Big/坏长度用例，P35 收紧逐 target 计数，P36 复验 40/24/24 条叶子并记录证据路径，P38 补 UDP 长度/填充边界用例，P39/P40 复验 11 个顶层用例/208 个 RUN 节点，P40 另记录真实 TUN 三路径通过，FS-iter(A) 把协议矩阵扩到 13 用例/52 叶子、扩展头扩到 12 用例/48 叶子并精确校验（247 个 RUN 节点），P42 再补协议边界与扩展头分片时序到 19/14 用例（76/56 叶子，285 个 RUN 节点），P43 在四 target 上复验同一规模并确认路由索引改动不影响契约，P46 把 IPv4 矩阵/三层/转发契约扩到 linux/darwin/android/windows 四 target（28/24 叶子、351 个 RUN 节点）并新增 Windows 产物身份与契约编译冒烟 |
 | [docs/CHAOS.md](docs/CHAOS.md) + `scripts/chaos-drill.sh` | P7 确定性断连/抖动/磁盘满演练、降级决策与告警接入点 |
 | [docs/GA-CHECKLIST.md](docs/GA-CHECKLIST.md) | GA 发布检查清单、证据命令与签收表 |
 | [docs/release-e2e.md](docs/release-e2e.md) + `scripts/release-e2e.sh` | 发布前一键 E2E（构建→冒烟→示例拓扑→报告）的阶段、报告字段与实跑记录 |

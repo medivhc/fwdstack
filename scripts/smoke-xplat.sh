@@ -46,21 +46,25 @@ echo "smoke-xplat: cross-compiling and compiling tests for non-host targets"
 SMOKE_TARGETS=${SMOKE_TARGETS:-"windows/amd64 android/arm64 darwin/arm64 darwin/amd64"}
 TARGETS="$SMOKE_TARGETS" ./scripts/cross-check.sh
 
-echo "smoke-xplat: darwin data-plane profile (simulated target, host execution)"
-if ! DARWIN_MATRIX=$(CGO_ENABLED=0 go test -short -count=1 -v \
+echo "smoke-xplat: linux/darwin/android/windows IPv4 data-plane profile (simulated targets, host execution)"
+if ! IPV4_MATRIX=$(CGO_ENABLED=0 go test -short -count=1 -v \
     -run '^TestXplatProtocolMatrix$' ./internal/contracts 2>&1); then
-    printf '%s\n' "$DARWIN_MATRIX" >&2
+    printf '%s\n' "$IPV4_MATRIX" >&2
     exit 1
 fi
-printf '%s\n' "$DARWIN_MATRIX"
-for protocol in ICMP UDP TCP; do
-    count=$(grep -c -- "--- PASS: TestXplatProtocolMatrix/${protocol}/.*/darwin" <<<"$DARWIN_MATRIX" || true)
-    if ((count < 2)); then
-        echo "smoke-xplat: darwin/${protocol} matrix leaves = ${count}, want at least 2" >&2
-        exit 1
-    fi
+printf '%s\n' "$IPV4_MATRIX"
+for target in linux darwin android windows; do
+    for spec in ICMP:2 UDP:3 TCP:2; do
+        protocol=${spec%%:*}
+        want=${spec##*:}
+        count=$(grep -c -- "--- PASS: TestXplatProtocolMatrix/${protocol}/.*/${target}" <<<"$IPV4_MATRIX" || true)
+        if ((count != want)); then
+            echo "smoke-xplat: ${target}/${protocol} matrix leaves = ${count}, want exactly ${want}" >&2
+            exit 1
+        fi
+    done
 done
-echo "smoke-xplat: darwin profile matrix OK (ICMP/UDP/TCP >= 2 each)"
+echo "smoke-xplat: IPv4 profile matrix OK (7 cases x 4 targets = 28 leaves)"
 
 echo "smoke-xplat: linux/darwin/android/windows IPv6 data-plane profile (simulated targets, host execution)"
 if ! DARWIN_MATRIX6=$(CGO_ENABLED=0 go test -short -count=1 -v \
@@ -147,7 +151,38 @@ CGO_ENABLED=0 GOOS=android GOARCH=arm64 go test -exec=true -count=1 \
     -run 'TestContractAndroid' ./internal/tunio ./internal/tunio/tundev
 echo "smoke-xplat: android contracts compile OK"
 
-echo "smoke-xplat: host platform, adapter and linux/darwin forwarding contracts"
+echo "smoke-xplat: windows binary (amd64 identity and backend isolation)"
+bin="$WORK/fwdstack-windows-amd64.exe"
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o "$bin" ./cmd/fwdstack
+settings=$(go version -m "$bin")
+grep -q 'GOOS=windows' <<<"$settings" || {
+    echo "smoke-xplat: windows/amd64 build settings do not report GOOS=windows" >&2
+    exit 1
+}
+grep -q 'GOARCH=amd64' <<<"$settings" || {
+    echo "smoke-xplat: windows/amd64 build settings do not report GOARCH=amd64" >&2
+    exit 1
+}
+grep -aqF 'Wintun (wintun.dll)' "$bin" || {
+    echo "smoke-xplat: windows/amd64 binary is missing the Wintun backend" >&2
+    exit 1
+}
+for marker in 'Linux TUN (/dev/net/tun)' 'Android VpnService fd'; do
+    if grep -aqF "$marker" "$bin"; then
+        echo "smoke-xplat: windows/amd64 binary leaked foreign backend marker: $marker" >&2
+        exit 1
+    fi
+done
+echo "smoke-xplat: windows/amd64 binary identity OK"
+
+echo "smoke-xplat: windows platform and Wintun contracts (compile-only)"
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -exec=true -count=1 \
+    -run 'TestPlatformSmokeWindows' ./internal/platform
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -exec=true -count=1 \
+    -run 'TestContractWindows' ./internal/tunio
+echo "smoke-xplat: windows contracts compile OK"
+
+echo "smoke-xplat: host platform, adapter and linux/darwin/android/windows forwarding contracts"
 CGO_ENABLED=0 go test -short -count=1 \
     -run 'TestPlatformSmoke|TestContract|TestXplat' \
     ./internal/platform ./internal/tunio/... ./internal/wintun ./internal/contracts
@@ -159,7 +194,7 @@ if ! LAYERED=$(CGO_ENABLED=0 go test -short -count=1 -v \
     exit 1
 fi
 printf '%s\n' "$LAYERED"
-for target in linux darwin; do
+for target in linux darwin android windows; do
     for layer in ICMP UDP TCP; do
         count=$(grep -c -- "--- PASS: TestXplatLayeredForwardingContract/${target}/${layer}/" <<<"$LAYERED" || true)
         if ((count < 2)); then
@@ -168,7 +203,7 @@ for target in linux darwin; do
         fi
     done
 done
-echo "smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin)"
+echo "smoke-xplat: layered assertions OK (ICMP/UDP/TCP >= 2 each on linux+darwin+android+windows)"
 
 echo "smoke-xplat: IPv6 ICMP/UDP/TCP layered forwarding assertions"
 if ! LAYERED6=$(CGO_ENABLED=0 go test -short -count=1 -v \

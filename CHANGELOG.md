@@ -7,6 +7,20 @@ versioning; dates are UTC.
 
 ### Added
 
+- P46 跨平台矩阵补齐 Windows/Android 四 target：把共享 `xplatTargets` 从
+  linux/darwin 扩到 linux/darwin/android/windows（Android VpnService fd 与
+  Windows Wintun 均为无 virtio-net headroom 的整包 profile），IPv4 协议对照
+  矩阵（7 用例/target，28 叶子）、IPv4 三层转发（24 叶子）以及 UDP/TCP 转发
+  与并发契约全部在四 target 上执行，四侧归一化签名逐字节一致；
+  `xplatIPv6Targets` 复用同一组四 target。`scripts/smoke-xplat.sh` 把 IPv4
+  矩阵改为逐 target 精确校验 ICMP/UDP/TCP = 2/3/2、IPv4 三层检查四 target
+  每层至少 2 条，并新增 windows/amd64 产物身份/后端隔离检查（GOOS/GOARCH、
+  `Wintun (wintun.dll)` 标记，排除 Linux TUN 与 Android 标记）及 Windows
+  平台/Wintun 契约测试编译检查。`go test ./internal/contracts -run Xplat -v`
+  为 11 个顶层用例、351 个 RUN 节点、0 FAIL。仅改契约测试、冒烟脚本与文档，
+  不改生产代码；Linux 原生 PASS，macOS/Windows/Android 仍为 Linux 模拟
+  target 的 PASS(SIM)，原生执行保持 NATIVE-ONLY。详见
+  `docs/CONTRACT-MATRIX.md` §3.15 与 `docs/xplat-smoke.md` §4.10。
 - 数据面中位数门禁：把 `fs-next-bench` 提供的 `TestDataPlaneMedianGate`
   （`bench/datapath_gate_test.go`）合入当前 main，覆盖报文/ICMP/UDP、TCP 与
   IPv6 边缘用例的 20 个数据面中位数，3 轮取中位数、1.30× 警告 / 2.50×

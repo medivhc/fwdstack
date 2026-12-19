@@ -1,7 +1,8 @@
 # 部署与运行指南
 
 > 状态：与当前 P8（0.7.0）对齐；P40 补 IPv6 三平台状态与部署边界（§2.1），
-> P44 补 CLI 数据面生命周期（trace/路由/TUN/信号关闭）。
+> P44 补 CLI 数据面生命周期（trace/路由/TUN/信号关闭），P46 把 IPv4 协议
+> 矩阵、三层与转发契约扩到 linux/darwin/android/windows 四 target。
 > fwdstack 目前是**库形态 + 配置检查工具 + 数据面生命周期 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，完整转发管线尚未落地。本文区分“现在
@@ -69,7 +70,9 @@ ls -l /dev/net/tun
 ### 2.1 IPv6 平台状态与部署边界
 
 IPv6 数据面的契约状态与“目标 OS 原生执行”是两件事，部署前按平台区分
-（逐用例矩阵与复验见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.14）：
+（逐用例矩阵与复验见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §3.9–§3.15；
+P46 起 IPv4 侧同样覆盖 linux/darwin/android/windows 四 target，Windows/Android
+仍是在 Linux 上模拟执行的 PASS(SIM)，真实 Wintun / VpnService 需目标设备验收）：
 
 | 平台 | IPv6 协议矩阵（19 用例） | 原生执行 | 部署含义 |
 |---|---|---|---|
