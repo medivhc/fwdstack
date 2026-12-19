@@ -355,8 +355,8 @@ if err := config.Write(os.Stdout, cfg); err != nil {
 - 不支持配置热加载、环境变量展开、`include` 或多文件合并。
 - 不管理凭据；配置文件不应包含密钥。
 - `port_map` 尚未由 CLI 自动接入转发运行时：`internal/queue` 的 FIFO、
-  `shaper`、`fair` 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18、§3.26、
-  §3.29）；配置
+  `shaper`、`fair`、`prio` 与注册表已实现（见 `CONTRACT-MATRIX.md` §3.18、
+  §3.26、§3.29、§3.31）；配置
   `queues[]` → FIFO → `stats.Collector` 快照与 `port_map` → `portmap.Spec` 的
   跨包边界已由 P51 固定（§3.21），P51-next 落地 `forward` 真实转发引擎
   （§3.22），P52 固定库级 `Interface.Queue` → FIFO → 统计生命周期与配置/路由
@@ -370,8 +370,10 @@ if err := config.Write(os.Stdout, cfg); err != nil {
   `fair` flow-fair DRR 队列、FlowHash 标注与 CLI 挂载（§3.29），P56 固定
   `fair` 经 `forward.Engine.Run` 虚拟时钟 DRR/丢弃/关闭排空与 CLI 真实 DRR
   转发数据面契约及 4 项 fair 基准（§3.30，基准见 `docs/benchmarks.md` §48），
-  P57 固定 `prio` 的 `ecn_threshold` 阈值 ECN 标记、IPv4/IPv6 ECN 改写与校验和、
-  `ECNMarks` 统计及 CLI/forward 契约（§3.31）；
+  P56 并行落地 `prio` 多 band 严格优先级队列并固定配置/注册表/标注/CLI 挂载
+  （§3.31），P57 恢复 `prio` 历史小节并固定 `prio` 经 `forward.Engine.Run` 虚拟
+  时钟严格优先级/deadline/丢弃/关闭排空与 CLI 真实严格优先级转发契约及 4 项
+  prio 基准（§3.31/§3.32，基准见 `docs/benchmarks.md` §49）；
   `conntrack`/`nat`/`port_map`/gVisor/tuncake 的运行路径仍为 stub。
 - YAML 解析使用 `gopkg.in/yaml.v3`，是仓库为配置体验引入的唯一新依赖。
 

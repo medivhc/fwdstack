@@ -12,9 +12,11 @@
 > 转发延迟契约（§3.28），并固定 flow-fair DRR 出口整形队列 `fair`、`FlowHash`
 > 标注与 CLI 挂载（§3.29）；P56 补齐 `fair` 配置 → 注册表 →
 > `forward.Engine.Run` 虚拟时钟 DRR/deadline/丢弃/关闭排空与 CLI 真实 DRR
-> 转发契约（§3.30），并新增 4 项 fair 基准（`benchmarks.md` §48）；P57 为
-> `prio` 增加可选 `ecn_threshold` 阈值 ECN 标记（共享排队包数达阈值将
-> ECT(0)/ECT(1) 标 CE 并更新 IPv4 校验和/`ECNMarks`，§3.31）。
+> 转发契约（§3.30），并新增 4 项 fair 基准（`benchmarks.md` §48）；P56 并行
+> 落地多 band 严格优先级整形队列 `prio` 与 DSCP/ECN 标注/CLI 挂载（§3.31）；
+> P57 补齐 `prio` 配置 → 注册表 → `forward.Engine.Run` 虚拟时钟严格优先级/
+> deadline/丢弃/关闭排空与 CLI 真实严格优先级转发契约（§3.32），并新增 4 项
+> prio 基准（`benchmarks.md` §49）。
 > fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在

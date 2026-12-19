@@ -75,8 +75,10 @@
 > 上为 `internal/queue/shaper` 的入出队、阻塞出队与 `NextDeadline` 新增 3 项
 > 3×5 基线（123.1/3.803/5.922 ns/op），见 §47；P56 在 `origin/main@04032bb`
 > 上为同一包 flow-fair DRR 出口队列 `fair` 的入出队、A/B 轮转、阻塞出队与
-> `NextDeadline` 新增 4 项 3×5 基线（257.6/944.4/5.174/7.537 ns/op），见 §48，
-> 相关报告与入口顺延为 §49。
+> `NextDeadline` 新增 4 项 3×5 基线（257.6/944.4/5.174/7.537 ns/op），见 §48；
+> P57 在 `origin/main@3f041bd` 上为 `internal/queue/shaper` 多 band 严格优先级
+> 队列 `prio` 的入出队、严格优先级轮转、阻塞出队与 `NextDeadline` 新增 4 项
+> 3×5 基线（165.3/718.6/4.939/7.436 ns/op），见 §49，相关报告与入口顺延为 §50。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4888,7 +4890,87 @@ token 缺口计算。
   192/4、624/14、0/0、0/0，`BenchmarkFairDRRRoundRobin` 输出顺序仍为 A/B/A/B，
   且 `NextDeadline(0)` 仍精确等于 640,000,000 ns。
 
-## 49. 相关报告与入口
+## 49. P57 prio 多 band 严格优先级入出队、严格优先级轮转、阻塞出队与 NextDeadline 基准（2026-12-20）
+
+> P57（分支 `p57-par-contract`，基于 `origin/main@3f041bd`）只新增契约测试、
+> 基准与文档，不改生产代码。P56-next 已合入 `internal/queue/shaper/prio.go`
+> 多 band 严格优先级整形队列与 `forward` DSCP/ECN 标注，但 `docs/benchmarks.md`
+> 没有 prio 数字；§38 只覆盖 FIFO，§47 只覆盖 token-bucket `shaper`，§48 只覆盖
+> flow-fair DRR `fair`。本节为 `internal/queue/shaper` 的 `prio` 队列新增 4 项
+> 包级基准：满桶下的池化入出队（默认分类 band 生命周期）、2 band 严格优先级
+> 排序、800 bits/s + 64 B 桶耗尽后的阻塞 `Dequeue` 与同一阻塞状态的精确
+> `NextDeadline`。所有基准固定单核、逐项执行，不加入
+> `TestHotPathPerformanceGate`、`TestDataPlaneMedianGate`、`TestPerformanceGate`
+> 或任何门禁预算。
+
+### 49.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkPrioEnqueueDequeue` | `Limit=queue.DefaultLimit`、共享 `pkt.Pool`、`raw.rate="1gbit"`、`raw.burst="64kb"`、`raw.bands="4"`、`raw.dscp="46=0,34=1,8=2"`、`raw.default_band="3"`；每次迭代把 `now` 推进 1 ms（1 Gbit/s 下重填 125 kB，足以保持满桶），执行 `pkt.Pool.Get` → 拷贝 64 B payload → 设置 `Meta.DSCP=0`（未列出值映射默认 band 3）→ `Enqueue(buf, now)` → `Dequeue(now)` → `Pool.Put`。覆盖 prio raw 解析后的 token/millibit 记账、满桶封顶、band 切片入出队、`headBand` 选择与池归还；断言 `ResultQueued` 且出队非 nil |
+| `BenchmarkPrioStrictPriority` | 同 1 Gbit/s + 64 KiB 桶配置，`raw.bands="2"`、`raw.dscp="46=0"`、`raw.default_band="1"`；每次迭代在同一 `now` 先入队 4 个 64 B 包（DSCP 顺序 0、46、0、46，即低、高、低、高），再逐个 `Dequeue(now)` 4 次并归还池；断言出队 DSCP 必须为 46、46、0、0（若退化为 FIFO 则为 0、46、0、46），覆盖 `Meta.DSCP` 分类、band 0 严格优先于 band 1 与同 band FIFO |
+| `BenchmarkPrioBlockedDequeue` | `Limit=8`、`raw.rate="800"`、`raw.burst="64b"`、`raw.bands="2"`、`raw.dscp="46=0"`、`raw.default_band="1"`；`ResetTimer` 前先入队 DSCP=46 的 64 B 包并在 `t=0` 出队耗尽整桶，再入队 DSCP=0 的第二个 64 B 包（令牌为 0，落在默认 band 1；`headBand` 先扫描空 band 0 再选中 band 1）。每次迭代调用 `Dequeue(0)` 并断言返回 nil；覆盖令牌不足时选中阻塞队头并返回 nil 的路径，计时内不推进时间 |
+| `BenchmarkPrioNextDeadline` | 与阻塞基准相同的 800 bits/s + 64 B 桶初始化（首包已出队、第二包 64 B 在 `t=0` 阻塞于 band 1）；每次迭代调用 `NextDeadline(0)` 并断言返回 `(640000000, true)`：64 B = 512 bit，512 / 800 = 0.64 s = 640 ms。覆盖 `headBand` 选择阻塞队头、令牌缺口换算 millibit 与绝对纳秒 deadline 计算，不破坏调度状态 |
+
+命令（固定单核，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^BenchmarkPrio(EnqueueDequeue|StrictPriority|BlockedDequeue|NextDeadline)$' \
+  -benchmem -benchtime=2s -count=5
+```
+
+上述命令连续执行 3 轮。采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、
+绑定 CPU 19）上进行，4 项基准与重负载测试分开执行；每项共 15 个样本，B/op
+与 allocs/op 在各自 15 个样本内完全一致。
+
+### 49.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkPrioEnqueueDequeue` | 165.2 | 163.3 | 166.8 | **165.3 ns/op** | 158.2–170.9 | 112 | 3 |
+| `BenchmarkPrioStrictPriority` | 723.5 | 706.9 | 761.2 | **718.6 ns/op** | 699.9–893.1 | 464 | 12 |
+| `BenchmarkPrioBlockedDequeue` | 4.967 | 4.871 | 4.813 | **4.939 ns/op** | 4.771–5.031 | 0 | 0 |
+| `BenchmarkPrioNextDeadline` | 7.552 | 7.285 | 7.342 | **7.436 ns/op** | 7.251–7.671 | 0 | 0 |
+
+`BenchmarkPrioEnqueueDequeue` 每次迭代只入队/出队一个包并清空 band，合并中位数
+165.3 ns/op 低于 §48 `BenchmarkFairEnqueueDequeue`（257.6 ns/op），高于 §47
+`BenchmarkShaperEnqueueDequeue`（123.1 ns/op）；B/op 与 allocs/op 为 112/3
+（§47 为 104/2、§48 为 192/4）。与单队列 `shaper` 的差额主要来自 `Meta.DSCP`
+映射查表、per-band 切片 append/清空与 `headBand` 扫描；相比 `fair` 省去 flow
+map 查找/建立/删除与 DRR deficit/活跃环维护。`pkt.Pool.Get/Put` 与 64 B 拷贝
+夹具与 §47/§48 相同。
+
+`BenchmarkPrioStrictPriority` 每次迭代处理 4 个包（低、高、低、高）并强制校验
+输出顺序高、高、低、低，合并中位数 718.6 ns/op 约合 179.7 ns/包；464 B/op、
+12 allocs/op 约为单包夹具的 4 倍（每包 112 B、3 allocs）。ns 范围
+699.9–893.1 的上界来自轮 1 单个 893.1 ns 样本，其余 14 个样本均在
+699.9–776.8 ns 内，轮中位仍为 706.9–761.2 ns。两项阻塞基准均为 0 B/op、
+0 allocs/op：`Dequeue` 在令牌不足时返回 nil 为 4.939 ns/op，`NextDeadline`
+精确算出 640 ms 为 7.436 ns/op；较 §48 `fair` 的 5.174/7.537 ns/op 低约
+0.2/0.1 ns，较 §47 `shaper` 的 3.803/5.922 ns/op 高约 1.1/1.5 ns，对应 prio
+需要按 band 扫描 `headBand` 后再检查 token 缺口。
+
+### 49.3 判读与边界
+
+- 4 项只覆盖 `internal/queue/shaper` 内 `Prio` 的包级路径，不含 `config.Parse`
+  → 注册表构造、`forward.Engine.Run` 出口 timer 布防、CLI `runDataplane`
+  真实等待/设备写、`exceeds_burst`/`queue_full` 丢弃、`Close` 排空、
+  `DequeueBatch` 或 `forward` 的 DSCP/ECN 标注；这些由
+  `docs/CONTRACT-MATRIX.md` §3.31/§3.32 的契约测试固定。
+- `BenchmarkPrioEnqueueDequeue` 每次迭代都保持满桶且只经过默认 band，不覆盖
+  多 band 排队深度、每 band 头指针压缩（`TestPrioBandCompactionKeepsFIFO`）、
+  尾延迟或 CLI 出口写背压；`BenchmarkPrioStrictPriority` 只验证 2 个 band 各
+  2 包时的严格优先级/DSCP 分类，不覆盖 8 band、共享 `limit` 满载或
+  `default_band` 边界。
+- 两项阻塞基准的队列构造、首包出队和阻塞包入队都在 `ResetTimer` 前完成；
+  计时内反复读取同一阻塞状态，不推进虚拟时钟，也不测量真实定时器到期延迟。
+- 本轮不改 `internal/config` 或 `bench/` 性能门禁；复跑保持 `GOMAXPROCS=1`、
+  CPU 亲和性与 `-benchtime=2s -count=5`，先确认 B/op 与 allocs/op 仍为
+  112/3、464/12、0/0、0/0，`BenchmarkPrioStrictPriority` 输出顺序仍为
+  高/高/低/低，且 `NextDeadline(0)` 仍精确等于 640,000,000 ns。
+
+## 50. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN

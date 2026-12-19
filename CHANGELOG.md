@@ -5,22 +5,28 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
-- P57 `prio` 阈值 ECN 标记：`internal/queue/shaper/prio.go` 为多 band 严格优先级
-  整形队列新增可选 raw 参数 `ecn_threshold`（整数 0..`limit`，默认 0 关闭；
-  未知/重复键仍拒绝，越界/非整数在注册表构造与 CLI 打开设备前 `stage=queue`
-  失败）；该阈值按所有 band 共享的总排队包数计数，仅在令牌足够、即将成功
-  `Dequeue` 前判断 `count >= ecn_threshold`：命中时新增
-  `internal/queue/shaper/ecn.go` 的 `markPrioECN` 用 `ip.Parse` 将 ECT(0)=2 /
-  ECT(1)=1 报文改写为 CE=3，IPv4 同步 TOS 低 2 位并按 `ip.UpdateChecksum`
-  重算首部校验和，IPv6 改写 traffic class ECN 位，均更新 `Meta.ECN=3`；
-  Not-ECT、已 CE、非 IP/畸形/空包保持原样，仅实际 ECT→CE 转换使
-  `Stats().ECNMarks` 加一；严格优先级、同 band FIFO、共享 token bucket 与
-  deadline 调度在默认/未超阈值时不变。扩展 `prio` 配置校验、IPv4/IPv6
-  阈值跨 band 共享/元数据/校验和/畸形包与 `ECNMarks` 测试，新增
-  `forward` 引擎 `Ingest`/`Send` 经 `prio` 转发并标记 ECT 的集成测试，并更新
-  CLI 挂载/非法 `ecn_threshold` 启动失败与配置→注册表契约测试；同步 CONFIG、
-  DESIGN §8.4.4、CONTRACT-MATRIX §3.31、README、FAQ、TRACE、DEPLOYMENT、
-  RELEASE、api-contract、xplat-smoke 与 `examples/fwdstack.yaml`。
+- P57 prio 跨包/CLI 契约补齐、4 项包级基准与编号修复：新增
+  `internal/contracts/p57_prio_contract_test.go`，固定 `config.Parse` prio
+  （`rate=800`/`burst=35b`/`bands=2`/`dscp=46=0`/`default_band=1`，limit=4）→
+  `shaper.RegisterPrio` 注册表 → `forward.Engine.Run` + `clock.VirtualClock` +
+  `stats.Collector`：首包 DSCP 46 立即写出，36 B 包记 `exceeds_burst`，随后
+  低/高/低/高四包占满 limit 后再入队记 `queue_full`，Run 后按严格优先级在
+  270 ms 与连续 310 ms 精确 deadline 依次写出 H02/H03/L01/L02（各 deadline
+  前 1 ns 不写），TTL/DSCP/ECN/IPv4/UDP 校验和/payload 保持，取消 + `Close`
+  排空阻塞包并保证池零泄漏；新增 `cmd/fwdstack/prio_contract_test.go`，固定 CLI
+  `runDataplane` 挂载 prio（trace `queue.attach(kind=prio,limit=8)`、`queues=1`）
+  及真实 800 bits/s/35 B 桶下低/高/高入队输出高/高/低（非 FIFO），首延迟包
+  至少等待 180 ms，SIGTERM 退出 0、stderr 空且设备关闭。新增
+  `internal/queue/shaper/prio_bench_test.go` 的
+  `BenchmarkPrioEnqueueDequeue`、`BenchmarkPrioStrictPriority`、
+  `BenchmarkPrioBlockedDequeue` 与 `BenchmarkPrioNextDeadline`，3×5 合并中位数
+  分别为 165.3 ns/op（112 B/op、3 allocs/op）、718.6 ns/op（464 B/op、
+  12 allocs/op）、4.939 ns/op（0/0）与 7.436 ns/op（0/0），记录在
+  `docs/benchmarks.md` §49（相关报告与入口顺延为 §50）。从 `ff48d67` 恢复
+  被 P56-par 合并覆盖的 P56 `prio` 历史小节为 `docs/CONTRACT-MATRIX.md`
+  §3.31，新增本轮 §3.32，同步顶部历史、§1 prio 契约/CLI 行、§4 未覆盖边界、
+  README、docs/README、CONFIG、DEPLOYMENT 与本节引用。仅改测试、基准与文档，
+  不改生产代码。
 
 - P56 fair 跨包/CLI 契约补齐、4 项包级基准与编号修复：新增
   `internal/contracts/p56_fair_contract_test.go`，固定 `config.Parse` fair
@@ -38,7 +44,7 @@ versioning; dates are UTC.
   `BenchmarkFairBlockedDequeue` 与 `BenchmarkFairNextDeadline`，3×5 合并中位数
   分别为 257.6 ns/op（192 B/op、4 allocs/op）、944.4 ns/op（624 B/op、
   14 allocs/op）、5.174 ns/op（0/0）与 7.537 ns/op（0/0），记录在
-  `docs/benchmarks.md` §48（相关报告与入口顺延为 §49）。从 `2446d56` 恢复
+  `docs/benchmarks.md` §48（相关报告与入口顺延为 §50）。从 `2446d56` 恢复
   被 P55-par 合并覆盖的 P55 `fair` 历史小节为 `docs/CONTRACT-MATRIX.md`
   §3.29，新增本轮 §3.30，同步顶部历史、§1 fair 契约/CLI 行、§4 未覆盖边界、
   README、docs/README、CONFIG、DEPLOYMENT 与本节引用并修正旧 §48/§3.26 指向。
@@ -58,7 +64,7 @@ versioning; dates are UTC.
   `BenchmarkShaperEnqueueDequeue`、`BenchmarkShaperBlockedDequeue` 与
   `BenchmarkShaperNextDeadline`，3×5 合并中位数分别为 123.1 ns/op
   （104 B/op、2 allocs/op）、3.803 ns/op（0/0）与 5.922 ns/op（0/0），记录在
-  `docs/benchmarks.md` §47（相关报告与入口顺延为 §49）。修复 P54 并行合并
+  `docs/benchmarks.md` §47（相关报告与入口顺延为 §50）。修复 P54 并行合并
   遗留的重复 §3.24 与丢失 shaper 小节：P53 分片重组顺延为
   `docs/CONTRACT-MATRIX.md` §3.25、P54 shaper 恢复为 §3.26、P54-par 为
   §3.27、新增 P55 为 §3.28，并同步 §1/§4、顶部历史、README、docs/README、
@@ -76,7 +82,7 @@ versioning; dates are UTC.
   `BenchmarkForwardLocalICMPEcho`，3×5 合并中位数分别为 412.4 ns/op
   （240 B/op、4 allocs/op）、352.3 ns/op（128 B/op、3 allocs/op）与
   8,675 ns/op（约 65,907 B/op、8 allocs/op），记录在
-  `docs/benchmarks.md` §45（相关报告与入口现见 §49）；新增
+  `docs/benchmarks.md` §45（相关报告与入口现见 §50）；新增
   `docs/CONTRACT-MATRIX.md` §3.27 并同步 §1/§4、顶部历史、README、
   docs/README 与索引引用。仅改测试、基准与文档，不改生产代码。
 
@@ -94,7 +100,7 @@ versioning; dates are UTC.
   `BenchmarkForwardIngestIPv4Fragments`/`BenchmarkForwardIngestIPv6Fragments`，
   3×5 合并中位数分别为 1,270 ns/op（832 B/op、12 allocs/op）、1,691 ns/op
   （832 B/op、13 allocs/op）与 1,616 ns/op（856 B/op、13 allocs/op），记录在
-  `docs/benchmarks.md` §43（相关报告与入口现见 §49）；新增
+  `docs/benchmarks.md` §43（相关报告与入口现见 §50）；新增
   `docs/CONTRACT-MATRIX.md` §3.25 并同步 §1/§4、顶部历史、README、docs/README
   与 `docs/CONFIG.md` 引用。仅改测试、基准与文档，不改生产代码。
 
