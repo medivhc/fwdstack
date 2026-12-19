@@ -146,7 +146,7 @@ func (m *mux) Deliver(b *pkt.Buffer, info ip.Info) (bool, error) {
 		return false, nil
 	}
 	if info.IsFrag {
-		// Fragments are delivered only after IPv4 reassembly.
+		// Fragments are delivered only after IPv4/IPv6 reassembly.
 		return false, nil
 	}
 	if b == nil {

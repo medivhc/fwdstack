@@ -4,7 +4,8 @@
 > P44 补 CLI 数据面生命周期（trace/路由/TUN/信号关闭），P46 把 IPv4 协议
 > 矩阵、三层与转发契约扩到 linux/darwin/android/windows 四 target，P51 把
 > `forward.Engine` 基础 IPv4/IPv6 转发、接口读循环、UDP mux/ICMP 与
-> `hostpath`/`stats`/`clock` 接入 CLI 数据面。
+> `hostpath`/`stats`/`clock` 接入 CLI 数据面；P52 补齐 IPv6 分片重组并接入
+> `forward.Engine` 入站路径。
 > fwdstack 目前是**库形态 + 配置检查工具 + 基础转发数据面 +
 > 发布归档**；配置加载、校验、版本元数据、tar.gz 打包、真实 TUN 三路径验收、
 > 性能门禁和混沌演练已落地，conntrack/NAT44/端口映射等完整网关能力尚未落地。本文区分“现在
@@ -95,8 +96,8 @@ CGO_ENABLED=0 go test ./internal/contracts \
 
 - `PASS(SIM)` 表示在 Linux 上用模拟 target 验证纯 Go 数据面、校验和与
   buffer/headroom 语义，不等同于目标 OS 原生收发。
-- IPv6 当前只做透传，不做 NAT66；IPv6 分片重组、真实网卡吞吐与
-  NAT/conntrack 不在矩阵范围内。
+- IPv6 当前只做透传与分片重组，不做 NAT66/NAT64；P52 的 IPv6 分片重组
+  已接入 `forward.Engine`，真实网卡吞吐与 NAT/conntrack 仍不在矩阵范围内。
 - Linux 以外平台的上线判定必须包含目标机原生验收，不能只引用交叉编译结果。
 
 ## 3. 构建与自检
@@ -342,9 +343,10 @@ GOMAXPROCS=1 taskset -c 19 \
 - [x] `cmd/fwdstack` 能启动数据面生命周期、处理信号并优雅关闭（trace/路由/TUN）。
 - [x] `forward.Engine.Ingest/Run`、接口读循环、出口通道、本地 UDP/ICMP 与 `hostpath`/`stats`/`clock` 已接入。
 - [ ] conntrack、NAT44、portmap 与 CLI `queues[]` 运行时挂载已实现。
-- [ ] IPv4 分片、校验和、MTU/ICMP 错误路径有回归测试。
+- [x] IPv4/IPv6 分片重组与 IPv4 校验和回归测试已覆盖。
+- [ ] 出口 MTU/ICMP 错误路径与真实网卡承载经过压测。
 - [ ] 连接数/内存上限、限流、空闲超时和优雅关闭经过压测。
-- [ ] 明确 IPv6 只透传、不做 NAT66 的产品限制。
+- [x] 明确 IPv6 仅透传与分片重组、不做 NAT66/NAT64 的产品限制。
 
 故障现象与排查步骤见 [FAQ.md](FAQ.md)。混沌演练、降级动作和 staging 故障注入
 步骤见 [CHAOS.md](CHAOS.md)，发布签收见 [GA-CHECKLIST.md](GA-CHECKLIST.md)。

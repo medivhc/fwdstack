@@ -305,13 +305,17 @@ func (e *Engine) Ingest(ifIndex int, b *pkt.Buffer, now int64) Verdict {
 	e.deps.Stats.AddGlobal(stats.Counters{Packets: 1, Bytes: uint64(b.Len)})
 	e.deps.Stats.AddIface(ifIndex, stats.Counters{Packets: 1, Bytes: uint64(b.Len)})
 
-	// IPv4 fragments must be reassembled before any L4 inspection. The
+	// IPv4/IPv6 fragments must be reassembled before any L4 inspection. The
 	// reassembler consumes the fragment buffer and returns a newly owned
-	// buffer only when the datagram is complete.
+	// buffer only when the datagram is complete; an incomplete datagram is
+	// buffered rather than dropped.
 	if info.IsFrag {
 		out, complete, rerr := e.reasm.Feed(info, b, now)
-		if rerr != nil || !complete || out == nil {
+		if rerr != nil {
 			e.recordDrop(ifIndex, 0, DropMalformed)
+			return VerdictDrop
+		}
+		if !complete || out == nil {
 			return VerdictDrop
 		}
 		b = out

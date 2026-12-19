@@ -15,13 +15,15 @@ const (
 	defaultFragMaxBytes = 4 << 20
 	defaultFragTimeout  = 30 * time.Second
 	maxIPv4PacketLen    = 65535
+	// IPv6 packets can carry a 65535-byte payload after the fixed header.
+	maxIPv6PacketLen = minIPv6Header + 0xffff
 )
 
 // ErrReassemblyLimit reports that a fragment datagram exceeded the configured
 // resource limit and was dropped.
 var ErrReassemblyLimit = errors.New("ip: fragment reassembly limit exceeded")
 
-// ReassemblerConfig bounds the IPv4 reassembly table.
+// ReassemblerConfig bounds the IPv4/IPv6 reassembly table.
 type ReassemblerConfig struct {
 	MaxKeys  int
 	MaxBytes int
@@ -38,19 +40,23 @@ func DefaultReassemblerConfig() ReassemblerConfig {
 }
 
 type fragKey struct {
-	src   netip.Addr
-	dst   netip.Addr
-	id    uint32
-	proto uint8
+	version Version
+	src     netip.Addr
+	dst     netip.Addr
+	id      uint32
+	proto   uint8
 }
 
 type fragEntry struct {
 	key fragKey
 
-	header    []byte
-	headerLen int
-	meta      pkt.Meta
-	first     bool
+	version     Version
+	header      []byte
+	headerLen   int
+	meta        pkt.Meta
+	first       bool
+	prevNextOff int
+	fragNext    uint8
 
 	data     []byte
 	present  []bool
@@ -70,7 +76,8 @@ type reassembler struct {
 	stats   FragStats
 }
 
-// NewReassembler returns a bounded IPv4 reassembler with the default limits.
+// NewReassembler returns a bounded IPv4/IPv6 reassembler with the default
+// limits.
 func NewReassembler() Reassembler {
 	return NewReassemblerWithConfig(nil, DefaultReassemblerConfig())
 }
@@ -80,8 +87,8 @@ func NewReassemblerWithPool(pool *pkt.Pool) Reassembler {
 	return NewReassemblerWithConfig(pool, DefaultReassemblerConfig())
 }
 
-// NewReassemblerWithConfig returns an IPv4 reassembler with explicit limits.
-// A nil pool makes the reassembler allocate returned buffers directly.
+// NewReassemblerWithConfig returns an IPv4/IPv6 reassembler with explicit
+// limits. A nil pool makes the reassembler allocate returned buffers directly.
 func NewReassemblerWithConfig(pool *pkt.Pool, cfg ReassemblerConfig) Reassembler {
 	if cfg.MaxKeys <= 0 {
 		cfg.MaxKeys = defaultFragMaxKeys
@@ -107,49 +114,92 @@ func (r *reassembler) Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer
 		return nil, false, ErrMalformed
 	}
 
-	// Non-fragmented IPv4, and all IPv6, pass through untouched. The caller
-	// keeps ownership of b in this case.
-	if info.Version != V4 || !info.IsFrag {
+	// Non-fragmented packets pass through untouched. The caller keeps
+	// ownership of b in this case.
+	if !info.IsFrag {
 		return b, true, nil
+	}
+	if info.Version != V4 && info.Version != V6 {
+		r.release(b)
+		r.mu.Lock()
+		r.stats.Dropped++
+		r.mu.Unlock()
+		return nil, false, ErrMalformed
+	}
+	malformed := func() (*pkt.Buffer, bool, error) {
+		r.release(b)
+		r.mu.Lock()
+		r.stats.Dropped++
+		r.mu.Unlock()
+		return nil, false, ErrMalformed
 	}
 
 	body := b.Bytes()
-	if info.FragOff < 0 || info.FragOff > maxIPv4PacketLen || info.FragOff%8 != 0 ||
-		info.L4Off < minIPv4Header || info.L4Off > len(body) ||
-		info.L4Len < 0 || info.L4Len > len(body)-info.L4Off ||
-		(info.MoreFrag && info.L4Len%8 != 0) {
-		r.release(b)
-		r.mu.Lock()
-		r.stats.Dropped++
-		r.mu.Unlock()
-		return nil, false, ErrMalformed
-	}
-
-	payloadEnd := info.FragOff + info.L4Len
-	if payloadEnd+minIPv4Header > maxIPv4PacketLen {
-		r.release(b)
-		r.mu.Lock()
-		r.stats.Dropped++
-		r.mu.Unlock()
-		return nil, false, ErrMalformed
-	}
-
-	payload := append([]byte(nil), body[info.L4Off:info.L4Off+info.L4Len]...)
-	var firstHeader []byte
-	if info.FragOff == 0 {
-		if info.IHL < minIPv4Header || info.IHL > maxIPv4Header || info.IHL > len(body) {
-			r.release(b)
-			r.mu.Lock()
-			r.stats.Dropped++
-			r.mu.Unlock()
-			return nil, false, ErrMalformed
+	var (
+		payload     []byte
+		firstHeader []byte
+		payloadEnd  int
+		fragNext    uint8
+		prevNextOff int
+	)
+	if info.Version == V4 {
+		if info.FragOff < 0 || info.FragOff > maxIPv4PacketLen || info.FragOff%8 != 0 ||
+			info.L4Off < minIPv4Header || info.L4Off > len(body) ||
+			info.L4Len < 0 || info.L4Len > len(body)-info.L4Off ||
+			(info.MoreFrag && info.L4Len%8 != 0) {
+			return malformed()
 		}
-		firstHeader = append([]byte(nil), body[:info.IHL]...)
+		payloadEnd = info.FragOff + info.L4Len
+		if payloadEnd+minIPv4Header > maxIPv4PacketLen {
+			return malformed()
+		}
+		payload = append([]byte(nil), body[info.L4Off:info.L4Off+info.L4Len]...)
+		if info.FragOff == 0 {
+			if info.IHL < minIPv4Header || info.IHL > maxIPv4Header || info.IHL > len(body) {
+				return malformed()
+			}
+			firstHeader = append([]byte(nil), body[:info.IHL]...)
+		}
+	} else {
+		if info.FragOff < 0 || info.FragOff%8 != 0 ||
+			info.FragHdrOff < minIPv6Header ||
+			info.FragPrevOff < 6 || info.FragPrevOff >= info.FragHdrOff ||
+			info.FragHdrOff+8 > len(body) {
+			return malformed()
+		}
+		total := minIPv6Header + int(binary.BigEndian.Uint16(body[4:6]))
+		if total > len(body) || total < info.FragHdrOff+8 {
+			return malformed()
+		}
+		payloadOff := info.FragHdrOff + 8
+		fragLen := total - payloadOff
+		if fragLen < 0 || (info.MoreFrag && fragLen%8 != 0) {
+			return malformed()
+		}
+		payloadEnd = info.FragOff + fragLen
+		// The Fragment header itself is removed when reassembling, so the
+		// resulting IPv6 total length is unfragmentable headers + payload.
+		if info.FragHdrOff+payloadEnd > maxIPv6PacketLen {
+			return malformed()
+		}
+		payload = append([]byte(nil), body[payloadOff:total]...)
+		if info.FragOff == 0 {
+			firstHeader = append([]byte(nil), body[:info.FragHdrOff]...)
+			fragNext = info.FragNext
+			prevNextOff = info.FragPrevOff
+		}
 	}
 	meta := b.Meta
 	r.release(b)
 
-	key := fragKey{src: info.Src, dst: info.Dst, id: info.FragID, proto: info.Proto}
+	// For IPv6 the Fragment header's Next Header identifies the first header
+	// of the fragmentable part on every fragment; Info.Proto instead walks to
+	// the transport protocol only on the first fragment.
+	proto := info.Proto
+	if info.Version == V6 {
+		proto = info.FragNext
+	}
+	key := fragKey{version: info.Version, src: info.Src, dst: info.Dst, id: info.FragID, proto: proto}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -168,6 +218,7 @@ func (r *reassembler) Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer
 		}
 		e = &fragEntry{
 			key:      key,
+			version:  info.Version,
 			final:    -1,
 			lastSeen: now,
 			seq:      r.nextSeq,
@@ -180,7 +231,8 @@ func (r *reassembler) Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer
 
 	if info.FragOff == 0 {
 		if e.first {
-			if len(e.header) != len(firstHeader) || !equalBytes(e.header, firstHeader) {
+			if len(e.header) != len(firstHeader) || !equalBytes(e.header, firstHeader) ||
+				(info.Version == V6 && (e.fragNext != fragNext || e.prevNextOff != prevNextOff)) {
 				r.dropEntryLocked(e)
 				r.stats.Dropped++
 				return nil, false, ErrMalformed
@@ -190,11 +242,11 @@ func (r *reassembler) Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer
 			e.headerLen = len(firstHeader)
 			e.meta = meta
 			e.first = true
+			e.prevNextOff = prevNextOff
+			e.fragNext = fragNext
 		}
 	}
-	if !e.first {
-		e.lastSeen = now
-	}
+	e.lastSeen = now
 
 	if !info.MoreFrag {
 		if (e.final >= 0 && e.final != payloadEnd) || payloadEnd < e.size {
@@ -240,7 +292,11 @@ func (r *reassembler) Feed(info Info, b *pkt.Buffer, now int64) (out *pkt.Buffer
 	}
 	e.lastSeen = now
 
-	if e.first && e.final >= 0 && e.headerLen+e.final > maxIPv4PacketLen {
+	maxPacketLen := maxIPv4PacketLen
+	if e.version == V6 {
+		maxPacketLen = maxIPv6PacketLen
+	}
+	if e.first && e.final >= 0 && e.headerLen+e.final > maxPacketLen {
 		r.dropEntryLocked(e)
 		r.stats.Dropped++
 		return nil, false, ErrMalformed
@@ -278,14 +334,23 @@ func (r *reassembler) assembleLocked(e *fragEntry) *pkt.Buffer {
 	copy(out.B[:e.headerLen], e.header[:e.headerLen])
 	copy(out.B[e.headerLen:], e.data[:e.final])
 
-	// Strip the fragment flags/offset, install the final length, and refresh
-	// the header checksum. Preserve DF from the first fragment.
-	binary.BigEndian.PutUint16(out.B[2:4], uint16(total))
-	flags := binary.BigEndian.Uint16(out.B[6:8])
-	flags &= 0x4000
-	binary.BigEndian.PutUint16(out.B[6:8], flags)
-	out.B[10], out.B[11] = 0, 0
-	UpdateChecksum(out.B[:e.headerLen], Info{Version: V4, IHL: e.headerLen})
+	if e.version == V6 {
+		// Drop the Fragment header, point the preceding Next Header at the
+		// fragmentable part and install the reassembled IPv6 payload length.
+		binary.BigEndian.PutUint16(out.B[4:6], uint16(total-minIPv6Header))
+		if e.prevNextOff >= 0 && e.prevNextOff < e.headerLen {
+			out.B[e.prevNextOff] = e.fragNext
+		}
+	} else {
+		// Strip the fragment flags/offset, install the final length, and
+		// refresh the header checksum. Preserve DF from the first fragment.
+		binary.BigEndian.PutUint16(out.B[2:4], uint16(total))
+		flags := binary.BigEndian.Uint16(out.B[6:8])
+		flags &= 0x4000
+		binary.BigEndian.PutUint16(out.B[6:8], flags)
+		out.B[10], out.B[11] = 0, 0
+		UpdateChecksum(out.B[:e.headerLen], Info{Version: V4, IHL: e.headerLen})
+	}
 
 	r.dropEntryLocked(e)
 	r.stats.Reassembled++

@@ -39,14 +39,16 @@
 > `hostpath` 本地地址/监听/已终结 TCP 匹配、`stats` 运行时快照聚合与 `clock`
 > 单调等待/定时器契约（§3.20）；P51 固定配置 → `conntrack`/`nat`、配置 →
 > TCP 终结/portmap 适配器与 `forward` 总装依赖 → FIFO → `stats` 快照 3 条跨包
-> 边界，并补 4 项包级基准（§3.21）。
+> 边界，并补 4 项包级基准（§3.21）；P51 同步落地 `forward.Engine` 总装与 CLI
+> UDP 数据面（§3.22）；P52 实现 IPv6 分片重组并接入 `forward.Engine` 入站路径
+> （§3.23）。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
-> `forward`、`conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter
-> 仍是 stub（P51 已在 §3.21 固定其配置映射与显式 `ErrNotImplemented` 边界）；
+> `conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter 仍是 stub
+> （P51 已在 §3.21 固定其配置映射与显式 `ErrNotImplemented` 边界）；
 > `queue` 类型注册表与 `queue/fifo` 已实现并在 §3.18 固定契约；
-> `hostpath`/`stats`/`clock` 已实现并在 §3.20 固定契约，仍尚未接入 `forward`
-> 数据面循环。
+> `hostpath`/`stats`/`clock` 已实现并在 §3.20 固定契约，P51 起已接入
+> `forward` 数据面循环和 CLI 生命周期。
 
 ## 1. 边界矩阵
 
@@ -66,6 +68,7 @@
 | IPv6 结构与 ICMPv6 错误边界 | `udp.Mux` / `icmp.Handler` | IPv6 长度字段与 Packet Too Big | UDP 长度字段大于 IPv6 载荷时返回 `udp.ErrMalformed` 且无 egress；ICMPv6 Packet Too Big 的 MTU 钳制到 1280、错误元组镜像并引用原包，四 target 签名一致 | `TestXplatIPv6ProtocolMatrix/UDPv6/bad-length-rejected`、`TestXplatIPv6ProtocolMatrix/ICMPv6/packet-too-big` |
 | IPv4 重组 → UDP | `ip.Reassembler` | `udp.Mux.Deliver` | 乱序分片完成后得到非分片、校验和有效的完整包；调用 `Deliver` 不转移 buffer 所有权 | `TestContractIPv4ReassemblyFeedsUDPMux` |
 | IPv4 重组 → TCP | `ip.Reassembler` | `tcpterm/native.Inject` | 重组后的 SYN 必须能被 native 引擎接受；SYN-ACK 是校验和有效的 IPv4/TCP 包，五元组与监听地址一致 | `TestContractReassembledTCPHandshakeReachesNativeEngine` |
+| IPv6 重组 → 转发/本地路径 | `ip.Reassembler` | `forward.Engine` | 乱序 IPv6 分片重组后去除 Fragment 头、恢复载荷长度、保留不可分片扩展头链并保持 L4 校验和；原子分片还原为未分片包；非分片包透传；重叠冲突、非 8 字节对齐、超限与超时按契约拒绝/计数 | `TestReassembleIPv6OutOfOrder`、`TestReassembleIPv6WithUnfragmentableExtension`、`TestReassembleIPv6WithFragmentableExtension`、`TestReassembleIPv6AtomicFragmentAndPassThrough`、`TestReassemblerIPv6RejectsMalformedAndOverlap`、`TestIngestReassemblesIPv6FragmentsAndForwards` |
 | buffer 池 → 重组器 | `pkt.Pool` | `ip.Reassembler` | 输入分片由重组器消费并归还；完成包是新所有权的池对象，调用方使用后归还；`Outstanding()` 可检测泄漏 | `TestContractIPv4ReassemblyFeedsUDPMux`、`TestContractICMPFragmentWaitsForReassembly` |
 | 链路 → TCP | `tunio.Device` | `tcpterm/native` | 对端消失时 `Read` 返回 `io.EOF`，`Write` 返回错误；非法批次返回 `errBadBuffer` | 既有 `internal/tunio` 契约测试 |
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
@@ -73,10 +76,10 @@
 | 配置 → 出口队列 | `config.Parse` `queues[]` | `queue.Registry` / `fifo` | 配置接受的 FIFO 条目可经 `fifo.Register` 构造 `*fifo.FIFO` 与 `BatchDequeuer`；`iface` 保持配置的 0-based 索引；kind 归一化、默认 limit 10240 与负 limit 拒绝在两层一致；显式 limit 是运行时硬上限；配置接受 `tuncake` 名称但仅注册 fifo 的注册表返回 `ErrUnknownKind`，`tuncake.New` 返回 `ErrNotImplemented` | `TestContractConfigQueuesFeedFIFORegistry`、`TestContractConfigAndQueueAgreeOnBoundaries` |
 | 配置 → conntrack/NAT（stub 边界） | `config.Parse` | `conntrack.New` / `nat.New` | 归一化后的 `NAT.Mode`/DNAT proto 映射到 `nat.Config` 的映射模式与协议号；conntrack 超时/桶/开关与 SNAT/DNAT 规则、接口索引、地址与端口逐字段映射；`Tuple.Reverse` 交换源目的地址与端口并保留协议/Zone，`Tuple.IsZero` 区分零值；NAT `Stats` 为零快照；`Table.Create` 与 `nat.RewriteForward`/`RewriteReply` 返回 `ErrNotImplemented`，其余 `Table`/`TCPTracker` 未实现方法 panic `ErrNotImplemented` | `TestContractConfigConntrackNATStayExplicitStubs` |
 | 配置 → TCP 终结/portmap（stub 边界） | `config.Parse` / `config.Default().TCP` | `tcpterm/native.New` / `gvisor.New` / `portmap.NewManager` | `config.Default().TCP` 与 `native.DefaultConfig` 共享 maxConns/recv/send/idle/shutdown 默认值；归一化 congestion 映射到 `gvisor.Config`；配置派生的 native 引擎可构造、空 `Stats` 为零、未注册 tuple `Match=false` 且可关闭；`gvisor.New` 返回 `ErrNotImplemented`；`port_map` 的 L/R 方向、proto、bind 与可选字段映射为 `portmap.Spec`；`portmap.Manager.Apply`/`Close` 返回 `ErrNotImplemented`，`Status` panic | `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` |
-| forward 总装依赖 + 配置 queues → FIFO → 快照 | `config.Parse` / `forward.New` | `queue.Registry` / `stats.Collector` | 配置 `queues[]` 的显式 limit 与 `config.DefaultQueueLimit` 经 FIFO 注册表构造队列；超过 limit 丢新包并记 `queue_full`；`Collector.Snapshot` 聚合 accepted/bytes/drops/backlog 且 `Reason` 深拷贝，出队后 backlog 同步下降；`forward.New` 接受完整依赖（clock/pool/conntrack/NAT/routes/hostpath/icmp/udp/tcpterm/queues/stats）；`Run`/`AddInterface`/`RemoveInterface`/`Close` 返回 `ErrNotImplemented`，`Ingest`/`Snapshot` panic `ErrNotImplemented` | `TestContractForwardAssemblyAndQueueStatsBoundary` |
-| 本机地址/TCP 终结判定 | `hostpath.New` | `forward`（待接入）/调用方 | 目的地址命中本地前缀、精确 listener 或已登记连接（双向）时 `MatchTCP` 为真；v4-mapped 地址归一化为 IPv4；重叠前缀可独立移除；非 TCP/无效端口/无效前缀不命中且不 panic；并发读写安全 | `TestLocalPrefixMatchesTCP`、`TestMappedAddressesNormalize`、`TestListenerAndConnectionMatching`、`TestConcurrentAccess` |
-| 子系统计数 → 快照 | `stats.Collector` / 子系统 `Stats()` | CLI/daemon/`forward`（待接入） | 零值与并发安全；Global/Iface 计数累加；queue/conntrack/NAT/tcpterm 聚合最新快照；`Ifaces`/`Queues` 与 `Reason` 深拷贝不泄漏内部状态；typed nil 清除来源；uptime 单调且负向时钟钳制为 0 | `TestCollectorZeroValue`、`TestCollectorCountersSourcesAndCopies`、`TestCollectorFIFOIntegration`、`TestCollectorConcurrent` |
-| 定时器/等待 → 时钟 | `clock.SystemClock` / `clock.VirtualClock` | `forward`（待接入）/测试 | 过去截止时间立即返回；`WaitUntil` 在截止或 ctx 取消时返回；`SystemClock` 基于单调时长且不受墙钟影响；`VirtualClock.Advance` 仅前进正值并按截止时间/登记顺序触发定时器；`Stop`/`Reset` 幂等且重置丢弃旧截止；零值可用且并发安全 | `TestSystemClockWaitUntilDeadlineAndPast`、`TestSystemClockTimerLifecycle`、`TestVirtualClockAdvanceAndTimers`、`TestVirtualClockResetAndStop`、`TestVirtualClockWaitUntil`、`TestVirtualClockConcurrentAdvanceAndTimers` |
+| forward 总装依赖 + 配置 queues → FIFO → 快照 | `config.Parse` / `forward.New` | `queue.Registry` / `stats.Collector` | 配置 `queues[]` 的显式 limit 与 `config.DefaultQueueLimit` 经 FIFO 注册表构造队列；超过 limit 丢新包并记 `queue_full`；`Collector.Snapshot` 聚合 accepted/bytes/drops/backlog 且 `Reason` 深拷贝，出队后 backlog 同步下降；`forward.New` 接受 clock/pool/NAT/routes/hostpath/icmp/udp/tcpterm/queues/stats 依赖并返回真实引擎；`Run`/`AddInterface`/`RemoveInterface`/`Close` 可用（无效接口返回 `ErrInvalidInterface`），`Ingest(nil)` 返回 `VerdictDrop`，`Snapshot` 返回队列快照 | `TestContractForwardAssemblyAndQueueStatsBoundary` |
+| 本机地址/TCP 终结判定 | `hostpath.New` | `forward`/调用方 | 目的地址命中本地前缀、精确 listener 或已登记连接（双向）时 `MatchTCP` 为真；v4-mapped 地址归一化为 IPv4；重叠前缀可独立移除；非 TCP/无效端口/无效前缀不命中且不 panic；并发读写安全 | `TestLocalPrefixMatchesTCP`、`TestMappedAddressesNormalize`、`TestListenerAndConnectionMatching`、`TestConcurrentAccess` |
+| 子系统计数 → 快照 | `stats.Collector` / 子系统 `Stats()` | CLI/daemon/`forward` | 零值与并发安全；Global/Iface 计数累加；queue/conntrack/NAT/tcpterm 聚合最新快照；`Ifaces`/`Queues` 与 `Reason` 深拷贝不泄漏内部状态；typed nil 清除来源；uptime 单调且负向时钟钳制为 0 | `TestCollectorZeroValue`、`TestCollectorCountersSourcesAndCopies`、`TestCollectorFIFOIntegration`、`TestCollectorConcurrent` |
+| 定时器/等待 → 时钟 | `clock.SystemClock` / `clock.VirtualClock` | `forward`/测试 | 过去截止时间立即返回；`WaitUntil` 在截止或 ctx 取消时返回；`SystemClock` 基于单调时长且不受墙钟影响；`VirtualClock.Advance` 仅前进正值并按截止时间/登记顺序触发定时器；`Stop`/`Reset` 幂等且重置丢弃旧截止；零值可用且并发安全 | `TestSystemClockWaitUntilDeadlineAndPast`、`TestSystemClockTimerLifecycle`、`TestVirtualClockAdvanceAndTimers`、`TestVirtualClockResetAndStop`、`TestVirtualClockWaitUntil`、`TestVirtualClockConcurrentAdvanceAndTimers` |
 | 故障 → 告警 → trace | `resilience.Controller` | `alert.Deduper` → `alert.TracePublisher` → `trace.Tracer` | 一次状态迁移只产生一个事件；raised 是 error 级、cleared 是 info 级；去重窗口不得吞掉恢复告警 | `TestContractFaultRecoveryReachesTrace`、`TestContractAlertDeduperKeepsTransitionsDistinct` |
 | CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 29 个端点（E01–E19、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；`-run-for` 范围与模式组合、`-print-config` 缺参均为退出码 2；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
 | CLI 数据面生命周期 → 运维/冒烟 | `cmd/fwdstack` `runDataplane` | 运维脚本、systemd、release smoke | 路由错误在打开设备前退出 1 并记录 `stage=route`；第 N 个接口打开失败时按逆序关闭已打开接口；关闭失败仍继续关闭全部接口、stderr 报错并退出 1，但保留 stop 行与 `trace.stop`；上下文取消以 `context_done` 退出并关闭设备 | `TestContractDataplaneRouteFailureBeforeDeviceOpen`、`TestContractDataplaneMultiInterfaceReverseCloseOrder`、`TestContractDataplanePartialStartupFailureClosesOpenedInReverse`、`TestContractDataplaneCloseFailureStillStopsAndExitsOne`、`TestContractDataplaneContextCancellationClosesDevice` |
@@ -793,7 +796,7 @@ allocs/op 完全一致，数字与判读见 `docs/benchmarks.md` §39。`forward
 范围，但配置映射与显式 `ErrNotImplemented` 边界已固定，不再是没有契约的
 未覆盖边界。
 
-### 3.21 P51 转发引擎总装与 CLI UDP 数据面（2026-12-19）
+### 3.22 P51 转发引擎总装与 CLI UDP 数据面（2026-12-19）
 
 分支 `p51-next`，基于 `origin/main@a9f35cc`；实现真实数据面能力并修复
 issue #5 的业务路径验证缺口：
@@ -824,11 +827,43 @@ go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1 -v
 `portmap`/`queue/tuncake`/gVisor adapter 仍为 stub，CLI 尚未从 `queues[]`
 自动构造队列，IPv6 分片重组仍未实现。
 
+### 3.23 P52 IPv6 分片重组（2026-12-19）
+
+分支 `p52-next`，基于 `origin/main@8463972`；在 P51 转发引擎基础上补齐
+转发面精确性缺口：`internal/ip` 的重组器从仅 IPv4 扩展为 IPv4/IPv6 共用，
+`forward.Engine.Ingest` 对 IPv6 分片先重组再进入本地 UDP/ICMP 或路由转发。
+
+| 变更 | 固定行为 |
+|---|---|
+| `internal/ip` | `Info` 记录 IPv6 Fragment 头位置、前驱 Next Header 位置和 Fragment Next Header；`Reassembler.Feed` 接受 IPv6 分片，按 version/src/dst/id/FragNext 建键，保留首片元数据与不可分片扩展头链，去除 Fragment 头、回填前驱 Next Header、更新 IPv6 载荷长度；非分片包按原 buffer 透传；错误/重叠/超限/超时计数与 IPv4 共用有界表（默认 1024 key / 4 MiB / 30s） |
+| `internal/forward` | `Ingest` 对 IPv4/IPv6 分片统一调用重组器；未完成分片只缓冲、不计 malformed drop；完成后重新解析并继续本地/转发路径；TTL/hop limit 递减、路由查找、出口校验和与 payload 保持正确 |
+| `internal/ip/ip_test.go` | 新增乱序 IPv6 重组、不可分片扩展头在 Fragment 头之前、可分片扩展头在首片内部、原子分片还原与普通 IPv6 透传、非 8 字节对齐与重叠冲突拒绝，并校验重组后 UDPv6 校验和、载荷长度和 `FragStats` |
+| `internal/forward/forward_test.go` | 新增脚本化双接口 IPv6 分片转发：第二片先到只缓冲、无 egress 与 drop；首片补齐后转发到出接口，hop limit 递减、Fragment 头已去除、UDPv6 校验和与 payload 正确 |
+| `internal/contracts/runtime_adapters_contract_test.go` | 同步 P51-par 的总装契约到真实 `forward.Engine`：移除未实现 stub 断言，保留配置 `queues[]` → FIFO → `stats.Collector` 快照与深拷贝契约，并断言 `Run`/`AddInterface`/`RemoveInterface`/`Ingest`/`Snapshot`/`Close` 的真实边界 |
+| 文档 | README、FAQ、DESIGN、RELEASE、DEPLOYMENT、CHANGELOG 与本节同步移除“IPv6 分片透传不重组”的过期表述，保留“IPv6 不做 NAT66/NAT64”的产品限制 |
+
+复验命令：
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./... -count=1
+go test -race ./internal/ip ./internal/forward ./internal/contracts -count=1
+go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1 -v
+```
+
+结果：`gofmt -l .` 无输出，`go build ./...`、`go vet ./...` 与
+`go test ./... -count=1` 全包 PASS；`-race ./internal/ip ./internal/forward
+./internal/contracts` PASS；独立运行 `TestDataPlaneMedianGate` 20 项子用例全部
+PASS。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub，
+CLI 尚未从 `queues[]` 自动构造队列。
+
 ## 4. 未覆盖边界
 
-- `forward.Ingest` 尚未实现，因此“解析 → 重组 → 本地/转发判定 → 路由”的总顺序只能由上述相邻边界的组合间接约束；P51 已固定 `forward.New` 接受完整依赖及未实现入口的显式返回值/panic，但 `forward.Run`/`AddInterface`/`RemoveInterface`/`Close` 仍未实现。
+- P51 已落地 `forward.Engine` 的解析/重组/本地/转发/路由总顺序与 CLI UDP 数据面（§3.22），P52 补上 IPv6 分片重组入站路径（§3.23）；但 `forward` 的 conntrack/NAT 运行路径仍由 stub 占位，完整的“有状态 NAT + 出口队列 + NAT 后校验和改写”尚无端到端契约。
 - `conntrack`/`nat` 是 stub：§3.21 已固定配置归一化到 typed 规则的映射、`Tuple.Reverse`/`IsZero`、NAT 零 `Stats` 与未实现入口的显式失败，但 NAT 校验和改写、连接表查找/更新/GC 与端口耗尽仍没有可执行契约。
-- `forward` 的队列挂载与 `queue/tuncake` 尚未实现：FIFO/注册表已可用并有 §3.18 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约，但 `forward` 仍不创建或驱动队列，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
-- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），但尚未接入 `forward` 数据面循环。
+- `queue/tuncake` 与 CLI `queues[]` 自动挂载尚未实现：FIFO/注册表已可用并有 §3.18 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约，`forward.Interface.Queue` 可挂载库级队列，但 CLI 仍不自动创建或驱动队列，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
+- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

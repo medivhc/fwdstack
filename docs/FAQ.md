@@ -45,11 +45,11 @@ go run ./cmd/fwdstack -version
 ### Q3：哪些能力现在可以真正使用？
 
 - Linux TUN 收发：`internal/tunio`
-- IP 解析/校验、IPv4 分片重组、路由、ICMP、UDP 本地复用器
+- IP 解析/校验、IPv4/IPv6 分片重组、路由、ICMP、UDP 本地复用器
 - native TCP 终结：握手、数据、重传、SACK、FIN/RST、限流、空闲超时
 - YAML/JSON 配置加载、默认值合并、聚合校验和 `-check-config`/`-print-config`
 - 数据面生命周期：tracekit 初始化、路由安装、TUN 打开/关闭、信号驱动的优雅退出
-- 基础转发引擎：IPv4/IPv6 解析与重组、路由查找、TTL 递减、每接口出口通道与
+- 基础转发引擎：IPv4/IPv6 解析与分片重组、路由查找、TTL 递减、每接口出口通道与
   可选出队队列、本地 UDP endpoint 投递/回包、ICMP 处理、全部接口并发读循环
 - 出口队列：`internal/queue` 类型注册表与 `internal/queue/fifo` 有界 FIFO
   （可挂到 `forward.Interface.Queue`；CLI 配置挂载尚未实现）
@@ -234,9 +234,10 @@ eng.SetSink(func(b *pkt.Buffer) error { ... })
 
 ### Q19：`tcp: fragmented packet`（`ErrFragment`）
 
-native 引擎要求完整、未分片的 IP 包。IPv4 分片先交给
-`internal/ip` 的 `Reassembler`，完成后再 `Inject`。IPv6 当前不做分片重组，
-分片 TCP 不应进入 native 引擎。
+native 引擎要求完整、未分片的 IP 包。IPv4 与 IPv6 分片都先交给
+`internal/ip` 的 `Reassembler`，完成后再 `Inject`。P52 起 IPv6 重组会去除
+Fragment 头、保留不可分片扩展头链并更新载荷长度；`forward.Engine` 已在入站
+路径自动调用重组器，但直接调用 native 引擎的嵌入式调用方仍需自行重组。
 
 ### Q20：`tcp: bad checksum` / `tcp: malformed segment`
 
@@ -305,9 +306,10 @@ native 是**本地终结**平面，不是转发平面。普通转发 TCP 不应�
 
 ### Q27：支持 NAT66 / IPv6 共享地址吗？
 
-不支持。转发面当前设计是 IPv4 NAT44；IPv6 只计划透传，不做 NAT66/NAT64，
-也不做 IPv6 分片重组。IPv6-only 网络不能依赖 fwdstack 做地址共享。
-native TCP 终结本身可以处理 IPv6 连接，但这不提供 IPv6 NAT。
+不支持。转发面当前设计是 IPv4 NAT44；IPv6 只做透传与分片重组，不做
+NAT66/NAT64。IPv6-only 网络不能依赖 fwdstack 做地址共享。
+P52 已支持 IPv6 分片重组（`internal/ip` 与 `forward.Engine`），但 native TCP
+终结本身只处理已重组的 IPv6 连接，不提供 IPv6 NAT。
 
 ## 6. 性能与基准
 

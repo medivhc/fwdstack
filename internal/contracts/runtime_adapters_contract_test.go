@@ -395,11 +395,10 @@ port_map:
 	requireNotImplementedPanic(t, "portmap.Manager.Status", func() { _ = mgr.Status() })
 }
 
-// TestContractForwardAssemblyAndQueueStatsBoundary fixes the two sides the
-// daemon adapter must bridge before forward.Ingest exists: config queues must
-// feed the FIFO registry and a stats collector snapshot end-to-end, and
-// forward.New must accept the assembled runtime dependencies while its
-// unimplemented data-plane entry points fail explicitly.
+// TestContractForwardAssemblyAndQueueStatsBoundary fixes the daemon assembly
+// boundary: config queues feed the FIFO registry and a stats collector snapshot
+// end-to-end, and forward.New accepts the assembled runtime dependencies while
+// the real engine exposes lifecycle, ingest and snapshot entry points.
 func TestContractForwardAssemblyAndQueueStatsBoundary(t *testing.T) {
 	const doc = `
 ifaces:
@@ -473,18 +472,19 @@ queues:
 	collector.SetNAT(natT)
 	collector.SetTCPTerm(eng)
 
+	// Conntrack remains an explicit stub in P52, so the collected snapshot
+	// boundary is exercised without wiring the stub into the stats collector.
 	fwd, err := forward.New(cfg, forward.Dependencies{
-		Clock:     clk,
-		Pool:      pool,
-		Conntrack: conntrack.New(conntrack.Config{}, clk),
-		NAT:       natT,
-		Routes:    route.New(),
-		HostPath:  hostpath.New(),
-		ICMP:      icmp.NewHandler(icmp.Config{Now: clk.Now}, nil),
-		UDP:       udpMux,
-		TCPTerm:   eng,
-		Queues:    reg,
-		Stats:     collector,
+		Clock:    clk,
+		Pool:     pool,
+		NAT:      natT,
+		Routes:   route.New(),
+		HostPath: hostpath.New(),
+		ICMP:     icmp.NewHandler(icmp.Config{Now: clk.Now}, nil),
+		UDP:      udpMux,
+		TCPTerm:  eng,
+		Queues:   reg,
+		Stats:    collector,
 	})
 	if err != nil {
 		t.Fatalf("forward.New: %v", err)
@@ -534,22 +534,24 @@ queues:
 		t.Fatalf("BacklogPackets after Dequeue = %d, want 1", got)
 	}
 
-	if err := fwd.Run(ctx); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.Run = %v, want ErrNotImplemented", err)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	cancelRun()
+	if err := fwd.Run(runCtx); err != nil {
+		t.Fatalf("forward.Engine.Run = %v, want nil", err)
 	}
-	if err := fwd.AddInterface(forward.Interface{ID: 0, Name: "tun0"}); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.AddInterface = %v, want ErrNotImplemented", err)
+	if err := fwd.AddInterface(forward.Interface{ID: 0, Name: "tun0"}); !errors.Is(err, forward.ErrInvalidInterface) {
+		t.Fatalf("forward.Engine.AddInterface = %v, want ErrInvalidInterface", err)
 	}
-	if err := fwd.RemoveInterface(0); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.RemoveInterface = %v, want ErrNotImplemented", err)
+	if err := fwd.RemoveInterface(99); err != nil {
+		t.Fatalf("forward.Engine.RemoveInterface(missing) = %v, want nil", err)
 	}
-	if err := fwd.Close(ctx); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("forward.Engine.Close = %v, want ErrNotImplemented", err)
+	if v := fwd.Ingest(0, nil, 0); v != forward.VerdictDrop {
+		t.Fatalf("forward.Engine.Ingest(nil) = %v, want VerdictDrop", v)
 	}
-	requireNotImplementedPanic(t, "forward.Engine.Ingest", func() {
-		_ = fwd.Ingest(0, nil, 0)
-	})
-	requireNotImplementedPanic(t, "forward.Engine.Snapshot", func() {
-		_ = fwd.Snapshot()
-	})
+	if snap := fwd.Snapshot(); snap.Queues[0].Packets != 2 || snap.Queues[0].BacklogPackets != 1 {
+		t.Fatalf("forward.Engine.Snapshot queues = %+v", snap.Queues)
+	}
+	if err := fwd.Close(ctx); err != nil {
+		t.Fatalf("forward.Engine.Close = %v, want nil", err)
+	}
 }
