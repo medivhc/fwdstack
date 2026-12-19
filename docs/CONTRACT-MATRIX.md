@@ -37,15 +37,16 @@
 > 解析契约（§3.18）；P49 补配置 `queues[]` → FIFO 注册表跨包契约与 FIFO 批量
 > 基准，并校正 P48 并行合并产生的重复小节编号（§3.19）；P49 另落地
 > `hostpath` 本地地址/监听/已终结 TCP 匹配、`stats` 运行时快照聚合与 `clock`
-> 单调等待/定时器契约（§3.20）；P51 落地 `forward.Engine` 并接入 CLI
-> 数据面（接口读循环、IPv4/IPv6 路由转发、出口通道、本地 UDP mux/ICMP、
-> hostpath/stats/clock 与 `udp.*` NDJSON 业务路径，§3.21）。
+> 单调等待/定时器契约（§3.20）；P51 固定配置 → `conntrack`/`nat`、配置 →
+> TCP 终结/portmap 适配器与 `forward` 总装依赖 → FIFO → `stats` 快照 3 条跨包
+> 边界，并补 4 项包级基准（§3.21）。
 > 日期：2026-12-19
 > 范围：`internal/` 中已经实现的数据面算子之间的输入、输出与错误语义。
-> `conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter 仍是 stub；
-> `forward.Engine` 基础转发已实现并在 §3.21 固定契约；`queue` 类型注册表与
-> `queue/fifo` 已实现并在 §3.18 固定契约；`hostpath`/`stats`/`clock` 已实现
-> 并接入 `forward`。
+> `forward`、`conntrack`、`nat`、`portmap`、`queue/tuncake` 和 gVisor adapter
+> 仍是 stub（P51 已在 §3.21 固定其配置映射与显式 `ErrNotImplemented` 边界）；
+> `queue` 类型注册表与 `queue/fifo` 已实现并在 §3.18 固定契约；
+> `hostpath`/`stats`/`clock` 已实现并在 §3.20 固定契约，仍尚未接入 `forward`
+> 数据面循环。
 
 ## 1. 边界矩阵
 
@@ -70,9 +71,12 @@
 | 配置 → 路由 | `config.Parse` | `route.Table` | 校验通过的每条路由都必须可安装；最长前缀、直连路由、网关可达性语义一致；地址族不匹配两层都拒绝 | `TestContractConfigRoutesFeedRouteTable`、`TestContractConfigGatewayReachabilityIsRuntime`、`TestContractConfigAndRouteAgreeOnFamilyMismatch` |
 | 出口队列 → 出口 owner/writer | `queue.Registry` / `fifo.FIFO` | `forward`（可经 `Interface.Queue` 挂载）、库级调用方 | FIFO 保序、满队列丢新并归还池；`Close` 排空归还全部缓冲且幂等；关闭后 `Enqueue` 返回 `ResultClosed` 并消费包；`DequeueBatch` 保持顺序；注册表规范化 kind 并拒绝 nil/空/重复/未知 kind | `TestRegistryRegisterAndNew`、`TestRegistryRejectsInvalidRegistrations`、`TestRegistryNewErrors`、`TestFIFOOrderAndStats`、`TestFIFOFullDropsNewestAndRecycles`、`TestFIFOCloseDrainsAndRejects`、`TestFIFODequeueBatch`、`TestFIFORegisterFactory` |
 | 配置 → 出口队列 | `config.Parse` `queues[]` | `queue.Registry` / `fifo` | 配置接受的 FIFO 条目可经 `fifo.Register` 构造 `*fifo.FIFO` 与 `BatchDequeuer`；`iface` 保持配置的 0-based 索引；kind 归一化、默认 limit 10240 与负 limit 拒绝在两层一致；显式 limit 是运行时硬上限；配置接受 `tuncake` 名称但仅注册 fifo 的注册表返回 `ErrUnknownKind`，`tuncake.New` 返回 `ErrNotImplemented` | `TestContractConfigQueuesFeedFIFORegistry`、`TestContractConfigAndQueueAgreeOnBoundaries` |
-| 本机地址/TCP 终结判定 | `hostpath.New` | `forward`（已接入）/调用方 | 目的地址命中本地前缀、精确 listener 或已登记连接（双向）时 `MatchTCP` 为真；v4-mapped 地址归一化为 IPv4；重叠前缀可独立移除；非 TCP/无效端口/无效前缀不命中且不 panic；并发读写安全 | `TestLocalPrefixMatchesTCP`、`TestMappedAddressesNormalize`、`TestListenerAndConnectionMatching`、`TestConcurrentAccess` |
-| 子系统计数 → 快照 | `stats.Collector` / 子系统 `Stats()` | CLI/daemon/`forward`（已接入） | 零值与并发安全；Global/Iface 计数累加；queue/conntrack/NAT/tcpterm 聚合最新快照；`Ifaces`/`Queues` 与 `Reason` 深拷贝不泄漏内部状态；typed nil 清除来源；uptime 单调且负向时钟钳制为 0 | `TestCollectorZeroValue`、`TestCollectorCountersSourcesAndCopies`、`TestCollectorFIFOIntegration`、`TestCollectorConcurrent` |
-| 定时器/等待 → 时钟 | `clock.SystemClock` / `clock.VirtualClock` | `forward`（已接入）/测试 | 过去截止时间立即返回；`WaitUntil` 在截止或 ctx 取消时返回；`SystemClock` 基于单调时长且不受墙钟影响；`VirtualClock.Advance` 仅前进正值并按截止时间/登记顺序触发定时器；`Stop`/`Reset` 幂等且重置丢弃旧截止；零值可用且并发安全 | `TestSystemClockWaitUntilDeadlineAndPast`、`TestSystemClockTimerLifecycle`、`TestVirtualClockAdvanceAndTimers`、`TestVirtualClockResetAndStop`、`TestVirtualClockWaitUntil`、`TestVirtualClockConcurrentAdvanceAndTimers` |
+| 配置 → conntrack/NAT（stub 边界） | `config.Parse` | `conntrack.New` / `nat.New` | 归一化后的 `NAT.Mode`/DNAT proto 映射到 `nat.Config` 的映射模式与协议号；conntrack 超时/桶/开关与 SNAT/DNAT 规则、接口索引、地址与端口逐字段映射；`Tuple.Reverse` 交换源目的地址与端口并保留协议/Zone，`Tuple.IsZero` 区分零值；NAT `Stats` 为零快照；`Table.Create` 与 `nat.RewriteForward`/`RewriteReply` 返回 `ErrNotImplemented`，其余 `Table`/`TCPTracker` 未实现方法 panic `ErrNotImplemented` | `TestContractConfigConntrackNATStayExplicitStubs` |
+| 配置 → TCP 终结/portmap（stub 边界） | `config.Parse` / `config.Default().TCP` | `tcpterm/native.New` / `gvisor.New` / `portmap.NewManager` | `config.Default().TCP` 与 `native.DefaultConfig` 共享 maxConns/recv/send/idle/shutdown 默认值；归一化 congestion 映射到 `gvisor.Config`；配置派生的 native 引擎可构造、空 `Stats` 为零、未注册 tuple `Match=false` 且可关闭；`gvisor.New` 返回 `ErrNotImplemented`；`port_map` 的 L/R 方向、proto、bind 与可选字段映射为 `portmap.Spec`；`portmap.Manager.Apply`/`Close` 返回 `ErrNotImplemented`，`Status` panic | `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` |
+| forward 总装依赖 + 配置 queues → FIFO → 快照 | `config.Parse` / `forward.New` | `queue.Registry` / `stats.Collector` | 配置 `queues[]` 的显式 limit 与 `config.DefaultQueueLimit` 经 FIFO 注册表构造队列；超过 limit 丢新包并记 `queue_full`；`Collector.Snapshot` 聚合 accepted/bytes/drops/backlog 且 `Reason` 深拷贝，出队后 backlog 同步下降；`forward.New` 接受完整依赖（clock/pool/conntrack/NAT/routes/hostpath/icmp/udp/tcpterm/queues/stats）；`Run`/`AddInterface`/`RemoveInterface`/`Close` 返回 `ErrNotImplemented`，`Ingest`/`Snapshot` panic `ErrNotImplemented` | `TestContractForwardAssemblyAndQueueStatsBoundary` |
+| 本机地址/TCP 终结判定 | `hostpath.New` | `forward`（待接入）/调用方 | 目的地址命中本地前缀、精确 listener 或已登记连接（双向）时 `MatchTCP` 为真；v4-mapped 地址归一化为 IPv4；重叠前缀可独立移除；非 TCP/无效端口/无效前缀不命中且不 panic；并发读写安全 | `TestLocalPrefixMatchesTCP`、`TestMappedAddressesNormalize`、`TestListenerAndConnectionMatching`、`TestConcurrentAccess` |
+| 子系统计数 → 快照 | `stats.Collector` / 子系统 `Stats()` | CLI/daemon/`forward`（待接入） | 零值与并发安全；Global/Iface 计数累加；queue/conntrack/NAT/tcpterm 聚合最新快照；`Ifaces`/`Queues` 与 `Reason` 深拷贝不泄漏内部状态；typed nil 清除来源；uptime 单调且负向时钟钳制为 0 | `TestCollectorZeroValue`、`TestCollectorCountersSourcesAndCopies`、`TestCollectorFIFOIntegration`、`TestCollectorConcurrent` |
+| 定时器/等待 → 时钟 | `clock.SystemClock` / `clock.VirtualClock` | `forward`（待接入）/测试 | 过去截止时间立即返回；`WaitUntil` 在截止或 ctx 取消时返回；`SystemClock` 基于单调时长且不受墙钟影响；`VirtualClock.Advance` 仅前进正值并按截止时间/登记顺序触发定时器；`Stop`/`Reset` 幂等且重置丢弃旧截止；零值可用且并发安全 | `TestSystemClockWaitUntilDeadlineAndPast`、`TestSystemClockTimerLifecycle`、`TestVirtualClockAdvanceAndTimers`、`TestVirtualClockResetAndStop`、`TestVirtualClockWaitUntil`、`TestVirtualClockConcurrentAdvanceAndTimers` |
 | 故障 → 告警 → trace | `resilience.Controller` | `alert.Deduper` → `alert.TracePublisher` → `trace.Tracer` | 一次状态迁移只产生一个事件；raised 是 error 级、cleared 是 info 级；去重窗口不得吞掉恢复告警 | `TestContractFaultRecoveryReachesTrace`、`TestContractAlertDeduperKeepsTransitionsDistinct` |
 | CLI / 配置库 → 调用方 | `cmd/fwdstack`、`config.Load/Parse/Write`、`platform.Current` | 运维脚本、systemd、仓库内调用方 | 29 个端点（E01–E19、L01–L10）的退出码、stdout/stderr 归属与稳定子串固定；`-run-for` 范围与模式组合、`-print-config` 缺参均为退出码 2；配置严格拒绝未知字段/多文档/超 4 MiB；`-print-config` 可回读 | `TestCoreAPIEndpointContract`、`TestCoreAPIConfigLibraryContract`、`TestCoreAPIPlatformContract` |
 | CLI 数据面生命周期 → 运维/冒烟 | `cmd/fwdstack` `runDataplane` | 运维脚本、systemd、release smoke | 路由错误在打开设备前退出 1 并记录 `stage=route`；第 N 个接口打开失败时按逆序关闭已打开接口；关闭失败仍继续关闭全部接口、stderr 报错并退出 1，但保留 stop 行与 `trace.stop`；上下文取消以 `context_done` 退出并关闭设备 | `TestContractDataplaneRouteFailureBeforeDeviceOpen`、`TestContractDataplaneMultiInterfaceReverseCloseOrder`、`TestContractDataplanePartialStartupFailureClosesOpenedInReverse`、`TestContractDataplaneCloseFailureStillStopsAndExitsOne`、`TestContractDataplaneContextCancellationClosesDevice` |
@@ -712,7 +716,7 @@ CONFIG/索引引用。
 |---|---|
 | `TestContractConfigQueuesFeedFIFORegistry` | `config.Parse` 接受两条 `queues[]`：显式 `limit: 2` 与省略 limit（采用 `config.DefaultQueueLimit`/`queue.DefaultLimit`，两者均为 10240）；`iface` 0/1 保持 0-based；`" FIFO "`/`FIFO` 归一化为 `fifo`；经 `fifo.Register` 构造的实例为 `*fifo.FIFO` 且实现 `BatchDequeuer`；limit=2 时第 3 包返回 `ResultDropped`/`queue_full`，前两包保序且池回收无泄漏 |
 | `TestContractConfigAndQueueAgreeOnBoundaries` | 默认 limit 两常量一致；负 limit 两层均拒绝；合法 kind 归一化一致；未知 kind 两层均拒绝；配置接受 `tuncake` 名称但 fifo-only 注册表返回 `queue.ErrUnknownKind`，`tuncake.New` 返回 `errs.ErrNotImplemented`（不静默回退 FIFO） |
-| `BenchmarkFIFODequeueBatch` | 新增 32 包/批次的批量入队 + 单次 `DequeueBatch` + 池归还基准；与既有 `BenchmarkFIFOEnqueueDequeue`、`BenchmarkFIFOFullDrop` 的 3×5 基线记录在 `docs/benchmarks.md` §38（相关报告与入口顺延为 §39） |
+| `BenchmarkFIFODequeueBatch` | 新增 32 包/批次的批量入队 + 单次 `DequeueBatch` + 池归还基准；与既有 `BenchmarkFIFOEnqueueDequeue`、`BenchmarkFIFOFullDrop` 的 3×5 基线记录在 `docs/benchmarks.md` §38（相关报告与入口现见 §40） |
 
 复验命令：
 
@@ -742,7 +746,7 @@ P49 队列契约保持在 §3.19，修正 CONFIG/README/docs/README 与 CONTRACT
 | `TestLocalPrefixMatchesTCP` / `TestMappedAddressesNormalize` / `TestListenerAndConnectionMatching` / `TestConcurrentAccess` | `hostpath.New()` 本地前缀、精确 listener 与已终结 TCP 连接（双向）匹配；v4-mapped 归一化；重叠前缀可独立移除；非法输入不 panic；并发安全 |
 | `TestCollectorZeroValue` / `TestCollectorCountersSourcesAndCopies` / `TestCollectorFIFOIntegration` / `TestCollectorConcurrent` | `stats.Collector` 零值/并发安全；Global/Iface 计数累加；queue/conntrack/NAT/tcpterm 聚合最新快照；`Ifaces`/`Queues` 与 `Reason` 深拷贝；typed nil 清除来源；uptime 单调且负向时钟钳制为 0 |
 | `TestSystemClockWaitUntilDeadlineAndPast` / `TestSystemClockTimerLifecycle` / `TestVirtualClockAdvanceAndTimers` / `TestVirtualClockResetAndStop` / `TestVirtualClockWaitUntil` / `TestVirtualClockConcurrentAdvanceAndTimers` | `SystemClock` 基于单调时长；`VirtualClock` 支持推进/多定时器/重置/停止/零值/并发；`Stop`/`Reset` 幂等 |
-| `BenchmarkMatchTCPLocalPrefix` | `hostpath` 本机匹配热路径包级基准，见 `docs/benchmarks.md` §38（相关报告与入口顺延为 §39） |
+| `BenchmarkMatchTCPLocalPrefix` | `hostpath` 本机匹配热路径包级基准，P50 实际漏记数字，P51 在 `docs/benchmarks.md` §39 补记 3×5 基线（相关报告与入口顺延为 §40） |
 
 复验命令：
 
@@ -755,31 +759,39 @@ go test ./internal/contracts -run '^TestContractConfig' -count=1 -race
 `hostpath`/`stats`/`clock` 的新增用例全部 PASS，`-race` 通过；`queue`/`fifo`
 既有测试通过；本节只校正编号与契约描述，不改生产代码或性能门禁。
 
-### 3.20 P50 运行时基础契约校正与编号同步（2026-12-19）
+### 3.21 P51 并行边界契约与包级基准（2026-12-19）
 
-分支 `p50-par-contract`，基于 `origin/main@6da0f8a`；只新增契约/基准/文档，
-不改生产代码。本轮把 P49 并行合并后的运行时基础组件 (`hostpath`/`stats`/
-`clock`) 从 §3.18 迁入独立的 §3.20，恢复 FIFO 队列小节为 §3.18，并把
-P49 队列契约保持在 §3.19，修正 CONFIG/README/docs/README 与 CONTRACT-MATRIX
-顶部历史条目中对运行时组件与 stub 边界的描述。
+分支 `p51-par-contract`，基于 `origin/main@a9f35cc`；只新增契约测试、基准与
+文档，不改生产代码。本轮从「未覆盖边界」固定 3 条跨包边界：配置到
+`conntrack`/`nat` 两个数据面 stub、配置到 TCP 终结/端口映射适配器
+（`tcpterm/native`/`gvisor`/`portmap`），以及 `forward.New` 总装依赖与配置
+`queues[]` → FIFO 注册表 → `stats.Collector` 快照。同步删除 P50 并行合并遗留
+的重复 §3.20，并把 P50 漏记的 `BenchmarkMatchTCPLocalPrefix` 与本轮 3 项
+基准一起记入 `docs/benchmarks.md` §39（相关报告与入口顺延为 §40）。
 
 | 契约测试/基准 | 固定行为 |
 |---|---|
-| `TestLocalPrefixMatchesTCP` / `TestMappedAddressesNormalize` / `TestListenerAndConnectionMatching` / `TestConcurrentAccess` | `hostpath.New()` 本地前缀、精确 listener 与已终结 TCP 连接（双向）匹配；v4-mapped 归一化；重叠前缀可独立移除；非法输入不 panic；并发安全 |
-| `TestCollectorZeroValue` / `TestCollectorCountersSourcesAndCopies` / `TestCollectorFIFOIntegration` / `TestCollectorConcurrent` | `stats.Collector` 零值/并发安全；Global/Iface 计数累加；queue/conntrack/NAT/tcpterm 聚合最新快照；`Ifaces`/`Queues` 与 `Reason` 深拷贝；typed nil 清除来源；uptime 单调且负向时钟钳制为 0 |
-| `TestSystemClockWaitUntilDeadlineAndPast` / `TestSystemClockTimerLifecycle` / `TestVirtualClockAdvanceAndTimers` / `TestVirtualClockResetAndStop` / `TestVirtualClockWaitUntil` / `TestVirtualClockConcurrentAdvanceAndTimers` | `SystemClock` 基于单调时长；`VirtualClock` 支持推进/多定时器/重置/停止/零值/并发；`Stop`/`Reset` 幂等 |
-| `BenchmarkMatchTCPLocalPrefix` | `hostpath` 本机匹配热路径包级基准，见 `docs/benchmarks.md` §38（相关报告与入口顺延为 §39） |
+| `TestContractConfigConntrackNATStayExplicitStubs` | `config.Parse` 归一化 NAT mode/DNAT proto 后逐字段映射 `conntrack.Config` 与 `nat.Config`（SNAT/DNAT 的接口索引、地址端口与启用位）；`Tuple.Reverse` 交换源目的地址与端口并保留协议/Zone，`IsZero` 区分零值；NAT `Stats` 返回零快照；`Table.Create` 与 `nat.RewriteForward`/`RewriteReply` 返回 `ErrNotImplemented`，`Lookup`/`Update`/`Delete`/`GC`/`Stats`/`Close` 与 `TCPTracker.Update` panic `ErrNotImplemented` |
+| `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` | `config.Default().TCP` 的 maxConns/recv/send/idle/shutdown 默认值与 `native.DefaultConfig` 一致；归一化 congestion 映射到 `gvisor.Config`；配置派生的 native 引擎可构造、空 `Stats` 为零、未注册 tuple `Match=false` 并可关闭；`gvisor.New` 返回 `ErrNotImplemented`；`port_map` 的 L/R 方向、proto、bind 与可选字段映射为 `portmap.Spec`；`portmap.Manager.Apply`/`Close` 返回 `ErrNotImplemented`，`Status` panic |
+| `TestContractForwardAssemblyAndQueueStatsBoundary` | 配置 `queues[]` 的显式 limit 2 与省略后的 `config.DefaultQueueLimit` 经 `fifo.Register`/注册表构造队列；超过 limit 的第 3 包返回 `ResultDropped` 并记 `queue_full`；`stats.Collector.Snapshot` 聚合 accepted/bytes/drops/backlog，`Reason` 深拷贝不泄漏内部 map，出队后 backlog 同步下降；`forward.New` 接受 clock/pool/conntrack/NAT/routes/hostpath/icmp/udp/tcpterm/queues/stats 依赖；`Run`/`AddInterface`/`RemoveInterface`/`Close` 返回 `ErrNotImplemented`，`Ingest`/`Snapshot` panic `ErrNotImplemented` |
+| `BenchmarkCollectorSnapshotWithFIFO` / `BenchmarkTupleReverse` / `BenchmarkEngineMatch` | 新增 3 项包级基准（3×5 合并中位数分别为 1,533 ns/op、1,688 B/op、9 allocs/op；9.469 ns/op、0 alloc；24.71 ns/op、0 alloc），覆盖 FIFO 队列源快照、实现的双向 tuple 辅助与已注册 listener 的 `Match`；方法与边界见 `docs/benchmarks.md` §39 |
+| `BenchmarkMatchTCPLocalPrefix`（P50 补记） | P50 声明但漏记数字的 `hostpath` 本机匹配包级基准，P51 复跑 3×5 合并中位数 76.73 ns/op、0 B/op、0 allocs/op，见 `docs/benchmarks.md` §39 |
 
 复验命令：
 
 ```sh
-go test ./internal/hostpath ./internal/stats ./internal/clock -count=1 -race
-go test ./internal/queue/... -count=1 -race
-go test ./internal/contracts -run '^TestContractConfig' -count=1 -race
+go test ./internal/contracts -run '^TestContract(ConfigConntrackNATStayExplicitStubs|ConfigTCPAndPortMapAdaptersStayExplicitStubs|ForwardAssemblyAndQueueStatsBoundary)$' -count=1 -v
+go test ./internal/contracts -run '^TestContract' -count=1 -race
+GOMAXPROCS=1 taskset -c 19 go test ./internal/stats -run '^$' -bench '^BenchmarkCollectorSnapshotWithFIFO$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/conntrack -run '^$' -bench '^BenchmarkTupleReverse$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/tcpterm/native -run '^$' -bench '^BenchmarkEngineMatch$' -benchmem -benchtime=2s -count=5
 ```
 
-`hostpath`/`stats`/`clock` 的新增用例全部 PASS，`-race` 通过；`queue`/`fifo`
-既有测试通过；本节只校正编号与契约描述，不改生产代码或性能门禁。
+3 条新增顶层契约测试 PASS，`-race` 通过；基准各 3 轮 × 5 样本的 B/op 与
+allocs/op 完全一致，数字与判读见 `docs/benchmarks.md` §39。`forward` 数据面
+总装、`conntrack`/`nat`/`portmap`/gVisor/tuncake 的实际运行路径仍不在本轮
+范围，但配置映射与显式 `ErrNotImplemented` 边界已固定，不再是没有契约的
+未覆盖边界。
 
 ### 3.21 P51 转发引擎总装与 CLI UDP 数据面（2026-12-19）
 
@@ -814,9 +826,9 @@ go test ./bench/ -run '^TestDataPlaneMedianGate$' -count=1 -v
 
 ## 4. 未覆盖边界
 
-- `forward.Engine` 已实现基础转发并通过 §3.21 契约；尚未覆盖真实 TUN 吞吐、conntrack/NAT 交互与 CLI 自动队列挂载的端到端契约。
-- `conntrack`/`nat` 是 stub，NAT 校验和改写、双向 tuple 和端口耗尽没有可执行契约。
-- `queue/tuncake` 尚未实现：FIFO/注册表已可用并有 §3.18 包级契约与 §3.19 配置→队列跨包契约，`forward.Interface.Queue` 可显式挂载，但 CLI 仍不从 `queues[]` 创建队列，tuncake 待公共 facade。
-- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20）并已接入 `forward`。
+- `forward.Ingest` 尚未实现，因此“解析 → 重组 → 本地/转发判定 → 路由”的总顺序只能由上述相邻边界的组合间接约束；P51 已固定 `forward.New` 接受完整依赖及未实现入口的显式返回值/panic，但 `forward.Run`/`AddInterface`/`RemoveInterface`/`Close` 仍未实现。
+- `conntrack`/`nat` 是 stub：§3.21 已固定配置归一化到 typed 规则的映射、`Tuple.Reverse`/`IsZero`、NAT 零 `Stats` 与未实现入口的显式失败，但 NAT 校验和改写、连接表查找/更新/GC 与端口耗尽仍没有可执行契约。
+- `forward` 的队列挂载与 `queue/tuncake` 尚未实现：FIFO/注册表已可用并有 §3.18 包级契约、§3.19 配置→队列跨包契约与 §3.21 配置 `queues[]` → FIFO → `stats.Collector` 快照契约，但 `forward` 仍不创建或驱动队列，tuncake 待公共 facade 且仍返回 `ErrNotImplemented`。
+- `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），但尚未接入 `forward` 数据面循环。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。

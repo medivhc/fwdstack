@@ -5,16 +5,24 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
-- P51 转发引擎总装与 CLI UDP 数据面：把 `internal/forward.Engine` 从 stub
-  落地为真实包管线（每接口并发读循环与出口 owner、IPv4/IPv6 解析/校验和/
-  分片重组、本地 UDP/ICMP 分发、TTL 递减、路由查找、可选 conntrack/NAT/队列
-  挂载、`hostpath`/`stats`/`clock` 接入、drop 计数与 trace），并在
-  `cmd/fwdstack` 生命周期中装配引擎、UDP mux 与 ICMP handler，启动行改为
-  `forwarding=udp`；新增真实 IPv4/UDP echo 业务路径 NDJSON 测试，验证
-  `tracekit.Query --event 'udp.*'` 命中 mux/deliver/write/close；更新
-  `scripts/trace-query-smoke.sh` 增加 `udp.*` 查询断言，并同步 README/FAQ/
-  CONFIG/TRACE/api-contract/DEPLOYMENT/CONTRACT-MATRIX。验证：gofmt、build、
-  vet、`go test ./... -count=1`、`-race`、独立 perf gate 与 smoke 全通过。
+- P51 并行边界契约与基准：新增 `internal/contracts/runtime_adapters_contract_test.go`，
+  固定 3 条此前未覆盖的跨包边界：配置 → `conntrack`/`nat` 显式 stub
+  （NAT mode/DNAT proto 归一化与 rules/超时/接口索引映射、`Tuple.Reverse`/`IsZero`、
+  NAT 零 `Stats`，未实现入口返回或 panic `ErrNotImplemented`）；配置 → TCP
+  终结/`port_map` 适配器（`config.Default().TCP` 与 `native.DefaultConfig` 共享
+  默认值、归一化 congestion 映射 gVisor、配置派生 native 引擎可构造且空
+  `Match=false`、gVisor `New` 与 portmap `Apply`/`Close` 返回
+  `ErrNotImplemented`、`Status` panic、L/R spec 映射）；`forward.New` 总装依赖 +
+  配置 `queues[]` → FIFO 注册表 → `stats.Collector` 快照（默认/显式 limit、
+  超限丢新与 `queue_full`、`Reason` 深拷贝、出队后 backlog 下降，`forward`
+  未实现入口返回/ panic `ErrNotImplemented`）。新增
+  `BenchmarkCollectorSnapshotWithFIFO`、`BenchmarkTupleReverse`、
+  `BenchmarkEngineMatch`，并补记 P50 漏记的 `BenchmarkMatchTCPLocalPrefix`
+  3×5 基线到 `docs/benchmarks.md` §39（相关报告与入口顺延为 §40；合并中位数
+  分别为 1,533 ns/op 1,688 B/op 9 allocs/op、9.469 ns/op 零分配、24.71 ns/op
+  零分配、76.73 ns/op 零分配）。删除 `docs/CONTRACT-MATRIX.md` 重复的 §3.20，
+  新增 §3.21，并同步 §1 矩阵、§4 未覆盖边界、README、docs/README 与
+  `docs/CONFIG.md` 的运行时 stub 边界引用。仅改测试、基准与文档，不改生产代码。
 - P50 契约/文档刷新：把 P49 并行合并后的运行时基础组件
   `hostpath`/`stats`/`clock` 从 FIFO 队列的 §3.18 校正为独立的
   §3.20，恢复 FIFO 队列小节为 §3.18，并把 P49 队列契约保持在 §3.19；
@@ -22,9 +30,9 @@ versioning; dates are UTC.
   README/docs/README/CONFIG 引用，明确 `hostpath`/`stats`/`clock` 已实现
   但尚未接入 `forward`，而 `portmap`、`queue/tuncake`、gVisor adapter
   仍是 stub。新增 `internal/contracts` 跨包契约覆盖 `clock`/`hostpath`/
-  `stats` 与现有 FIFO/配置边界，`docs/benchmarks.md` §38 补
-  `BenchmarkMatchTCPLocalPrefix` 包级基准说明（相关报告与入口顺延为 §39）。
-  仅改测试、基准与文档，不改生产代码。
+  `stats` 与现有 FIFO/配置边界；P50 声明 `BenchmarkMatchTCPLocalPrefix` 基准
+  但漏记到 `docs/benchmarks.md`（实际 3×5 基线由 P51 补记入 §39）。仅改测试、
+  基准与文档，不改生产代码。
 ### Added
 
 - P49 契约/基准/文档刷新：新增 `internal/contracts/queue_contract_test.go`，
@@ -37,7 +45,7 @@ versioning; dates are UTC.
   新增 `BenchmarkFIFODequeueBatch`；`docs/benchmarks.md` §38 记录三项 FIFO
   基准 3×5 基线（`BenchmarkFIFOEnqueueDequeue` 115.3 ns/op、
   `BenchmarkFIFOFullDrop` 118.5 ns/op、`BenchmarkFIFODequeueBatch`
-  4,230 ns/op，相关报告与入口顺延为 §39）。修复 P48 并行合并造成的重复
+  4,230 ns/op，相关报告与入口见 §40）。修复 P48 并行合并造成的重复
   §3.17：FIFO 队列小节改为 §3.18（API 契约保持 §3.17），同步
   CONFIG/README/CHANGELOG 引用，补回合并时丢失的 P48 FIFO changelog、
   CONTRACT-MATRIX 矩阵行与索引描述，并更新 `docs/CONTRACT-MATRIX.md` §3.19

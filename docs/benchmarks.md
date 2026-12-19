@@ -59,7 +59,11 @@
 > （`config.Write` / `-print-config`，3×5 中位数 131,663 ns/op、167,424 B/op、
 > 555 allocs/op），见 §37；P49 在 `5f2b16c` 上记录 `internal/queue/fifo` 的
 > 3 项 3×5 基线（单包入出队 115.3 ns/op、满队列丢弃 118.5 ns/op、32 包批量
-> 周期 4,230 ns/op），见 §38；相关报告与入口顺延为 §39。
+> 周期 4,230 ns/op），见 §38；P50 声明 `hostpath` 的
+> `BenchmarkMatchTCPLocalPrefix` 但漏记数字，P51 复跑 3×5 后补记入 §39；
+> P51 另记录 `internal/stats` 的 `BenchmarkCollectorSnapshotWithFIFO`、
+> `internal/conntrack` 的 `BenchmarkTupleReverse` 与 `internal/tcpterm/native`
+> 的 `BenchmarkEngineMatch` 三项 3×5 基线（§39）；相关报告与入口顺延为 §40。
 > 本文记录 fwdstack 当前可执行的基准、运行方式和回归基线。数字来自单机开发环境，
 > 只用于检测回归，不代表生产吞吐。
 >
@@ -4456,7 +4460,72 @@ B/op 与 allocs/op 完全一致。
 - 本轮不修改 `internal/config` 或 `bench/` 性能门禁；复跑时保持 `GOMAXPROCS=1`、
   CPU 亲和性与 `-benchtime=2s -count=5`，并先看 allocs/op 是否仍为 2 与 64。
 
-## 39. 相关报告与入口
+## 39. P50/P51 运行时边界契约与包级基准（2026-12-19）
+
+> P50（分支 `p50-par-contract`，基于 `origin/main@6da0f8a`）在
+> `docs/CONTRACT-MATRIX.md` §3.20 固定 `hostpath`/`stats`/`clock` 包级契约，
+> 但在基准表中声明 `BenchmarkMatchTCPLocalPrefix` 时漏记数字且误指向 §38
+> （该节实为 P49 FIFO 基准）。P51（分支 `p51-par-contract`，基于
+> `origin/main@a9f35cc`）只新增契约测试、基准与文档，不改生产代码：补记 P50
+> 的 `BenchmarkMatchTCPLocalPrefix` 3×5 基线，并为 §3.21 的 3 条跨包边界新增
+> 3 项包级基准。四项基准均固定单核运行、不把构造/入队准备计入计时，也不改动
+> 任何既有性能门禁或参考值。
+
+### 39.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkMatchTCPLocalPrefix`（P50 补记） | `hostpath.New()` 注册 `10.0.0.0/24` 与 `2001:db8:1::/64` 本地前缀及 `10.0.0.1:443` listener，每次迭代对 `198.51.100.2:40000 → 10.0.0.5:443` 调用 `Table.MatchTCP`；数据面本地地址判定热路径 |
+| `BenchmarkCollectorSnapshotWithFIFO` | `fifo.New(Limit=64, Pool)` 预装 64 个 64 B backlog 包并制造 1 次超限丢弃（`queue_full`），`stats.Collector` 注册该队列、全局/接口计数；每次迭代调用 `Snapshot()`，覆盖队列源读取与 `Reason` map 深拷贝 |
+| `BenchmarkTupleReverse` | 固定 IPv4 五元组 `192.0.2.10:40000 → 198.51.100.20:443`（proto 6、Zone 7），每次迭代调用 `Tuple.Reverse()`；覆盖已实现的双向键辅助 |
+| `BenchmarkEngineMatch` | `tcpterm/native` 引擎注册一个 listener，每次迭代对匹配 tuple 调用 `Engine.Match`；覆盖本地 TCP 终结归属判定，不含解析/写包 |
+
+命令（四项逐项单独运行；固定 E-core，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/hostpath -run '^$' \
+  -bench '^BenchmarkMatchTCPLocalPrefix$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/stats -run '^$' \
+  -bench '^BenchmarkCollectorSnapshotWithFIFO$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/conntrack -run '^$' \
+  -bench '^BenchmarkTupleReverse$' -benchmem -benchtime=2s -count=5
+GOMAXPROCS=1 taskset -c 19 go test ./internal/tcpterm/native -run '^$' \
+  -bench '^BenchmarkEngineMatch$' -benchmem -benchtime=2s -count=5
+```
+
+采集在共享开发机上进行，四项基准与重负载测试分开执行；15 个样本的 B/op 与
+allocs/op 逐项完全一致。
+
+### 39.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkMatchTCPLocalPrefix` | 77.55 | 76.73 | 75.38 | **76.73 ns/op** | 75.03–77.91 | 0 | 0 |
+| `BenchmarkCollectorSnapshotWithFIFO` | 1,538 | 1,535 | 1,521 | **1,533 ns/op** | 1,508–1,579 | 1,688 | 9 |
+| `BenchmarkTupleReverse` | 9.452 | 9.448 | 9.515 | **9.469 ns/op** | 9.292–9.525 | 0 | 0 |
+| `BenchmarkEngineMatch` | 24.85 | 24.66 | 24.67 | **24.71 ns/op** | 24.49–24.90 | 0 | 0 |
+
+`BenchmarkMatchTCPLocalPrefix` 与 `BenchmarkEngineMatch` 每轮中位数波动约 2–3%，
+均为零分配只读查询；`BenchmarkTupleReverse` 仅做字段交换/拷贝，15 样本中位数
+9.469 ns/op 且零分配。`BenchmarkCollectorSnapshotWithFIFO` 包含全局/接口映射与
+队列统计的分配，稳定在 1,688 B/op、9 allocs/op，ns/op 轮间波动约 1%。
+
+### 39.3 判读与边界
+
+- `BenchmarkMatchTCPLocalPrefix` 是 P50 已声明基准的补记，用于后续把 `hostpath`
+  接入 `forward` 时作本机判定人工基线；本轮不改 `hostpath` 实现或门禁。
+- `BenchmarkCollectorSnapshotWithFIFO` 只测 `Snapshot()` 读取已挂载 FIFO 源的
+  成本（含 `Reason` 深拷贝）；入队与超限丢弃在 `ResetTimer` 前完成，不代表
+  `forward` 入队/出队或 CLI 采样周期。
+- `BenchmarkTupleReverse` 只覆盖已实现的 `Tuple.Reverse` 辅助；`conntrack`
+  表仍是 stub，查找/创建/GC 无法进基准。`BenchmarkEngineMatch` 只覆盖
+  listener 命中判定，不覆盖 TCP 解析、握手或写包。
+- 四项均未加入 `TestHotPathPerformanceGate`、`TestDataPlaneMedianGate` 或
+  `TestPerformanceGate`，仅作回归对照；复跑时保持 `GOMAXPROCS=1`、CPU 亲和性
+  与 `-benchtime=2s -count=5`，先确认 0 B/op 项与快照基准的 1,688 B/op、
+  9 allocs/op 是否一致。
+
+## 40. 相关报告与入口
 
 - [README.md](README.md)：文档总索引、快速开始与复跑约定。
 - [E2E.md](E2E.md) + [e2e-baseline.json](e2e-baseline.json)：真实 TUN
