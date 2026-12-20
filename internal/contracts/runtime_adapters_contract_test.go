@@ -103,13 +103,13 @@ func natConfigFromConfig(t *testing.T, cfg config.Config) nat.Config {
 	return out
 }
 
-// TestContractConfigConntrackNATStayExplicitStubs fixes the config ->
-// conntrack/NAT boundary while both data-plane implementers are still stubs.
-// Config-validated values must map onto the typed rule structs, the tuple
-// helpers that are implemented must keep their bidirectional semantics, and
-// every stub entry point must fail explicitly with ErrNotImplemented instead of
-// silently accepting or rewriting traffic.
-func TestContractConfigConntrackNATStayExplicitStubs(t *testing.T) {
+// TestContractConfigConntrackNATBoundary fixes the config -> conntrack/NAT
+// boundary. Config-validated values must map onto the typed rule structs; the
+// tuple helpers keep their bidirectional semantics; conntrack is a working
+// table (create/lookup/update/delete/GC/stats/close and TCP state transitions)
+// while NAT rewrite remains an explicit ErrNotImplemented stub until P67's NAT
+// implementation lands.
+func TestContractConfigConntrackNATBoundary(t *testing.T) {
 	const doc = `
 ifaces:
   - name: tun0
@@ -198,39 +198,76 @@ nat:
 		t.Fatal("Tuple.IsZero does not distinguish zero and populated tuples")
 	}
 
-	if err := ct.Create(&conntrack.Entry{Orig: tuple, Reply: rev, Proto: protoTCP, Zone: tuple.Zone}, 100); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("conntrack.Table.Create = %v, want ErrNotImplemented", err)
+	entry := &conntrack.Entry{Orig: tuple, Reply: rev, KeyOrig: tuple, KeyReply: rev, Proto: protoTCP, Zone: tuple.Zone}
+	if err := ct.Create(entry, 100); err != nil {
+		t.Fatalf("conntrack.Table.Create = %v, want nil", err)
 	}
-	for _, tc := range []struct {
-		name string
-		fn   func()
-	}{
-		{"conntrack.Table.Lookup", func() { _, _ = ct.Lookup(tuple) }},
-		{"conntrack.Table.Update", func() { _ = ct.Update(nil, conntrack.DirOrig, conntrack.L4Info{}, 100) }},
-		{"conntrack.Table.Delete", func() { ct.Delete(nil) }},
-		{"conntrack.Table.GC", func() { _ = ct.GC(100) }},
-		{"conntrack.Table.Stats", func() { _ = ct.Stats() }},
-		{"conntrack.Table.Close", func() { ct.Close() }},
-		{"conntrack.TCPTracker.Update", func() {
-			_, _ = (&conntrack.TCPTracker{}).Update(conntrack.DirOrig, conntrack.L4Info{}, 100, conntrack.TCPConfig{})
-		}},
-	} {
-		requireNotImplementedPanic(t, tc.name, tc.fn)
+	if err := ct.Create(entry, 100); err != nil {
+		t.Fatalf("conntrack.Table.Create idempotent = %v, want nil", err)
 	}
+	got, ok := ct.Lookup(tuple)
+	if !ok || got != entry {
+		t.Fatalf("conntrack.Table.Lookup = %v, %v, want inserted entry", got, ok)
+	}
+	if got, ok := ct.Lookup(rev); !ok || got != entry {
+		t.Fatalf("conntrack.Table.Lookup(reverse) = %v, %v, want inserted entry", got, ok)
+	}
+	if v := ct.Update(entry, conntrack.DirOrig, conntrack.L4Info{TCPFlags: 0x02}, 101); v != conntrack.Accept {
+		t.Fatalf("conntrack.Table.Update(SYN) = %v, want Accept", v)
+	}
+	if st := ct.Stats(); st.Entries != 1 || st.Inserts != 1 || st.LookupHit != 2 {
+		t.Fatalf("conntrack.Stats = %+v", st)
+	}
+	if n := ct.GC(101 + int64(time.Minute)); n != 0 {
+		t.Fatalf("conntrack.Table.GC live SYN = %d, want 0", n)
+	}
+	if n := ct.GC(101 + int64(2*time.Minute) + 1); n != 1 {
+		t.Fatalf("conntrack.Table.GC expired SYN = %d, want 1", n)
+	}
+	if got, ok := ct.Lookup(tuple); ok {
+		t.Fatalf("conntrack.Table.Lookup after Delete = %v, want miss", got)
+	}
+	ct.Close()
+	ct.Close()
 
 	n := nat.New(natCfg, clk)
 	if n == nil {
 		t.Fatal("nat.New returned nil translator")
 	}
 	if got := n.Stats(); got != (nat.Stats{}) {
-		t.Fatalf("stub NAT Stats = %+v, want zero snapshot", got)
+		t.Fatalf("fresh NAT Stats = %+v, want zero snapshot", got)
 	}
-	if err := nat.RewriteForward(nil, nil, nil); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("nat.RewriteForward = %v, want ErrNotImplemented", err)
+	if err := nat.RewriteForward(nil, nil, nil); !errors.Is(err, nat.ErrInvalid) {
+		t.Fatalf("nat.RewriteForward(nil) = %v, want nat.ErrInvalid", err)
 	}
-	if err := nat.RewriteReply(nil, nil, nil); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("nat.RewriteReply = %v, want ErrNotImplemented", err)
+	if err := nat.RewriteReply(nil, nil, nil); !errors.Is(err, nat.ErrInvalid) {
+		t.Fatalf("nat.RewriteReply(nil) = %v, want nat.ErrInvalid", err)
 	}
+	natEntry := &conntrack.Entry{Orig: tuple, Reply: rev, KeyOrig: tuple, KeyReply: rev, Proto: protoTCP, Zone: tuple.Zone}
+	if !n.ApplyDNAT(natEntry, 2) {
+		t.Fatal("config-derived DNAT rule did not match")
+	}
+	if !natEntry.NAT.DstSet || natEntry.NAT.DstXlate.String() != "10.0.0.2:80" {
+		t.Fatalf("DNAT NATInfo = %+v", natEntry.NAT)
+	}
+	if err := n.ApplySNAT(natEntry, 2); err != nil {
+		t.Fatalf("ApplySNAT: %v", err)
+	}
+	if !natEntry.NAT.SrcSet || natEntry.NAT.SrcXlate.Addr().String() != "203.0.113.1" {
+		t.Fatalf("SNAT NATInfo = %+v", natEntry.NAT)
+	}
+	port := natEntry.NAT.SrcXlate.Port()
+	if port < natCfg.PortMin || port > natCfg.PortMax {
+		t.Fatalf("SNAT port %d outside configured range [%d, %d]", port, natCfg.PortMin, natCfg.PortMax)
+	}
+	wantReply := conntrack.Tuple{Src: mustAddr(t, "10.0.0.2"), Dst: mustAddr(t, "203.0.113.1"), SPort: 80, DPort: port, Proto: protoTCP, Zone: 3}
+	if natEntry.KeyReply != wantReply {
+		t.Fatalf("NAT KeyReply = %+v, want %+v", natEntry.KeyReply, wantReply)
+	}
+	if got := n.Stats(); got.DNATAllocs != 1 || got.SNATAllocs != 1 {
+		t.Fatalf("NAT Stats = %+v, want 1 DNAT and 1 SNAT allocation", got)
+	}
+	n.Release(natEntry)
 }
 
 func portMapSpecFromConfig(t *testing.T, pm config.PortMapConfig) portmap.Spec {

@@ -2425,3 +2425,75 @@ type Interface struct {
 - CLI 在组装引擎前创建唯一 `stats.Collector` 并注入
   `forward.Dependencies.Stats`；`daemonOptions.OnStats` 让测试同步拿到同一实例，
   `-stats-json` 在 `dataplane.stop` 前输出一行快照。
+
+## 附录 I：P67 conntrack/NAT44 实现与 forward 接入（2026-12-21）
+
+> 追加附录：不改写正文 §4/§5 与附录 A–H 的历史规划/不变量，本附录记录 P67
+> 落地后的真实结构、锁顺序与边界。
+
+### I.1 conntrack 表
+
+- 数据结构：`table.shards` 为向上取 2 的幂（上限 4096）的分片数组，每片
+  `RWMutex + map[Tuple]*Entry`；`byPtr map[*Entry]struct{}` 与 `mu` 串行化
+  `Create`/`Delete`/`GC`/淘汰/`Close`。`Lookup` 只取目标分片读锁，不取全局锁。
+- 包热路径：`Update` 不取表锁，先原子更新 `LastSeen`、`Packets[dir]`、
+  `Bytes[dir]`、`seenDirs` 与全局/per-proto 原子计数，再取每 entry 的 `mu`
+  推进 TCP 状态/超时；统计查询全为原子读。`refs`/`StatusDying` 用于容量淘汰时
+  跳过正在使用或待回收的表项。
+- key：`Orig`/`Reply` 是 NAT 前双向 tuple；`KeyOrig`/`KeyReply` 是查表 key，
+  NAT 决定后由 `nat.updateKeys` 重算（DNAT 改 forward 目的、SNAT 改 forward
+  源，`KeyReply = forward.Reverse()`）。`Create` 同时写入两个 key（同分片时
+  一起加锁，删除时避免半删除可见），对同一 `*Entry` 幂等、冲突返回
+  `ErrExists`。
+- 回收：`OnDelete` 在释放 `mu` 后调用（`Create` 的淘汰回调同样），避免回调
+  `nat.Release` 时与表锁形成锁序反转；`Delete`/`GC`/淘汰/`Close` 均保证每条
+  entry 最多回调一次。`GC` 在 `mu` 下逐条取 `e.mu` 读取 `Timeout`/`State`/
+  `TCP`（避免与 `Update` 的数据竞争），`now-last > timeout` 严格大于才过期。
+- TCP 状态机：`TCPTracker.Update` 覆盖 SYN_SENT/SYN_RECV/ESTABLISHED/
+  FIN_WAIT/CLOSE_WAIT/LAST_ACK/TIME_WAIT/CLOSE；非法 flag 组合与非 loose 的
+  乱序握手返回 `DropInvalid` 并计入 `Invalid`。`StatusAssured` 在双向都观察
+  到包时置位，established 超时取 `EstablishedTimeout`（默认 120h）。
+
+### I.2 NAT44
+
+- 规则匹配：`ApplyDNAT(e, inIf)` 遍历 `DNAT` 中 `Enabled` 且 `Proto`/`Dest`
+  匹配的规则；普通规则要求 `InIf == inIf`，`Hairpin` 时忽略入接口。命中后
+  写 `DstXlate`/`StatusDstNAT` 并更新 key；目标非法计入 `DNATFailures`。
+- 映射与端口：`mappings` 以 `(zone,proto,src,sport[,dst,dport])` 为 key
+  共享映射并带引用计数（endpoint-independent 忽略外层目的）；`byPort` 按
+  `(proto, external addr, port)` 记录占用；`byEntry` 记录 entry→mapping 供
+  `Release` 幂等释放。分配端口先试内部首选端口，否则从内部 tuple 的 FNV-1a
+  哈希在 `[min,max]` 内线性探测；耗尽计 `PortExhausted`/`SNATFailures` 并返回
+  `ErrExhausted`。`To` 为空时用 `InterfaceAddrs[outIf]`。
+- 改写：`RewriteForward` 先 DNAT 目的再 SNAT 源；`RewriteReply` 用 `Orig`
+  还原（`src`/`dst` 与端口）。TCP/UDP 端口只在 L4 可解析时改写；ICMPv4 echo
+  request 的 identifier 在 SNAT 时改为分配的 `SrcXlate.Port()`，reply 时还原为
+  `Orig.SPort`。每次改写后重算 IPv4 头校验和与 TCP/UDP/ICMP 校验和；IPv4
+  UDP 零校验和保持 0。`(*NAT)` 方法在真实改写 IPv4 翻译时递增 `Rewrites`。
+- ICMP echo tuple：`forward.transportTuple` 把 request identifier 放
+  `Tuple.SPort`、reply identifier 放 `Tuple.DPort`，因此同一 NAT 地址后不同
+  内部主机的 echo 流拥有不同 `KeyOrig`/`KeyReply` 与端口分配；非 echo ICMP
+  与未知协议只按地址/协议跟踪。
+
+### I.3 forward.Engine 管线与配置接入
+
+- 入口顺序：`transportTuple` → `Conntrack.Lookup`（已有流）或构造新
+  `Entry`；已有流 `Update` 失败记 `ct_invalid`，随后按方向 `RewriteReply`/
+  `RewriteForward`（失败记 `malformed`/`nat_exhausted`）；新流先 `Update`
+  校验（无效包不建表、不分配），TTL<=1 记 `ttl`。
+- 新流决策：`ApplyDNAT` 在路由查找前决定 `routeDst`；路由命中后取目标接口，
+  `ApplySNAT(target.ID)`，再 `RewriteForward`，最后 `Create`；任一步失败都
+  归还缓冲，`Create` 失败释放 NAT 映射（`ct_limit`），无路由/无目标记
+  `no_route`；成功建表后递减 TTL 交给既有出口 owner。
+- GC：`Run` 在 `Dependencies.Conntrack != nil` 时以 `cfg.Conntrack.GCInterval`
+  （<=0 取 1s）和注入时钟启动 `conntrackGC`，每个周期 `GC(clk.Now())`，
+  `context` 取消退出并加入引擎 `WaitGroup`。
+- CLI：`runDataplane` 总是按 `conntrack:` 构造表；`nat.enabled` 时调用
+  `natConfigFromConfig`（映射 mode/端口范围/hairpin/规则/接口 IPv4 地址，并对
+  非法字段返回带字段名的错误）构造 `nat.NAT` 并设置 `OnDelete = nat.Release`，
+  然后把二者注入 `forward.New`；停止路径在 `engine.Close` 之后 `ct.Close()`
+  释放全部 NAT 端口。非法 NAT 配置在任何 `OpenDevice` 之前以 `stage=nat`
+  退出 1。
+- 未改动边界：`port_map`、`internal/queue/tuncake`、`internal/tcpterm/gvisor`
+  与 `TCPTracker` 字段仍按原 stub/显式边界保留；本地 TCP 终结仍优先于
+  conntrack，二者不跟踪同一条流；IPv6 只透传/分片重组，不做 NAT66。

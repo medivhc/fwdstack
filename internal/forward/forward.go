@@ -276,6 +276,14 @@ func (e *Engine) Run(ctx context.Context) error {
 		go e.egressLoop(runCtx, iface)
 		go e.readLoop(runCtx, iface)
 	}
+	if e.deps.Conntrack != nil {
+		interval := e.cfg.Conntrack.GCInterval
+		if interval <= 0 {
+			interval = time.Second
+		}
+		e.wg.Add(1)
+		go e.conntrackGC(runCtx, interval)
+	}
 
 	<-runCtx.Done()
 
@@ -412,12 +420,19 @@ func (e *Engine) forwardPacket(ifIndex int, b *pkt.Buffer, info *ip.Info, now in
 	// Optional connection tracking. NAT is applied below only when a table and
 	// translator are both configured, so the engine remains usable as a pure
 	// IPv4/IPv6 forwarder for minimal deployments.
-	var entry *conntrack.Entry
+	var (
+		entry *conntrack.Entry
+		dir   = conntrack.DirOrig
+		fresh bool
+	)
 	if e.deps.Conntrack != nil {
-		tp, ok := transportTuple(*info, b.Bytes())
-		if ok {
-			entry, _ = e.deps.Conntrack.Lookup(tp)
-			if entry == nil {
+		if tp, ok := transportTuple(*info, b.Bytes()); ok {
+			if found, hit := e.deps.Conntrack.Lookup(tp); hit {
+				entry = found
+				if entry.KeyOrig != tp && entry.KeyReply == tp {
+					dir = conntrack.DirReply
+				}
+			} else {
 				entry = &conntrack.Entry{
 					Orig:     tp,
 					Reply:    tp.Reverse(),
@@ -427,22 +442,42 @@ func (e *Engine) forwardPacket(ifIndex int, b *pkt.Buffer, info *ip.Info, now in
 					State:    conntrack.StateNew,
 					LastSeen: now,
 				}
-				if err := e.deps.Conntrack.Create(entry, now); err != nil {
-					e.recordDrop(ifIndex, b.Len, DropCTLimit)
-					e.release(b)
-					return VerdictDrop
-				}
+				fresh = true
 			}
-			if e.deps.Conntrack.Update(entry, conntrack.DirOrig, l4Info(*info, b.Bytes()), now) == conntrack.DropInvalid {
-				e.recordDrop(ifIndex, b.Len, DropCTInvalid)
+		}
+	}
+
+	if entry != nil && !fresh {
+		if e.deps.Conntrack.Update(entry, dir, l4Info(*info, b.Bytes()), now) == conntrack.DropInvalid {
+			e.recordDrop(ifIndex, b.Len, DropCTInvalid)
+			e.release(b)
+			return VerdictDrop
+		}
+		if e.deps.NAT != nil && info.Version == ip.V4 {
+			var nerr error
+			if dir == conntrack.DirReply {
+				nerr = e.deps.NAT.RewriteReply(entry, b, info)
+			} else {
+				nerr = e.deps.NAT.RewriteForward(entry, b, info)
+			}
+			if nerr != nil {
+				reason := DropMalformed
+				if errors.Is(nerr, nat.ErrExhausted) {
+					reason = DropNATExhausted
+				}
+				e.recordDrop(ifIndex, b.Len, reason)
 				e.release(b)
 				return VerdictDrop
 			}
 		}
 	}
-	if entry != nil && e.deps.NAT != nil {
-		if err := nat.RewriteForward(entry, b, info); err != nil {
-			e.recordDrop(ifIndex, b.Len, DropNATExhausted)
+
+	if fresh && entry != nil {
+		// Validate the state machine before any NAT reservation or table
+		// insertion so an invalid first packet cannot allocate a port or leave
+		// a half-initialised entry behind.
+		if e.deps.Conntrack.Update(entry, conntrack.DirOrig, l4Info(*info, b.Bytes()), now) == conntrack.DropInvalid {
+			e.recordDrop(ifIndex, b.Len, DropCTInvalid)
 			e.release(b)
 			return VerdictDrop
 		}
@@ -453,7 +488,17 @@ func (e *Engine) forwardPacket(ifIndex int, b *pkt.Buffer, info *ip.Info, now in
 		e.release(b)
 		return VerdictDrop
 	}
-	rt, ok := e.deps.Routes.Lookup(info.Dst)
+
+	// DNAT is decided before route lookup so the route table sees the internal
+	// destination. SNAT needs the egress interface, so it is applied only once
+	// the route target is known and before the entry is inserted.
+	routeDst := info.Dst
+	if fresh && entry != nil && e.deps.NAT != nil && info.Version == ip.V4 {
+		if e.deps.NAT.ApplyDNAT(entry, ifIndex) && entry.NAT.DstSet {
+			routeDst = entry.NAT.DstXlate.Addr()
+		}
+	}
+	rt, ok := e.deps.Routes.Lookup(routeDst)
 	if !ok {
 		e.recordDrop(ifIndex, b.Len, DropNoRoute)
 		e.release(b)
@@ -465,6 +510,35 @@ func (e *Engine) forwardPacket(ifIndex int, b *pkt.Buffer, info *ip.Info, now in
 		e.release(b)
 		return VerdictDrop
 	}
+
+	if fresh && entry != nil {
+		if e.deps.NAT != nil && info.Version == ip.V4 {
+			if err := e.deps.NAT.ApplySNAT(entry, target.ID); err != nil {
+				reason := DropMalformed
+				if errors.Is(err, nat.ErrExhausted) {
+					reason = DropNATExhausted
+				}
+				e.recordDrop(ifIndex, b.Len, reason)
+				e.release(b)
+				return VerdictDrop
+			}
+			if err := e.deps.NAT.RewriteForward(entry, b, info); err != nil {
+				e.deps.NAT.Release(entry)
+				e.recordDrop(ifIndex, b.Len, DropMalformed)
+				e.release(b)
+				return VerdictDrop
+			}
+		}
+		if err := e.deps.Conntrack.Create(entry, now); err != nil {
+			if e.deps.NAT != nil {
+				e.deps.NAT.Release(entry)
+			}
+			e.recordDrop(ifIndex, b.Len, DropCTLimit)
+			e.release(b)
+			return VerdictDrop
+		}
+	}
+
 	// Preserve the main worker's packet order: all egress for an interface
 	// goes through its owner. Decrement TTL before handoff so a queue never
 	// forwards a packet with a stale header.
@@ -764,6 +838,21 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 				}
 			}
 		}
+	}
+}
+
+// conntrackGC periodically expires idle entries while Run is active. The
+// cadence comes from conntrack.gc_interval and uses the injected clock so
+// VirtualClock tests advance expiry deterministically.
+func (e *Engine) conntrackGC(ctx context.Context, interval time.Duration) {
+	defer e.wg.Done()
+	next := e.clk.Now() + int64(interval)
+	for {
+		if err := e.clk.WaitUntil(ctx, next); err != nil {
+			return
+		}
+		e.deps.Conntrack.GC(e.clk.Now())
+		next = e.clk.Now() + int64(interval)
 	}
 }
 
@@ -1248,7 +1337,18 @@ func transportTuple(info ip.Info, raw []byte) (conntrack.Tuple, bool) {
 		sp = uint16(l4[0])<<8 | uint16(l4[1])
 		dp = uint16(l4[2])<<8 | uint16(l4[3])
 	case 1, 58:
-		// ICMP has no ports; tuple identity uses addresses and protocol.
+		// ICMP echo uses the identifier as the transport "port" so flows from
+		// different hosts sharing a NAT address stay distinct: requests carry
+		// the id in SPort, replies mirror it in DPort. Other ICMP types use
+		// addresses and protocol only.
+		if len(l4) >= 8 {
+			id := uint16(l4[4])<<8 | uint16(l4[5])
+			if (info.Proto == 1 && l4[0] == 8) || (info.Proto == 58 && l4[0] == 128) {
+				sp = id
+			} else if (info.Proto == 1 && l4[0] == 0) || (info.Proto == 58 && l4[0] == 129) {
+				dp = id
+			}
+		}
 	default:
 		// Unknown protocols still track on addresses/protocol.
 	}
@@ -1270,7 +1370,7 @@ func hostTuple(info ip.Info, tp conntrack.Tuple) hostpath.Tuple {
 }
 
 func l4Info(info ip.Info, raw []byte) conntrack.L4Info {
-	var out conntrack.L4Info
+	out := conntrack.L4Info{Bytes: len(raw)}
 	if info.L4Off < 0 || info.L4Off > len(raw) || info.L4Len <= 0 || info.L4Off+info.L4Len > len(raw) {
 		return out
 	}
@@ -1293,6 +1393,9 @@ func l4Info(info ip.Info, raw []byte) conntrack.L4Info {
 		if len(l4) >= 4 {
 			out.ICMPType = l4[0]
 			out.ICMPCode = l4[1]
+		}
+		if len(l4) >= 8 {
+			out.ICMPID = uint16(l4[4])<<8 | uint16(l4[5])
 		}
 	case 17:
 		// UDP has no flags; timestamps and counters are still updated.

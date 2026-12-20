@@ -932,3 +932,23 @@ docs/                      设计与使用文档
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 H、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §17 与
 > [docs/benchmarks.md](docs/benchmarks.md) §62。
+
+## P67 更新：conntrack 与 NAT44 落地并接入数据面（2026-12-21）
+
+> P67 把此前仍为 stub 的 `internal/conntrack` 与 `internal/nat` 实现为真实
+> 表/NAT44 并接入 `forward.Engine` 与 CLI。`conntrack:` 在数据面启动时总是
+> 生效（分片双向 key 表、TCP 状态机、按协议/状态超时 GC、容量淘汰最旧表项、
+> `OnDelete` 回调）；仅 `nat.enabled: true` 时构造 NAT44（SNAT/DNAT、
+> endpoint-dependent/independent、端口范围分配与耗尽计数、`to` 留空用出接口
+> IPv4 地址、hairpin DNAT、ICMPv4 echo identifier 重映射、TCP/UDP/ICMP 校验和
+> 重算）。`forward.Engine` 按方向更新/改写已有流；新流先校验 TCP 状态机再按
+> “DNAT → 路由 → SNAT → 建表”处理，TTL/无路由/失败路径不残留表项或端口；
+> `Run` 按 `gc_interval` 跑 GC；新增 `forward.DropCTInvalid`（`ct_invalid`）与
+> `forward.DropNATExhausted`（`nat_exhausted`）丢弃原因。CLI 非法 NAT 配置在
+> 打开设备前以 `stage=nat` 退出 1，停止时 `ct.Close()` 释放全部 NAT 端口；
+> `-stats-json` 的 `conntrack`/`nat` 计数不再是结构性零值。`port_map`、
+> `tun-cake`、gVisor adapter 仍为 stub，IPv6 不做 NAT66。详见
+> [docs/CONFIG.md](docs/CONFIG.md) §14、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 I、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §18 与
+> [docs/benchmarks.md](docs/benchmarks.md) §63。

@@ -495,3 +495,44 @@ P63 起支持。三类整形队列的 `raw` 都可设置 `drop_interval`（整�
 生产者逐包投递到 `egressCh`。如果出口 owner 每次只等一个包就入队/出队，那么
 `Run` 路径永远只形成单包批——批量能力形同虚设。`collectEgress` 用非阻塞
 接收把已经排队的包合并，空闲链路不会被延迟。
+
+## 14. P67 补充：conntrack、NAT44 与新增丢弃原因
+
+**现在能直接用 `nat:` 配置做 SNAT/DNAT 了吗？**
+能。启动数据面时 CLI 总是按 `conntrack:` 构造真实表；`nat.enabled: true` 时
+再构造 NAT44 并注入 `forward.Engine`。`snat[]` 按“出接口 + 源前缀”匹配，
+`to` 留空用出接口首个 IPv4 地址；`dnat[]` 按“入接口 + proto + dest”匹配，
+`enabled: true` 才生效。`port_map`（`-L/-R`）仍未接入。
+
+**为什么刚发的第一条 UDP 流没被转换？**
+检查 `nat.enabled` 是否为 `true`、`snat[].iface` 是否等于路由选中的出接口、
+`snat[].source` 是否包含内部源地址、`port_min..port_max` 是否还有空闲端口。
+端口耗尽时该包会被记 `nat_exhausted` 并计入 `nat.PortExhausted`。若 `to`
+留空，出接口在 `ifaces[].addrs` 中必须有 IPv4 地址，否则同样 `nat_exhausted`。
+
+**NAT 端口什么时候释放？**
+conntrack 表项的 `OnDelete` 挂的是 `nat.Release`：`GC` 超时、容量淘汰、
+显式删除与进程停止时的 `ct.Close()` 都会释放端口。UDP/ICMP 默认 30s 无包过期；
+TCP 按状态 10s–120s、assured established 用 `established_timeout`（默认 120h）。
+可用 `-stats-json` 观察 `conntrack.entries`/`gc_deleted`/`nat.snat_allocs`/
+`port_exhausted`。
+
+**`ct_invalid` 和 `malformed` 有什么区别？**
+`ct_invalid` 是 TCP 状态机拒绝（如 `tcp_loose: false` 时无 SYN 的纯 ACK、
+SYN+FIN、SYN+RST 或空 flags），在分配端口/建表前就丢弃；`malformed` 是后续
+NAT 重写或报文结构错误。两者都不会留下半成品表项或占用的端口。
+
+**`tcp_loose: false` 会丢正常流量吗？**
+只丢弃没有经过 SYN 握手的“中途进入”TCP 包。正常三次握手（SYN → SYN-ACK →
+ACK）可通过并进入 established。中间盒丢包/非对称路由场景需要允许中途包时，
+把 `tcp_loose: true`（默认）即可。
+
+**`hairpin: true` 做什么？**
+允许内部客户端从非发布接口访问 `dnat[]` 的发布地址（例如内网主机访问公网
+IP）；回程仍由 `snat[]` 决定源地址，reply 会还原为发布地址与端口。关闭时
+DNAT 规则的 `iface` 必须等于入接口。
+
+**ICMP ping 经过 SNAT 后 ID 为什么变了？**
+NAT44 把 echo request 的 identifier 当作“端口”从 `port_min..port_max` 分配，
+从而让同一外部地址后的多台内部主机拥有不同映射；reply 会还原为原始 ID，
+ICMP 校验和同步重算。ICMPv4 校验和没有零值特例；IPv4 UDP 的零校验和保持为 0。

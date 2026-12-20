@@ -219,3 +219,24 @@ P66 不改任何既有 trace 事件名或字段。出口 owner 的批量合并�
 `-stats-json` 不写 trace：快照直接写到 stdout 的 JSON 行，位于
 `dataplane.stop` 之前。启用该标志不改变 `dataplane.start`/`iface.open`/
 `queue.attach`/`dataplane.stop`/`trace.stop` 的顺序或字段。
+
+## P67 补充：conntrack/NAT 路径的 `forward.drop` 原因
+
+P67 不新增 trace 事件名，也不改既有事件字段。conntrack 与 NAT44 接入后，
+`forward.drop` 的 `reason` 取值新增两种（仍为 `ifindex` 与 `bytes` 两个字段）：
+
+- `ct_invalid`（`forward.DropCTInvalid`）：TCP 状态机拒绝的新流/包。新流在
+  任何 NAT 端口分配或表插入之前被拒；已有流的非法包也不会被改写或转发。
+- `nat_exhausted`（`forward.DropNATExhausted`）：SNAT 无可用地址/端口（含
+  `to` 留空且出接口没有 IPv4 地址、端口范围耗尽、ICMP echo identifier 耗尽）。
+  失败的新流不会插入 conntrack，也不会占用端口。
+
+既有 `ttl`、`no_route`、`malformed`、`ct_limit` 继续复用，顺序为：新流
+`ct_invalid` → `ttl` → `no_route` → `nat_exhausted`/`malformed`/`ct_limit`；
+已有流先 `ct_invalid` 再做 NAT 重写（失败 `malformed`/`nat_exhausted`）。
+
+`forward.drop` 不记录 conntrack/NAT 的逐流明细：`nat.rewrites`/`snat_allocs`/
+`port_exhausted` 与 conntrack 的 `inserts`/`evictions`/`gc_deleted`/`lookup_hit`/
+`lookup_miss`/`invalid`/`create_failed` 只通过 `-stats-json` 的
+`conntrack`/`nat` 段暴露（字段名不变，见 `docs/api-contract.md` §16/§17）。
+conntrack GC 本身不写 trace 事件。

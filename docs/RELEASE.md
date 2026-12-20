@@ -361,3 +361,34 @@ CLI 侧新增 `-stats-json`：`runDataplane` 现在创建唯一 `stats.Collector
 `conntrack`/`nat`/portmap/tuncake/gVisor stub 边界不变。详见
 [CONFIG.md](CONFIG.md) §13、[api-contract.md](api-contract.md) §16 与
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §17。
+
+## 14. P67 conntrack/NAT44 能力补充
+
+P67 把 `internal/conntrack` 与 `internal/nat` 从 stub 落地并接入数据面：
+
+- `conntrack.Table`：分片双向 key 表、原子热路径计数、TCP 状态机（loose/
+  liberal、assured、established 超时）、按协议/状态超时 GC、容量满淘汰最旧
+  表项、`OnDelete` 回调与 `Close` 幂等清理。默认值沿用配置文档（65536/256/
+  1s/120h）。
+- `nat.NAT`：NAT44 SNAT/DNAT，endpoint-dependent/independent 映射复用、
+  首选端口 + 确定哈希探测分配、端口耗尽统计、`InterfaceAddrs` 回退、
+  hairpin DNAT、ICMPv4 echo identifier 重映射，以及 TCP/UDP/ICMP 校验和重算
+  （IPv4 UDP 零校验和保持）。`Release` 幂等并挂为 conntrack `OnDelete`。
+- `forward.Engine`：已有流按方向更新并重写；新流先校验 TCP 状态机，再
+  “DNAT → 路由 → SNAT → 建表”；新增 `ct_invalid`/`nat_exhausted` 丢弃原因，
+  TTL/无路由/失败路径不残留表项或端口；`Run` 按 `gc_interval` 用注入时钟跑
+  GC。CLI 总是构造 conntrack、仅在 `nat.enabled` 时构造 NAT，非法 NAT 配置在
+  打开设备前 `stage=nat` 退出 1，停止时 `ct.Close()` 释放全部 NAT 端口。
+- 新增测试：`internal/conntrack/conntrack_test.go`、`internal/nat/nat_test.go`、
+  `internal/forward/p67_nat_test.go`、`cmd/fwdstack/p67_nat_daemon_test.go`，
+  并更新 `internal/contracts/runtime_adapters_contract_test.go` 中
+  `TestContractConfigConntrackNATBoundary` 为真实行为断言。新增 8 项基准见
+  `docs/benchmarks.md` §63（conntrack 查表/更新/建删、NAT SNAT/改写/新流决策、
+  forward conntrack+SNAT 整包）。
+- 未改动边界：`internal/config` 字段/默认值/校验、`internal/portmap`、
+  `internal/queue/tuncake`、`internal/tcpterm/gvisor`、`TCPTracker` stub 与
+  `tunio` 后端保持原样；IPv6 不做 NAT66。默认 `nat.enabled: false` 时行为与
+  P66 一致。
+
+详见 [CONFIG.md](CONFIG.md) §14、[api-contract.md](api-contract.md) §17、
+[DESIGN.md](DESIGN.md) 附录 I 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §18。

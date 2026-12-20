@@ -440,3 +440,59 @@ fwdstack -config /etc/fwdstack/fwdstack.yaml -run-for 300s -stats-json \
 - `queues.<id>.reason` 在从未丢弃时为 `null`；把它当对象遍历前需判空。
 - 批量写只在 `BatchSize()>1` 的后端生效；当前 Linux/Wintun/Android 均为 1，
   因此升级本身不改变每包一次 `Write` 的部署行为，也不会改变时延预算。
+
+## 14. P67 部署补充：启用 conntrack/NAT44 与容量/排障
+
+> 追加节：接续 §13，不改既有 §1–§13。§6 描述的“NAT/端口映射尚未接入”是
+> 之前的状态；P67 起 `conntrack:`/`nat:` 配置会真实生效，`port_map` 仍未接入。
+
+启用 SNAT/DNAT 的最小配置片段（完整示例见 `examples/fwdstack.yaml`）：
+
+```yaml
+ifaces:
+  - name: tun0
+    addrs: [10.0.0.1/24]
+    forward: true
+  - name: tun1
+    addrs: [203.0.113.1/24]
+    forward: true
+routes:
+  - {dst: 10.0.0.0/24, iface: tun0}
+  - {dst: 0.0.0.0/0, iface: tun1}
+conntrack:
+  max_entries: 65536
+  gc_interval: 1s
+  tcp_loose: true
+  established_timeout: 120h
+nat:
+  enabled: true
+  mode: endpoint-dependent
+  port_min: 1024
+  port_max: 65535
+  snat:
+    - {iface: tun1, source: 10.0.0.0/24, to: 203.0.113.1}
+  dnat:
+    - {iface: tun1, proto: tcp, dest: 203.0.113.1:8080, to: 10.0.0.2:80, enabled: true}
+```
+
+部署检查：
+
+- 启动前先 `fwdstack -config <file> -check-config`；NAT 配置非法（mode/source/
+  to/proto/dest）时守护进程在打开任何 TUN 前以退出码 1、`stage=nat` 失败，
+  不会留下半开的设备或端口映射。
+- 端口范围按并发映射数规划：每个 TCP/UDP 新流与每个 ICMPv4 echo 流占用
+  `port_min..port_max` 的一个端口；范围耗尽时新流被丢并记 `nat_exhausted`，
+  观察 `-stats-json` 的 `nat.port_exhausted`/`snat_failures`。端口释放依赖
+  conntrack 表项的 GC/淘汰/关闭；UDP 默认 30s 空闲过期，TCP established 默认
+  120h（`established_timeout`），不要为了省端口把它设得过短。
+- 内存按 `conntrack.max_entries` 规划；表满会淘汰最旧表项（`evictions` 增长），
+  被淘汰表项的 NAT 端口同步释放。`buckets` 为分片数（向上取 2 的幂，上限
+  4096），高并发场景建议按 CPU/连接量调整。
+- 新流第一包 TTL<=1 或无路由时不会建表/占端口（`ttl`/`no_route`）。开启
+  `-stats-json` 可在停止时核对 `conntrack.inserts`、`lookup_hit`、`entries`
+  （正常停止后为 0）、`nat.snat_allocs`、`rewrites`。
+- DNAT 在路由查找前生效，所以被发布到内部的 `to` 地址必须能由路由表命中
+  （通常指向内网接口或直连网段）。内网主机访问发布地址需要 `nat.hairpin: true`，
+  且仍需有匹配的 `snat[]` 规则决定回程源。
+- NAT 只处理 IPv4；IPv6 继续透传/分片重组，不做 NAT66。`port_map`（`-L/-R`）
+  仍未接入，不要用它承载生产映射。

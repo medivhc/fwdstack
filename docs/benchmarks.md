@@ -5776,3 +5776,77 @@ allocs/op 与 ns/op 才是本节可复现的量。
   门禁；复跑先确认 allocs/op 仍为 97/128、ns/op 仍在 11 µs 与 16 µs 量级，
   且两项的 `BacklogPackets==0`、`pool.Outstanding()==0`、`Write` 调用数断言
   成立。
+
+## 63. P67 conntrack 表查询/更新、NAT44 SNAT/DNAT 改写与 forward conntrack+SNAT 基准（2026-12-21）
+
+> 追加节：接续现有最大节号 §62，不改既有 §1–§62。P67 把 `internal/conntrack`
+> 与 `internal/nat` 从 stub 落地为真实表/NAT44 并接入 `forward.Engine`；本节测
+> 新热路径的绝对成本，不构成门禁。此前没有 conntrack/NAT 的基准数字，因此本节
+> 只有单轮 5 样本，不做跨轮对比。
+
+### 63.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkTableLookupHit`（`internal/conntrack`） | 表内预置 1 条 TCP 流（`10.0.0.2:40000 -> 198.51.100.20:443`），循环调用 `Lookup(KeyOrig)` 并断言命中且返回同一 `*Entry`；覆盖一取一放分片 `RWMutex` 读锁与 map 查询，不含 `Update` |
+| `BenchmarkTableUpdateUDP`（`internal/conntrack`） | 表内预置 1 条 UDP 流，循环 `Update(e, DirOrig, L4Info{Bytes:78}, now)` 并断言 `Accept`；覆盖 `LastSeen`/包/字节原子计数、全局/per-proto 原子计数与每 entry `mu` 的状态/超时更新 |
+| `BenchmarkTableCreateDelete`（`internal/conntrack`） | `MaxEntries=1024`，`now` 递增；循环对同一条预构造 entry 执行 `Create`（写两个方向 key、表锁、计数）后立即 `Delete`（移除两 key、计数、OnDelete 为空）并断言无错 |
+| `BenchmarkNATApplySNATRelease`（`internal/nat`） | SNAT 规则 `10.0.0.0/24 -> 203.0.113.1`、端口范围 `1024..65535`；同一条预构造 UDP entry 每轮 `ApplySNAT`（首选端口 40000 空闲即命中）后 `Release`，断言 `SrcXlate==203.0.113.1:40000` |
+| `BenchmarkNATRewriteForwardUDP`（`internal/nat`） | 已 SNAT 的 UDP entry + IPv4/UDP 缓冲（`testutil.BuildIPv4UDP`，payload `bench`）；循环 `RewriteForward`（改源地址/源端口、重算 IPv4 头校验和与 UDP 校验和），计时后断言源地址与 UDP 校验和为 0 |
+| `BenchmarkNATRewriteReplyUDP`（`internal/nat`） | 同一 entry 的 reply 方向：循环 `RewriteReply` 还原目的地址/端口并重算校验和，计时后断言目的地址 |
+| `BenchmarkNATNewFlowDecide`（`internal/nat`） | 同时配置一条不匹配的 TCP DNAT 规则与匹配的 SNAT 规则；同一条预构造 TCP entry 每轮先 `ApplyDNAT`（断言未命中）再 `ApplySNAT` + `Release`，覆盖新流规则扫描与端口分配 |
+| `BenchmarkForwardIngestUDPConntrackNAT`（`internal/forward`） | `virtual clock`、`route`、`pkt.Pool(65535)`、`conntrack.Table(1024)`、`nat.NAT`（SNAT `10.0.0.0/24 -> 203.0.113.1`）与两个 `benchSinkDevice` 接口；预先 `Ingest` 一个 UDP 包建立流，计时循环内每轮取池缓冲、拷贝同模板（`10.0.0.2:40000 -> 198.51.100.20:53`，64 B payload）、`Ingest(0,...,now)` 并断言 `VerdictForward`；覆盖路由查找、conntrack 查表/更新、SNAT forward 路径重写/校验和、TTL 递减与同步 `Write` 到 sink |
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/conntrack ./internal/nat ./internal/forward \
+  -run '^$' -bench 'Benchmark(TableLookupHit|TableUpdateUDP|TableCreateDelete|NATApplySNATRelease|NATRewriteForwardUDP|NATRewriteReplyUDP|NATNewFlowDecide|ForwardIngestUDPConntrackNAT)$' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19，采集时
+`load average` 约 3.8）上进行，基准与重负载测试分开执行；共 8 项 × 5 样本。
+
+### 63.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkTableLookupHit` | **85.70 ns/op** | 83.18–89.37 | 0 | 0 |
+| `BenchmarkTableUpdateUDP` | **52.63 ns/op** | 49.23–52.99 | 0 | 0 |
+| `BenchmarkTableCreateDelete` | **663.1 ns/op** | 637.8–671.5 | 0 | 0 |
+| `BenchmarkNATApplySNATRelease` | **527.9 ns/op** | 466.5–537.9 | 136 | 2 |
+| `BenchmarkNATRewriteForwardUDP` | **61.68 ns/op** | 60.89–64.66 | 0 | 0 |
+| `BenchmarkNATRewriteReplyUDP` | **63.22 ns/op** | 63.10–63.54 | 0 | 0 |
+| `BenchmarkNATNewFlowDecide` | **489.1 ns/op** | 409.6–492.7 | 112 | 1 |
+| `BenchmarkForwardIngestUDPConntrackNAT` | **667.3 ns/op** | 664.0–680.5 | 128 | 3 |
+
+量级判读：
+
+- 已有流的 conntrack 查表 + 更新合计约 **0.14 µs**、0 分配；新建/删除一条流
+  约 **0.66 µs**、0 分配（预构造 entry，不含调用方 `&Entry{}` 分配）。
+- NAT 热路径改写（IPv4 头 + TCP/UDP 校验和重算）约 **62 ns**、0 分配；新流
+  `ApplySNAT` + `Release` 约 **0.53 µs**、2 次分配（`mapping` 与 `byEntry`
+  映射项）；`NATNewFlowDecide` 的 1 次分配同源，112 B 来自 `mapping`。
+- 经 `forward.Engine.Ingest` 的整包路径约 **0.67 µs/op**、128 B/3 allocs；
+  上表前两行的 conntrack 查表/更新与两项 NAT 改写均为 0 分配，整包路径的
+  128 B/3 allocs 来自基准每轮取池缓冲/拷贝模板与同步 `emitEgress` 写出路径，
+  没有对应的 conntrack/NAT 改写分配。
+
+### 63.3 边界
+
+- 所有数据面数字为 `GOMAXPROCS=1` 绑定单核下的单流吞吐成本，不含多核竞争、
+  真实 TUN `read(2)`/`write(2)`、系统调用或网卡；`Lookup` 的跨核争用与
+  `ApplySNAT` 的全局分配锁在并发测试
+  （`TestConcurrentCreateLookupUpdateDeleteGCDoesNotRace`、
+  `TestConcurrentSNATAllocateRelease`）中只验证正确性，不由本节给出扩展性承诺。
+- `BenchmarkTableLookupHit`/`UpdateUDP` 复用同一 entry/同一流，未测
+  `MaxEntries` 满时的淘汰扫描成本；`BenchmarkTableCreateDelete` 复用同一
+  `*Entry`，不含新 entry 对象分配。容量淘汰、GC 与 `OnDelete` 语义由单元测试
+  固定。
+- `BenchmarkNATApplySNATRelease` 命中首选端口 40000；端口冲突时
+  `allocPortLocked` 的确定哈希探测在 `TestSNATEndpointIndependentAndExhaustion`
+  与端口耗尽测试覆盖，未单独计时。
+- `BenchmarkForwardIngestUDPConntrackNAT` 走同步 `Ingest`（未启动 `Run`），
+  因此没有出口 owner 队列/批处理成本；与 P66 §62 的批量基准不可直接相加。
+- 复跑先确认八项均 PASS、conntrack 三项与两项 UDP 改写 0 allocs/op、
+  `ApplySNATRelease` 2 allocs/op、`ForwardIngestUDPConntrackNAT` 3 allocs/op，
+  且 ns 量级与上表一致（共享机波动 >10% 时按 uptime/负载排查后再看）。

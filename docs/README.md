@@ -186,3 +186,14 @@ P66 让 `forward.Engine` 的出口 owner 真正使用批量能力：队列实现
 见 [CONFIG.md](CONFIG.md) §13、[api-contract.md](api-contract.md) §16、
 [DESIGN.md](DESIGN.md) 附录 H、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §17、
 [benchmarks.md](benchmarks.md) §62。
+
+## 13. P67 增补
+
+P67 落地真实 `conntrack.Table`（分片双向 key 表、TCP 状态机/超时、GC、容量
+淘汰、`OnDelete`）与 NAT44（SNAT/DNAT、endpoint 模式、端口分配/耗尽、hairpin、
+ICMP echo ID 重映射、校验和重写），并接入 `forward.Engine` 与 CLI 数据面
+（`stage=nat` 启动前校验、`Run` GC、新增 `ct_invalid`/`nat_exhausted` 丢弃
+原因、`-stats-json` 真实 conntrack/NAT 计数）。见
+[CONFIG.md](CONFIG.md) §14、[api-contract.md](api-contract.md) §17、
+[DESIGN.md](DESIGN.md) 附录 I、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §18、
+[benchmarks.md](benchmarks.md) §63。

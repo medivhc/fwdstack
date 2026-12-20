@@ -89,3 +89,38 @@ stub，一次性实现会同时改动多个高风险包，无法在本阶段给�
 - 没有日志级别落地，也没有磁盘满/背压降级策略。
 - `conntrack`/`nat`/portmap/tun-cake/gVisor adapter 仍是 stub，因此
   `conntrack`/`nat` 快照段在真实部署中仍为结构性零值。
+
+## 7. P67 回填：conntrack 与 NAT44 缺口状态（2026-12-21）
+
+§2 矩阵与 §5/§6 把“连接跟踪与 TCP 状态表”“NAT44（SNAT/DNAT）”列为 stub，
+§6 结尾仍写 `conntrack`/`nat` 是 stub、快照段为结构性零值。这些是历史状态；
+本节只追加现状，不改写 §1–§6 的既有结论。
+
+已回填：
+
+- `internal/conntrack` 不再是 stub：实现分片双向 key 表、原子热路径计数、
+  TCP 状态机与超时、按协议/状态 GC、容量满淘汰最旧表项、`OnDelete` 与
+  `Close` 清理，并带并发 `-race` 测试与 3 项基准。
+- `internal/nat` 不再是 stub：实现 NAT44 SNAT/DNAT、endpoint-dependent/
+  independent 映射、首选端口 + 哈希探测、端口耗尽统计、`InterfaceAddrs`
+  回退、hairpin DNAT、ICMPv4 echo identifier 重映射与 TCP/UDP/ICMP 校验和
+  重算，并带并发 `-race` 测试与 4 项基准。
+- `forward.Engine` 已接入二者：按方向更新/重写已有流；新流先校验 TCP 状态机
+  再按“DNAT → 路由 → SNAT → 建表”；`Run` 按 `gc_interval` 跑 GC；新增
+  `ct_invalid`/`nat_exhausted` 丢弃原因；失败/TTL/无路由路径不残留表项或端口。
+- CLI `runDataplane` 总是按 `conntrack:` 构造表、仅在 `nat.enabled` 时构造 NAT
+  并挂 `OnDelete = nat.Release`，停止时 `ct.Close()` 释放端口；非法 NAT 配置在
+  打开设备前 `stage=nat` 退出 1。
+- `-stats-json` 的 `conntrack`/`nat` 段现在反映真实表/分配器计数，不再是结构性
+  零值（退出时 `entries` 因 `ct.Close()` 归零，累计插入/命中/分配/改写保留）。
+
+仍未回填：
+
+- `internal/portmap`（`-L/-R` 端口映射）、`internal/queue/tuncake` 与
+  `internal/tcpterm/gvisor` adapter 仍是 stub；`port_map:` 配置可校验但不生效。
+- 没有常驻指标端点（HTTP `/metrics`、`/debug/fwdstats`）或 `fwdstack stats`
+  子命令；`-stats-json` 仍只在进程停止时输出一次。
+- NAT 只做 IPv4，不做 NAT66/NAT64；没有 NAT 端口块持久化/重启保留，也没有
+  应用层网关（ALG，如 FTP/SIP 载荷改写）。IP 分片会先由 `forward` 的重组路径
+  合并为完整报文再进入 conntrack/NAT，NAT 本身不逐分片改写。
+- 没有多核扩展性/真实 TUN + NAT 吞吐压测数字；§6 的基准是单核单流成本。

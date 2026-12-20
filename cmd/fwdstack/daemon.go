@@ -22,9 +22,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/medivhc/fwdstack/internal/clock"
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/conntrack"
 	"github.com/medivhc/fwdstack/internal/forward"
 	"github.com/medivhc/fwdstack/internal/icmp"
+	"github.com/medivhc/fwdstack/internal/nat"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
 	"github.com/medivhc/fwdstack/internal/queue"
@@ -173,6 +176,8 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}
 	var (
 		engine        *forward.Engine
+		ct            conntrack.Table
+		natT          *nat.NAT
 		udpMux        udp.Mux
 		echoWG        sync.WaitGroup
 		createdQueues []queue.Discipline
@@ -197,6 +202,9 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = engine.Close(closeCtx)
 			cancel()
+		}
+		if ct != nil {
+			ct.Close()
 		}
 		// Interface queues are normally closed by Engine.Close; close the
 		// remaining (or partially attached) queues idempotently so startup
@@ -323,6 +331,29 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		}
 	}
 
+	// Connection tracking and NAT44 are real data-plane components now. Build
+	// them before opening devices so malformed rule addresses fail startup
+	// without touching host links; NAT ports are released through the
+	// conntrack OnDelete callback on GC, eviction and shutdown.
+	clk := clock.NewSystemClock()
+	ctCfg := conntrack.Config{
+		MaxEntries:         cfg.Conntrack.MaxEntries,
+		Buckets:            cfg.Conntrack.Buckets,
+		GCInterval:         cfg.Conntrack.GCInterval,
+		TCPLoose:           cfg.Conntrack.TCPLoose,
+		TCPLiberal:         cfg.Conntrack.TCPLiberal,
+		EstablishedTimeout: cfg.Conntrack.EstablishedTimeout,
+	}
+	if cfg.NAT.Enabled {
+		natCfg, nerr := natConfigFromConfig(cfg, indexByName)
+		if nerr != nil {
+			return fail("nat", nerr)
+		}
+		natT = nat.New(natCfg, clk)
+		ctCfg.OnDelete = natT.Release
+	}
+	ct = conntrack.New(ctCfg, clk)
+
 	for i, iface := range cfg.Ifaces {
 		mtu := iface.MTU
 		if mtu == 0 {
@@ -355,12 +386,15 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}, daemonICMPTx{engine: func() *forward.Engine { return enginePtr }})
 	var err error
 	engine, err = forward.New(cfg, forward.Dependencies{
-		Pool:   pool,
-		Routes: routes,
-		UDP:    udpMux,
-		ICMP:   icmpHandler,
-		Trace:  tr,
-		Stats:  collector,
+		Clock:     clk,
+		Pool:      pool,
+		Conntrack: ct,
+		NAT:       natT,
+		Routes:    routes,
+		UDP:       udpMux,
+		ICMP:      icmpHandler,
+		Trace:     tr,
+		Stats:     collector,
 	})
 	if err != nil {
 		return fail("engine", fmt.Errorf("create forwarding engine: %w", err))
@@ -452,6 +486,89 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}
 
 	return stop(reason, level)
+}
+
+// natConfigFromConfig maps validated config NAT settings onto nat.Config.
+// Interface addresses resolve SNAT rules whose To address is omitted.
+func natConfigFromConfig(cfg config.Config, idx map[string]int) (nat.Config, error) {
+	mode := nat.MappingEndpointDependent
+	modeName := strings.ToLower(strings.TrimSpace(cfg.NAT.Mode))
+	if modeName == "" {
+		modeName = "endpoint-dependent"
+	}
+	switch modeName {
+	case "endpoint-dependent":
+	case "endpoint-independent":
+		mode = nat.MappingEndpointIndependent
+	default:
+		return nat.Config{}, fmt.Errorf("nat.mode: unsupported mode %q", cfg.NAT.Mode)
+	}
+	out := nat.Config{
+		Enabled:        cfg.NAT.Enabled,
+		Mode:           mode,
+		PortMin:        cfg.NAT.PortMin,
+		PortMax:        cfg.NAT.PortMax,
+		Hairpin:        cfg.NAT.Hairpin,
+		InterfaceAddrs: make(map[int]netip.Addr, len(cfg.Ifaces)),
+	}
+	for i, rule := range cfg.NAT.SNAT {
+		src, err := netip.ParsePrefix(strings.TrimSpace(rule.Source))
+		if err != nil {
+			return nat.Config{}, fmt.Errorf("nat.snat[%d].source %q: %w", i, rule.Source, err)
+		}
+		r := nat.SNATRule{OutIf: idx[rule.Iface], Source: src}
+		if strings.TrimSpace(rule.To) != "" {
+			to, err := netip.ParseAddr(strings.TrimSpace(rule.To))
+			if err != nil {
+				return nat.Config{}, fmt.Errorf("nat.snat[%d].to %q: %w", i, rule.To, err)
+			}
+			r.To = to
+		}
+		out.SNAT = append(out.SNAT, r)
+	}
+	for i, rule := range cfg.NAT.DNAT {
+		var proto uint8
+		protoName := strings.ToLower(strings.TrimSpace(rule.Proto))
+		if protoName == "" {
+			protoName = "tcp"
+		}
+		switch protoName {
+		case "tcp":
+			proto = 6
+		case "udp":
+			proto = 17
+		default:
+			return nat.Config{}, fmt.Errorf("nat.dnat[%d].proto %q: unsupported protocol", i, rule.Proto)
+		}
+		dest, err := netip.ParseAddrPort(strings.TrimSpace(rule.Dest))
+		if err != nil {
+			return nat.Config{}, fmt.Errorf("nat.dnat[%d].dest %q: %w", i, rule.Dest, err)
+		}
+		to, err := netip.ParseAddrPort(strings.TrimSpace(rule.To))
+		if err != nil {
+			return nat.Config{}, fmt.Errorf("nat.dnat[%d].to %q: %w", i, rule.To, err)
+		}
+		out.DNAT = append(out.DNAT, nat.DNATRule{
+			InIf:    idx[rule.Iface],
+			Proto:   proto,
+			Dest:    dest,
+			To:      to,
+			Enabled: rule.Enable,
+		})
+	}
+	for i, iface := range cfg.Ifaces {
+		for _, raw := range iface.Addrs {
+			p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+			if err != nil {
+				continue
+			}
+			if a := p.Addr().Unmap(); a.Is4() {
+				out.InterfaceAddrs[i] = a
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // writeStatsJSON writes one JSON snapshot line of the runtime counters. A nil

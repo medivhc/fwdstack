@@ -1900,3 +1900,50 @@ git diff --check
 `-race`、`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。本轮不改
 `internal/queue` 各队列实现、`internal/config` 生产代码或 `tunio` 后端；
 `conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
+
+## 18. P67 续记：conntrack 分片表、NAT44 SNAT/DNAT/回绕与 forward/CLI 接通（2026-12-21）
+
+> 追加节：不改既有 §1–§17 与既有 §3.x 编号。分支 `p67-next`，基于
+> `origin/main@258ea1d`（已含 P66 §17）。§3.21/§3.32 与 §17 末尾记录
+> `conntrack`/`nat` 仍是 stub、`forward` 只做无状态转发、CLI 不构造二者；
+> 本轮把两包落地为真实实现并接入 `forward.Engine` 与 `cmd/fwdstack`，修改
+> 现有契约测试 `TestContractConfigConntrackNATBoundary`（原
+> `...StayExplicitStubs`）只断言真实表/NAT44 行为，TCPTracker/gVisor/portmap
+> 等其余 stub 断言保持原样。`port_map`（`internal/portmap`）、`queue/tuncake`、
+> gVisor adapter 仍为 stub，不在本轮范围。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `conntrack.Table`（`internal/conntrack/conntrack.go`） | 双向 key 分片表：`Lookup` 取一取一放分片 `RWMutex` 读锁，`LastSeen`/`Packets`/`Bytes` 与全部统计为原子量，`Update` 不持表锁；`Create` 串行化、双方向 key 幂等（同 entry 二次 `Create` 返回 nil）、冲突活跃 entry 返回 `ErrExists`、关闭后返回 `ErrClosed`；容量满时按 `LastSeen` 最旧淘汰非 dying 且无 pin 的 entry（`Evictions++`），无法淘汰返回 `ErrLimit`；`Delete`/`GC`/淘汰/`Close` 对每条 entry 恰好调用一次 `OnDelete`（在释放表锁后回调） |
+| 超时与 TCP 状态机（同上） | 默认 `MaxEntries=65536`、`Buckets=256`（向上取 2 的幂，上限 4096）、`GCInterval=1s`、`EstablishedTimeout=120h`（432000s）。默认超时：TCP SYN_SENT 120s、SYN_RECV 60s、未 assured established 300s、assured established=配置值、FIN_WAIT/TIME_WAIT 120s、CLOSE_WAIT 60s、LAST_ACK 30s、CLOSE 10s；UDP/ICMP/ICMPv6 30s；其它 600s。`TCPTracker.Update`：空 flags、SYN+FIN、SYN+RST 为 `DropInvalid`；非 loose 的新流纯 ACK/SYN-ACK 为 `DropInvalid`；SYN→SYN_SENT、SYN-ACK→SYN_RECV、ACK→ESTABLISHED、FIN 按方向进 FIN_WAIT/CLOSE_WAIT、双向 FIN→TIME_WAIT、LAST_ACK ACK/RST→CLOSE、RST→CLOSE；双向均见置 `StatusAssured`，established 用 `EstablishedTimeout`；同状态重复 ACK 计入 `Retrans`（饱和 255）；每次 `Update` 计入 `PerProto[proto].Packets/Bytes`（含被拒绝包） |
+| `nat.NAT`（`internal/nat/nat.go`） | NAT44 规则与分配器：`ApplyDNAT` 匹配 `Enabled && Proto && Dest`，`InIf` 需等于入接口（`Hairpin=true` 时允许任意入接口），不匹配时不计数，目标非法时 `DNATFailures++` 且返回 false；命中记录 `DstXlate`/`StatusDstNAT` 并重算 `KeyOrig`/`KeyReply`，`DNATAllocs++`。`ApplySNAT` 按出接口与源前缀匹配第一条规则，`To` 为空时取 `InterfaceAddrs[outIf]`（无 IPv4 地址则 `SNATFailures++` 并返回 `ErrExhausted`）；`MappingEndpointDependent` 按 `(zone,proto,src,sport,dst,dport)` 区分映射，`EndpointIndependent` 忽略外层 `dst/dport` 复用；同 key 不同外部地址返回 `ErrExhausted`；同 entry 重复 `ApplySNAT` 幂等。端口分配：TCP/UDP 与 ICMPv4 echo（proto 1 且 `SPort!=0`）需要端口，先试首选内部端口（在范围内且空闲），冲突时用内部 tuple 的 FNV-1a 哈希起始位置线性探测；全部占用则 `PortExhausted++`/`SNATFailures++` 返回 `ErrExhausted`。`Release` 幂等、引用计数归零后释放 mapping 与端口，可直接挂 `conntrack.Config.OnDelete` |
+| `nat.RewriteForward`/`RewriteReply`（包级与 `(*NAT)` 方法） | nil entry/buffer/info 返回 `ErrInvalid`；无 `SrcSet`/`DstSet` 或非 IPv4 为 no-op；forward 应用 DNAT（目的地址/端口）再 SNAT（源地址/端口），reply 用 `Orig` 还原（DNAT 还原回 reply 源、SNAT 还原回 reply 目的）；重写 IPv4 地址与非分片 L4 头并重算 IPv4 头校验和、TCP/UDP/ICMP 校验和；IPv4 UDP 零校验和保持为 0；ICMPv4 echo request（type 8）SNAT 改写 identifier 为分配的外部 ID，echo reply（type 0）还原为原始 `Orig.SPort`，并重算 ICMP 校验和；`(*NAT)` 方法在 IPv4 且存在翻译时 `Rewrites++`，包级 helper 不计数 |
+| `TestLookupBidirectionalAndNATKeys` / `TestGCExpiresByProtocolAndState` / `TestCapacityEvictsOldestAndCloseClears` / `TestUpdateTCPStateMachineAndStats` / `TestLookupStatsAndZeroEntryUpdate` / `TestConcurrentCreateLookupUpdateDeleteGCDoesNotRace`（`internal/conntrack/conntrack_test.go`） | 固定双向与 NAT key 查询、UDP/TCP 超时边界（`now-last==timeout` 不删、超 1ns 删）与 `OnDelete` 仅一次、最旧淘汰/Close 清空/Close 后 `Create` 返回 `ErrClosed`、TCP 握手/FIN/双向 FIN/RST/SYN+FIN 拒绝/assured/established timeout/per-proto 包字节、nil entry 与零 tuple、4 写 + 2 读 goroutine 并发 Create/Lookup/Update/Delete/GC/Stats 无竞态/无计数下溢（`-race` 通过） |
+| `TestSNATAllocationReuseAndRelease` / `TestSNATEndpointIndependentAndExhaustion` / `TestDNATForwardReplyRewriteAndChecksums` / `TestSNATUDPAndICMPRewriteChecksums` / `TestRewriteHelpersRejectInvalidAndNoop` / `TestHairpinDNATWithSNATForwardReply` / `TestSNATICMPEchoIDRemapAndDistinctHosts` / `TestConcurrentSNATAllocateRelease`（`internal/nat/nat_test.go`） | 固定 SNAT 分配/复用/释放/端口耗尽与首选后哈希探测、endpoint-dependent vs independent 复用差异、`InterfaceAddrs` 回退、DNAT forward/reply TCP 校验和、UDP/ICMP 校验和与 IPv4 UDP 零校验和保留、nil 参数 `ErrInvalid`/无翻译 no-op/disabled 无分配无计数、hairpin 忽视入接口且 reply 还原发布地址与端口、非 hairpin 入接口不匹配不命中、ICMP echo ID 重映射且在端口范围内区分不同内部主机并写入 `KeyReply` 供 reply 查找、4 goroutine 2000 次并发 SNAT/Release 全部成功且释放后端口可复用（`-race` 通过） |
+| `forward.Engine` 的 conntrack/NAT 管线（`internal/forward/forward.go`） | 仅当 `Dependencies.Conntrack != nil` 时跟踪；`transportTuple` 对 TCP/UDP 取端口，对 ICMPv4/ICMPv6 echo request 把 identifier 放 `SPort`、reply 放 `DPort`，其它 ICMP 与未知协议仅按地址/协议跟踪。已有流按 `KeyOrig`/`KeyReply` 判定方向，`Update` 返回 `DropInvalid` 时记 `DropCTInvalid`（`ct_invalid`）并归还缓冲；随后按方向 `RewriteReply`/`RewriteForward`，错误记 `DropMalformed` 或 `DropNATExhausted`（`nat_exhausted`）。新流先 `Update` 校验（无效包不分配端口、不插入表），TTL<=1 记 `DropTTL` 且不分配；DNAT 在路由查找前应用、用翻译后的目的地址查路由，SNAT 在目标接口确定后、`Create` 前应用（耗尽记 `nat_exhausted`），任一失败/无路由/无目标接口/`Create` 失败（`ct_limit`）都归还缓冲且不残留表项/端口；`Create` 后递减 TTL 再走既有出口 owner。`Run` 在 `Dependencies.Conntrack != nil` 时用 `cfg.Conntrack.GCInterval`（<=0 取 1s）与注入时钟启动 `conntrackGC`，周期调用 `GC(clk.Now())`，context 取消即退出 |
+| `TestIngestConntrackNATForwardReplyAndGC` / `TestForwardConntrackDropInvalidNATExhaustedAndTTL` / `TestRunConntrackGCExpiresFlowAndReleasesNATPort` / `TestIngestConntrackNATTCPSession`（`internal/forward/p67_nat_test.go`） | 固定 UDP SNAT+DNAT 正向与 reply 的地址/端口/校验和/TTL、转发后计数与 GC 删表；TCPLoose=false 下无 SYN 的纯 ACK 被判 `ct_invalid` 且 CT/NAT 均零分配；TTL=1 丢包不建表不分配；单端口范围下第二条流 `nat_exhausted`（`PortExhausted=1`/`SNATFailures=1`/`SNATAllocs=1`/`Entries=1`），删除首条 entry 后端口可复用；`Run` + VirtualClock 推进 31s 触发 GC 经 `OnDelete` 释放 NAT 端口并可重新分配；trace 按序产生 `ct_invalid`/`ttl`/`nat_exhausted` 且全局 drops 为 3；TCP 完整 SYN→SYN-ACK→ACK→RST 会话经 SNAT 双向改写、状态 SYN_SENT→SYN_RECV→ESTABLISHED→CLOSE、assured 与 5 天 established timeout |
+| `TestRunDataplaneNATSNATForwardAndReply` / `TestRunDataplaneNATInvalidConfigFailsBeforeOpen` / `TestNATConfigFromConfigMapsFieldsAndRejectsInvalid`（`cmd/fwdstack/p67_nat_daemon_test.go`） | 固定 CLI `runDataplane` 真实构造 conntrack 并仅在 `nat.enabled` 时构造 `nat.NAT`、把 `nat.Release` 设为 `OnDelete`、关闭时 `ct.Close` 释放全部 NAT 端口；`scriptedDevice` 双接口下 SNAT 正反向包地址/端口/校验和/TTL 正确，SIGTERM 退出 0 且 `OnStats` 快照 `CT{Inserts:1,LookupHit:1,Entries:0}`、`NAT{SNATAllocs:1,Rewrites:2,PortExhausted:0}`；非法 `nat.mode` 在 `OpenDevice` 前以退出码 1、`stage=nat`、stderr 含 `nat.mode: unsupported mode` 失败且不打开设备；`natConfigFromConfig` 映射 mode/port 范围/hairpin/SNAT `To` 空与显式地址/DNAT `proto` 默认 tcp/`enabled`/接口地址，并对非法 mode/source/to/proto/dest 分别在打开设备前报错 |
+| `TestContractConfigConntrackNATBoundary`（`internal/contracts/runtime_adapters_contract_test.go`） | `config.Parse` 归一化 `nat.mode`/`dnat.proto` 大小写与空白后映射到 `conntrack.Config`/`nat.Config`；真实 `conntrack.Table` 完成 Create（幂等）/双方向 Lookup/Update(SYN)/Stats/GC（60s 保留、121s 过期）/Lookup miss/Close 两次；真实 `nat.NAT` 完成 `RewriteForward(nil)`/`RewriteReply(nil)`=`ErrInvalid`、配置派生 DNAT 命中、SNAT 分配到配置端口范围内（动态值）、`KeyReply` 与翻译后 tuple 一致、`Stats{DNATAllocs:1,SNATAllocs:1}` 及 Release；断言 `TCPTracker`/gVisor/portmap 仍为显式 stub 的测试原样保留 |
+| `docs/benchmarks.md` §63（`internal/conntrack/bench_test.go`、`internal/nat/nat_bench_test.go`、`internal/forward/p67_nat_bench_test.go`） | 8 项基准单轮 × 5 样本（`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`）：conntrack Lookup 85.70 ns/0 allocs、UpdateUDP 52.63 ns/0、CreateDelete 663.1 ns/0；NAT ApplySNATRelease 527.9 ns/136 B/2 allocs、RewriteForward 61.68 ns/0、RewriteReply 63.22 ns/0、NewFlowDecide 489.1 ns/112 B/1；forward IngestUDPConntrackNAT 667.3 ns/128 B/3 |
+| 文档与边界 | `docs/CONFIG.md` §14、`docs/api-contract.md` §17、`docs/DESIGN.md` 附录 I、`docs/FAQ.md` §14、`docs/DEPLOYMENT.md` §14、`docs/RELEASE.md` §14、`docs/TRACE.md` P67、`docs/PRODUCT-GAPS.md` §7、`docs/benchmarks.md` §63、CHANGELOG、README、`docs/README.md` 只追加 P67 小节；既有 §1–§17 与旧 stub 历史描述保留。本轮不改 `internal/config` 校验/默认值、`internal/portmap`、`internal/queue`、`internal/tcpterm` 或 `tunio` 后端 |
+
+复验命令：
+
+```sh
+go test ./internal/conntrack ./internal/nat ./internal/forward -count=1
+go test ./internal/contracts -run '^TestContractConfigConntrackNATBoundary$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestRunDataplaneNAT|^TestNATConfigFromConfig' -count=1 -v
+go test -race ./internal/conntrack ./internal/nat ./internal/forward -count=1
+GOMAXPROCS=1 taskset -c 19 go test ./internal/conntrack ./internal/nat ./internal/forward \
+  -run '^$' -bench 'Benchmark(TableLookupHit|TableUpdateUDP|TableCreateDelete|NATApplySNATRelease|NATRewriteForwardUDP|NATRewriteReplyUDP|NATNewFlowDecide|ForwardIngestUDPConntrackNAT)$' \
+  -benchmem -benchtime=1s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./... -count=1 -p 1
+```
+
+本轮新增 6 项 conntrack 单元测试、8 项 NAT 单元测试、4 项 forward 集成测试、
+3 项 CLI/映射测试，更新 1 项契约测试，新增 8 项基准（`docs/benchmarks.md` §63）。
+`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、目标三包 `-race`、全量
+`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿；基准 8 项均为 PASS。

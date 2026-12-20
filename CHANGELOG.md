@@ -5,6 +5,34 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P67 conntrack 与 NAT44 落地并接入 forward/CLI：`internal/conntrack` 实现
+  分片双向 key 表（`Lookup` 单分片读锁、热路径原子计数/`Update` 不持表锁）、
+  TCP 状态机（SYN_SENT/SYN_RECV/ESTABLISHED/FIN_WAIT/CLOSE_WAIT/LAST_ACK/
+  TIME_WAIT/CLOSE、loose/liberal、`StatusAssured`、`EstablishedTimeout`）、
+  按协议/状态超时 `GC`、容量满淘汰最旧表项、`OnDelete` 仅在释放表锁后回调且
+  每条 entry 最多一次、`Close` 幂等与 `ErrClosed`/`ErrExists`/`ErrLimit`。
+  `internal/nat` 实现 NAT44：SNAT 规则按出接口+源前缀匹配、`To` 留空回退
+  接口 IPv4 地址、endpoint-dependent/independent 映射复用、首选端口后确定
+  哈希探测、端口耗尽 `ErrExhausted`/`PortExhausted`/`SNATFailures`、DNAT
+  含 `Hairpin`、幂等 `Release`（可挂 `conntrack.Config.OnDelete`）、TCP/UDP/
+  ICMP 校验和重算且保留 IPv4 UDP 零校验和、ICMPv4 echo identifier 重映射
+  与多主机区分。`forward.Engine` 新增 `Dependencies.Conntrack`/`NAT` 接线：
+  已有流按方向 `Update`（非法 `ct_invalid`）并 `RewriteForward`/`RewriteReply`
+  （耗尽 `nat_exhausted`），新流先校验状态机再 `ApplyDNAT` → 路由 → `ApplySNAT`
+  → `RewriteForward` → `Create`，TTL/无路由/失败路径不建表不占端口；`Run`
+  按 `conntrack.gc_interval` 与注入时钟跑 GC。CLI 总是构造 conntrack、仅
+  `nat.enabled` 时构造 NAT 并设置 `OnDelete = nat.Release`，非法 NAT 配置在
+  打开设备前 `stage=nat` 退出 1，停止时 `ct.Close()`；`-stats-json` 的
+  `conntrack`/`nat` 段反映真实计数。契约测试
+  `TestContractConfigConntrackNATBoundary` 改为断言真实表/NAT 行为。新增
+  `internal/conntrack/conntrack_test.go`、`internal/nat/nat_test.go`、
+  `internal/forward/p67_nat_test.go`、`cmd/fwdstack/p67_nat_daemon_test.go`
+  与 8 项基准（`docs/benchmarks.md` §63）；同步 CHANGELOG、README、
+  docs/README、CONFIG §14、api-contract §17、DESIGN 附录 I、CONTRACT-MATRIX
+  §18、FAQ §14、DEPLOYMENT §14、RELEASE §14、TRACE P67、PRODUCT-GAPS §7。
+  未新增依赖，docs 仅追加不重写既有编号；`port_map`/`tuncake`/gVisor 仍为
+  stub，IPv6 不做 NAT66。
+
 - P66 出口批量路径、写失败归因与运行时统计快照：`forward.Engine` 的出口
   owner 此前无条件逐包 `Queue.Dequeue` + `Device.Write`，`queue.BatchDequeuer`
   与 `tunio.Device.BatchSize()` 均未被使用，`Run` 内设备写失败或短写被 `_ =`

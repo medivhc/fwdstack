@@ -609,3 +609,50 @@ fwdstack -config examples/fwdstack.yaml -run-for 5s -stats-json
 - 该标志不改变任何转发、队列或 trace 行为；不启用时 stdout 完全不变（不含
   `"uptime_ms"`）。它不是常驻指标端点：进程仍按 `-run-for`/信号退出，快照
   只输出一次。
+
+## 14. P67 补充：`conntrack`/`nat` 配置已接入数据面
+
+> 追加节：接续 §13，不改既有 §1–§13。§1/§7 等记录的“`conntrack`/`nat`
+> 未接入”是 P67 之前的状态；P67 起这两节的配置在启动数据面时真实生效，字段名、
+> 默认值与校验规则（§4.3/§4.4）不变。`port_map` 仍未接入。
+
+启用方式与生命周期：
+
+- 启动数据面时 CLI 总是按 `conntrack:` 创建一张真实 `conntrack.Table`：
+  `max_entries`、`buckets`、`gc_interval`、`tcp_loose`、`tcp_liberal`、
+  `established_timeout` 都传入运行时；`Engine.Run` 按 `gc_interval` 周期
+  调用 `GC`，进程停止时 `Close` 清空表项。
+- 仅当 `nat.enabled: true` 时创建 `nat.NAT` 并注入 `forward.Engine`；此时把
+  `nat.Release` 注册为 conntrack 的 `OnDelete`，GC、容量淘汰、删除与关闭都会
+  释放 SNAT 端口并归零统计。`nat.enabled: false`（默认）时即使写了规则也不会
+  分配端口或改写报文，行为与 P66 之前一致。
+- `nat.mode`：`endpoint-dependent`（默认）按内部源/端口 + 外部目的/端口区分
+  SNAT 映射；`endpoint-independent` 复用同一内部映射到不同外部目的。
+- `nat.port_min`/`port_max`：TCP/UDP 与 ICMPv4 echo 的 SNAT 端口/identifier
+  都从该范围分配；先试内部首选端口，冲突时按内部 tuple 的确定哈希探测，范围
+  耗尽时丢包 `nat_exhausted` 并计入 `nat.PortExhausted`/`SNATFailures`。
+- `nat.snat[]`：命中“出接口 + 源前缀”的第一条规则；`to` 留空时用该出接口
+  在 `ifaces[].addrs` 中的首个 IPv4 地址（没有则 `nat_exhausted`）。
+- `nat.dnat[]`：仅对 `enabled: true` 且协议匹配的入站包生效，`iface` 必须等于
+  入接口；`hairpin: true` 时允许内部客户端从其它接口访问已发布地址（仍由
+  `snat[]` 决定回程源地址）。`proto` 省略时按 `tcp`（配置归一化后入库）。
+  DNAT 在路由查找前决定目的地址，因此路由表需指向内部目标所在接口/网段。
+- `nat` 只处理 IPv4；IPv6 报文继续按原地址透传与分片重组，不做 NAT66。
+
+数据面顺序与丢弃原因：
+
+1. 新流先校验 TCP 状态机（`tcp_loose: false` 时无 SYN 的 ACK/SYN-ACK 直接
+   丢弃，不建表、不分配端口，原因 `ct_invalid`）；TTL<=1 记 `ttl`，同样不建表
+   不分配。
+2. 已有流按两个方向 key 命中后更新状态/计数并重写 NAT；新流按“DNAT → 路由
+   查找 → SNAT → 建表”顺序处理。SNAT 失败原因 `nat_exhausted`；表满淘汰最旧
+   表项，无法淘汰时原因 `ct_limit`；重写失败原因 `malformed`。
+3. 成功转发的包由 `forward.drop` 既有记账统计；`-stats-json` 的
+   `conntrack`/`nat` 段现在反映真实表与分配器（不再是结构性零值）。
+4. 非法 NAT 配置（如 `nat.mode: magic`、非法 `snat[].source`/`to`、
+   `dnat[].proto`/`dest`/`to`）在打开任何 TUN 设备前以退出码 1、`stage=nat`
+   失败，不写 `iface.open`。
+
+示例见 `examples/fwdstack.yaml` 的 `conntrack:`/`nat:` 节；验证配置仍只需
+`fwdstack -config examples/fwdstack.yaml -check-config`。运行时可再加
+`-stats-json` 观察 `conntrack`/`nat` 计数。

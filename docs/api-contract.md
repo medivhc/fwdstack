@@ -281,3 +281,47 @@ P63 起 CLI 对 `kind: shaper`/`prio`/`fair` 队列额外接受可选 raw
   泄漏内部结构。
 - 新增丢弃原因 `write_error`（`forward.DropWriteError`）：设备写失败或短写。
   它与 `queue_full` 分开，脚本不应把两者合并。
+
+## 17. P67 数据面补充：conntrack/NAT44 依赖与丢弃原因
+
+> 追加节：不改既有 §1–§16。§16 记录 `conntrack`/`nat` 的 JSON 段此前结构性
+> 为零；P67 起 `forward.Engine` 可通过 `Dependencies.Conntrack` 与
+> `Dependencies.NAT` 使用真实实现，CLI 已按配置注入。
+
+库级接口：
+
+- `conntrack.New(cfg conntrack.Config, clk clock.Clock) conntrack.Table`：
+  `Config` 字段 `MaxEntries`/`Buckets`/`GCInterval`/`TCPLoose`/`TCPLiberal`/
+  `EstablishedTimeout`/`OnDelete`；`Table` 方法 `Lookup`/`Create`/`Update`/
+  `Delete`/`GC`/`Stats`/`Close`。零值/关闭表的语义见 `docs/CONTRACT-MATRIX.md`
+  §18。
+- `nat.New(cfg nat.Config, clk clock.Clock) *nat.NAT`：`Config` 字段
+  `Enabled`/`Mode`/`SNAT`/`DNAT`/`PortMin`/`PortMax`/`Hairpin`/
+  `InterfaceAddrs`；方法 `ApplyDNAT`/`ApplySNAT`/`Release`/`RewriteForward`/
+  `RewriteReply`/`Stats`/`Enabled`。包级 `nat.RewriteForward`/`RewriteReply`
+  保持无状态 helper 语义（nil 参数返回 `nat.ErrInvalid`，无翻译 no-op）。
+- `forward.New(cfg, Dependencies{...})` 新增使用 `Conntrack conntrack.Table`
+  与 `NAT *nat.NAT`：`NAT` 只在 `Conntrack != nil` 时随流应用；若要 SNAT 端口
+  随表项释放，调用方需把 `nat.Release` 挂到 `conntrack.Config.OnDelete`。引擎
+  `Close` 不关闭 conntrack（所有权在调用方/CLI）。
+
+新增 `forward.drop` 原因（`reason` 字段，见 `docs/TRACE.md` P67）：
+
+| 名称 | 常量 | 含义 |
+|---|---|---|
+| `ct_invalid` | `forward.DropCTInvalid` | TCP 状态机拒绝（空 flags/SYN+FIN/SYN+RST/非 loose 的乱序 ACK 等） |
+| `nat_exhausted` | `forward.DropNATExhausted` | SNAT 无可用地址/端口（或 ICMP echo identifier 范围耗尽） |
+
+既有 `ttl`、`malformed`、`ct_limit`、`no_route` 继续复用；新流在 `ttl`/
+`no_route`/`ct_invalid` 路径不分配端口、不插入表项。`ct_limit` 仅当表满且所有
+表项都被 pin 住或标记 dying 时出现（正常容量满会淘汰最旧表项并计入
+`evictions`）。
+
+CLI：
+
+- 非法 NAT 映射在 `OpenDevice` 之前以退出码 1、`stage=nat` 失败，stderr 含
+  具体字段名（如 `nat.mode: unsupported mode "magic"`）。
+- `-stats-json` 中 `conntrack` 与 `nat` 字段名不变（§16），数值来自真实
+  `Table.Stats()`/`NAT.Stats()`；进程停止时 conntrack `Close` 会清空
+  `entries`，因此退出时 `entries` 通常为 0，而 `inserts`/`lookup_hit`/
+  `snat_allocs`/`rewrites` 保留累计值。

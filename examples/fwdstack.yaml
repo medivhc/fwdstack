@@ -7,8 +7,9 @@
 #
 # The data plane lifecycle and basic IPv4/IPv6 forwarding are implemented
 # (trace, routes, configured FIFO egress queues, TUN open/close, egress and
-# signal shutdown); conntrack, NAT and port_map are still not wired into the
-# daemon.
+# signal shutdown). Since P67 the conntrack and NAT44 sections below are wired
+# into the daemon (NAT only when nat.enabled is true); port_map is still not
+# wired into forwarding.
 
 log_level: info
 trace: true
