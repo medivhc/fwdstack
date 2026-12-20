@@ -36,6 +36,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printConfig  bool
 		showVersion  bool
 		platformInfo bool
+		statsJSON    bool
 		runFor       time.Duration
 	)
 	fs.StringVar(&configPath, "config", "", "YAML configuration file")
@@ -43,11 +44,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&printConfig, "print-config", false, "print the effective configuration and exit")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 	fs.BoolVar(&platformInfo, "platform-info", false, "print platform, TUN backend and directory information and exit")
+	fs.BoolVar(&statsJSON, "stats-json", false, "print one JSON snapshot of the runtime counters when the data plane stops")
 	fs.DurationVar(&runFor, "run-for", 0, "run the data-plane lifecycle for this duration, then stop (0 waits for a shutdown signal)")
 	fs.Usage = func() {
 		out := fs.Output()
 		fmt.Fprintln(out, "usage: fwdstack -config <file> [-check-config|-print-config]")
-		fmt.Fprintln(out, "       fwdstack -config <file> [-run-for <duration>]")
+		fmt.Fprintln(out, "       fwdstack -config <file> [-run-for <duration>] [-stats-json]")
 		fmt.Fprintln(out, "       fwdstack -version")
 		fmt.Fprintln(out, "       fwdstack -platform-info")
 		fmt.Fprintln(out)
@@ -63,6 +65,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -check-config")
 		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -print-config > effective.yaml")
 		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -run-for 5s")
+		fmt.Fprintln(out, "  fwdstack -config examples/fwdstack.yaml -run-for 5s -stats-json")
 		fmt.Fprintln(out, "  fwdstack -version")
 		fmt.Fprintln(out, "  fwdstack -platform-info")
 	}
@@ -98,6 +101,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "fwdstack: -run-for is only valid when starting the data plane")
 		return 2
 	}
+	if statsJSON && (checkConfig || printConfig) {
+		fmt.Fprintln(stderr, "fwdstack: -stats-json is only valid when starting the data plane")
+		return 2
+	}
 	if configPath == "" {
 		if checkConfig || printConfig {
 			fmt.Fprintln(stderr, "fwdstack: -config is required with -check-config or -print-config")
@@ -123,7 +130,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	default:
-		return runDataplane(context.Background(), cfg, runFor, stdout, stderr, daemonOptions{})
+		return runDataplane(context.Background(), cfg, runFor, stdout, stderr, daemonOptions{StatsJSON: statsJSON})
 	}
 }
 

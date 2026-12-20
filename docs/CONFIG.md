@@ -584,3 +584,28 @@ queues:
 包不入队也不参与 ECN 标记，放行的包后续可在 `Dequeue` 按 `ecn_threshold` 标记
 CE。`fifo` 的 `drop_interval`（§11）语义不变，内部已改为委托共享
 `queue.DropSampler`。
+
+## 13. P66 补充：`-stats-json` 运行时统计快照
+
+`fwdstack` 新增布尔标志 `-stats-json`（默认 `false`），只在启动数据面时有效：
+
+```sh
+fwdstack -config examples/fwdstack.yaml -run-for 5s -stats-json
+```
+
+语义与校验：
+
+- 与 `-check-config`/`-print-config` 组合时在读取配置前即退出 2，stderr 为
+  `fwdstack: -stats-json is only valid when starting the data plane`，与
+  `-run-for` 的模式边界一致，不被静默忽略。
+- 启用后在 `dataplane.stop` 之前向 stdout 写一行紧凑 JSON 并以 `\n` 结尾，
+  因此 stdout 恰好为“启动行、JSON 行、停止行”三行；诊断仍只写 stderr。
+- JSON 形状与键名见 [api-contract.md](api-contract.md) §16 的 `stats.Report`：
+  `uptime_ms`、`global`、`ifaces`、`queues`、`conntrack`、`nat`、`tcpterm`。
+  `ifaces`/`queues` 以十进制字符串索引为键，没有条目时是 `{}` 而非 `null`。
+- 快照来自数据面真实持有的 `stats.Collector`：CLI 现在在组装引擎前创建它并
+  注入 `forward.Dependencies.Stats`，所以计数与 `forward.drop` 记账同源，不是
+  另行推断的副本。
+- 该标志不改变任何转发、队列或 trace 行为；不启用时 stdout 完全不变（不含
+  `"uptime_ms"`）。它不是常驻指标端点：进程仍按 `-run-for`/信号退出，快照
+  只输出一次。

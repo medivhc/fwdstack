@@ -5,6 +5,29 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P66 出口批量路径、写失败归因与运行时统计快照：`forward.Engine` 的出口
+  owner 此前无条件逐包 `Queue.Dequeue` + `Device.Write`，`queue.BatchDequeuer`
+  与 `tunio.Device.BatchSize()` 均未被使用，`Run` 内设备写失败或短写被 `_ =`
+  丢弃且无任何计数（同步 `Send` 还误记 `queue_full`）；CLI `runDataplane` 也
+  从不构造 `stats.Collector`，`Engine.Snapshot()` 恒为零。现在出口 owner 在
+  队列实现 `BatchDequeuer` 且 `BatchSize()>1` 时用 `DequeueBatch` 取整批并由
+  一次 `Write` 写出（`[][]byte` 视图复用引擎 scratch，上限
+  `maxEgressBatch=32`），`collectEgress` 把 `egressCh` 中已排队包非阻塞合并，
+  `BatchSize()==1` 的后端仍逐包写；新增 `forward.DropWriteError`
+  （`write_error`），只对设备未接受的包计数，同步 `Send` 同步改用该原因。
+  `internal/stats` 新增 `Report`/`Snapshot.Report()`/`Snapshot.JSON()` 稳定
+  JSON 投影（十进制字符串接口键、浮点毫秒延迟、丢弃原因对象、不含
+  `conntrack.PerProto`）；CLI 新增 `-stats-json`（与 `-check-config`/
+  `-print-config` 互斥，组合时退出 2），在 `dataplane.stop` 前输出一行快照，
+  并通过 `daemonOptions.OnStats` 暴露同一 collector。新增
+  `internal/stats/report_test.go`、`internal/forward/p66_egress_batch_test.go`、
+  `internal/contracts/p66_egress_contract_test.go`、
+  `cmd/fwdstack/stats_json_contract_test.go` 与 2 项出口批量基准
+  （`docs/benchmarks.md` §62）；同步 CHANGELOG、README、docs/README、
+  CONFIG §13、api-contract §16、DESIGN 附录 H、CONTRACT-MATRIX §17、FAQ §13、
+  DEPLOYMENT §13、RELEASE §13、TRACE P66。未新增依赖，docs 仅追加不重写
+  既有编号。
+
 - P61 FIFO 阈值 ECN/AQM：`internal/queue/fifo` 的 `fifo` 队列支持可选 raw
   `ecn_threshold` 与 `drop_threshold`（整数 `0..limit`、默认 0 关闭），并将
   ECN 改写逻辑提取为共享 `queue.MarkECN`（`shaper` 的 `markECN` 委托同一

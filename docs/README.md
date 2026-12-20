@@ -174,3 +174,15 @@ P63 把 P62 的 FIFO AQM 采样旋钮推广到 `shaper`/`prio`/`fair`：三类�
 见 [CONFIG.md](CONFIG.md) §12、[DESIGN.md](DESIGN.md) 附录 G、
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15、[benchmarks.md](benchmarks.md)
 §61。
+
+## 12. P66 增补
+
+P66 让 `forward.Engine` 的出口 owner 真正使用批量能力：队列实现
+`queue.BatchDequeuer` 且设备 `BatchSize()>1` 时一次 `DequeueBatch` 由一次
+`Device.Write` 写出，`collectEgress` 合并 `egressCh` 已排队包；`BatchSize()==1`
+的后端仍逐包写。设备写失败/短写新增 `write_error` 丢弃原因（原先 `Run` 内
+静默丢弃、同步 `Send` 误记 `queue_full`）。CLI 新增 `-stats-json`，在停止前
+输出一行稳定 JSON 快照，且 `runDataplane` 现在真的注入 `stats.Collector`。
+见 [CONFIG.md](CONFIG.md) §13、[api-contract.md](api-contract.md) §16、
+[DESIGN.md](DESIGN.md) 附录 H、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §17、
+[benchmarks.md](benchmarks.md) §62。

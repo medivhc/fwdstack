@@ -31,6 +31,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/queue/fifo"
 	"github.com/medivhc/fwdstack/internal/queue/shaper"
 	"github.com/medivhc/fwdstack/internal/route"
+	"github.com/medivhc/fwdstack/internal/stats"
 	"github.com/medivhc/fwdstack/internal/trace"
 	"github.com/medivhc/fwdstack/internal/tunio"
 	"github.com/medivhc/fwdstack/internal/udp"
@@ -45,6 +46,18 @@ type daemonOptions struct {
 	// zero value starts no local endpoints; forwarded UDP still uses the same
 	// engine path and the mux emits udp.mux.open/close lifecycle events.
 	BindUDP []netip.AddrPort
+	// Stats, when non-nil, receives the collector the data plane assembled so
+	// tests and embedders can read snapshots after the run. Nil lets the data
+	// plane create its own collector.
+	Stats **stats.Collector
+	// OnStats, when non-nil, is called synchronously with the assembled
+	// collector before any device is opened. It exists so callers can learn
+	// about the collector without racing the data-plane goroutine.
+	OnStats func(*stats.Collector)
+	// StatsJSON, when true, writes one JSON snapshot of the runtime counters to
+	// stdout just before the stop line. It is the machine-readable counterpart
+	// of the human start/stop lines.
+	StatsJSON bool
 }
 
 type daemonUDPTx struct {
@@ -165,6 +178,16 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		createdQueues []queue.Discipline
 		queuedIfaces  = make(map[int]mountedQueue)
 	)
+	// One collector aggregates interface counters, queue snapshots and (when
+	// configured) conntrack/NAT/tcpterm. It is created before the engine so a
+	// caller can observe the same instance the data plane writes to.
+	collector := stats.NewCollector()
+	if opts.OnStats != nil {
+		opts.OnStats(collector)
+	}
+	if opts.Stats != nil {
+		*opts.Stats = collector
+	}
 	stop := func(reason string, level trace.Level) int {
 		// Close devices first: a blocking TUN read only returns when the
 		// device is closed, which lets the engine's readers retire before
@@ -187,6 +210,12 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			_ = udpMux.Close()
 		}
 		echoWG.Wait()
+		// Emit the machine-readable snapshot before the human stop line so a
+		// script that tails stdout sees JSON immediately followed by the stop
+		// reason, and the JSON line is never the last partial line.
+		if opts.StatsJSON {
+			writeStatsJSON(stdout, stderr, collector)
+		}
 		emit(level, "dataplane.stop",
 			trace.Str("reason", reason),
 			trace.Int("uptime_ms", time.Since(started).Milliseconds()),
@@ -331,6 +360,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		UDP:    udpMux,
 		ICMP:   icmpHandler,
 		Trace:  tr,
+		Stats:  collector,
 	})
 	if err != nil {
 		return fail("engine", fmt.Errorf("create forwarding engine: %w", err))
@@ -422,6 +452,23 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}
 
 	return stop(reason, level)
+}
+
+// writeStatsJSON writes one JSON snapshot line of the runtime counters. A nil
+// collector or an encoding failure is reported on stderr without turning a
+// clean shutdown into a failure, because the data plane already stopped.
+func writeStatsJSON(stdout, stderr io.Writer, collector *stats.Collector) {
+	if collector == nil {
+		return
+	}
+	raw, err := collector.Snapshot().JSON()
+	if err != nil {
+		printError(stderr, fmt.Errorf("stats snapshot: %w", err))
+		return
+	}
+	if _, err := stdout.Write(raw); err != nil {
+		printError(stderr, fmt.Errorf("stats snapshot: %w", err))
+	}
 }
 
 func daemonUDPEcho(ep udp.Endpoint) {

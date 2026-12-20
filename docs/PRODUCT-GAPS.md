@@ -62,3 +62,30 @@ stub，一次性实现会同时改动多个高风险包，无法在本阶段给�
 2. 运行时可观测性：`stats.Collector`、队列统计、指标端点/`fwdstack stats`。
 3. daemon 运维：信号处理、重启、trace 落盘失败降级、systemd unit 与发布产物。
 4. 恢复能力：NAT 端口耗尽、conntrack 表满、队列满、TUN 写失败的端到端契约。
+
+## 6. P66 回填：可观测性缺口的当前状态（2026-12-20）
+
+§2 矩阵把“`stats.Collector/Snapshot` 是 stub；`queue.Stats` 是 stub；没有运行中
+指标端点”列为中高风险，§5 把“运行时可观测性”列为第 2 优先级。这些描述记录的是
+阶段 5 的状态，后续轮次已部分回填；本节只追加现状，不改写 §1–§5 的历史结论。
+
+已回填：
+
+- `stats.Collector`/`Snapshot` 与 `queue.Stats` 早已不是 stub：collector 聚合
+  全局/接口计数器、队列快照（含 `Reason` 深拷贝）以及 conntrack/NAT/tcpterm
+  快照；`forward.Engine.Snapshot()` 转发同一实例。
+- P66 起 CLI `runDataplane` 真的创建并注入 `stats.Collector`。此前虽然
+  collector 可用，但 daemon 从不构造它，`Engine.Snapshot()` 恒为零。
+- P66 新增 `-stats-json`：进程停止前向 stdout 输出一行稳定 JSON
+  （`internal/stats/report.go` 的 `Report`/`JSON`），脚本可解析
+  `uptime_ms`/`global`/`ifaces`/`queues`/`conntrack`/`nat`/`tcpterm`。
+- P66 把设备写失败从“静默丢弃”改为 `write_error` 丢弃原因，使“丢在哪一段”
+  这个问题第一次能把链路故障和队列拥塞分开。
+
+仍未回填：
+
+- 没有常驻指标端点（HTTP `/metrics`、`/debug/fwdstats`）或 `fwdstack stats`
+  子命令；`-stats-json` 只在生命周期结束时输出一次，不能用于运行中采样。
+- 没有日志级别落地，也没有磁盘满/背压降级策略。
+- `conntrack`/`nat`/portmap/tun-cake/gVisor adapter 仍是 stub，因此
+  `conntrack`/`nat` 快照段在真实部署中仍为结构性零值。

@@ -418,3 +418,25 @@ P63 起部署配置中的 `kind: shaper`/`prio`/`fair` 队列可在 `raw` 中追
 严格优先级调度与 `NextDeadline` 定时事件，因此既有时延预算不变。配置示例与
 字段说明见 [CONFIG.md](CONFIG.md) §12，契约测试见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。
+
+## 13. P66 部署补充：`-stats-json` 与写失败告警
+
+P66 起可在启动数据面时追加 `-stats-json`，在进程停止前向 stdout 输出一行
+运行时统计快照：
+
+```sh
+fwdstack -config /etc/fwdstack/fwdstack.yaml -run-for 300s -stats-json \
+  >/var/log/fwdstack/run.out 2>/var/log/fwdstack/run.err
+```
+
+- stdout 变为三行：启动行、一行 JSON、停止行；诊断仍只在 stderr。日志采集器
+  若按行解析，需要把第二行按 JSON 处理（键名见
+  [api-contract.md](api-contract.md) §16）。
+- 该标志与 `-check-config`/`-print-config` 互斥，组合时退出 2 且不读配置；
+  发布脚本做配置校验时应去掉它。
+- 快照里的 `global.drops` 现在能区分 `queue_full`（拥塞）与
+  `write_error`（设备写失败或短写）。若 `write_error` 持续增长，应优先检查
+  TUN 后端、MTU 与链路状态，而不是调大队列。
+- `queues.<id>.reason` 在从未丢弃时为 `null`；把它当对象遍历前需判空。
+- 批量写只在 `BatchSize()>1` 的后端生效；当前 Linux/Wintun/Android 均为 1，
+  因此升级本身不改变每包一次 `Write` 的部署行为，也不会改变时延预算。

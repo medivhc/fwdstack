@@ -2370,3 +2370,58 @@ func (s *DropSampler) Drop() bool              // candidates++; 返回 1, 1+N, .
 令牌桶、`NextDeadline`、`Close` 排空回收，也不改变 `ResultAQMDropped` →
 `forward.DropAQM`/`ErrAQMDropped` 的既有映射。`drop_interval=1` 与 P60/P62
 逐字节等价，因此默认配置无行为变化。
+
+## 附录 H：P66 出口 owner 批量出队/写与运行时统计快照（2026-12-20）
+
+P66 补两处此前只在文档里承诺、代码里没有落地的能力：`tunio.Device` 是批式
+接口且带 `BatchSize()`、`queue.BatchDequeuer` 也已存在，但 `forward.Engine`
+的出口 owner 始终逐包 `Dequeue` + `Write`；CLI 组装引擎时也从不创建
+`stats.Collector`，导致 `Engine.Snapshot()` 恒为零。
+
+出口 owner 的新结构：
+
+```go
+// internal/forward/forward.go
+const maxEgressBatch = 32
+
+type Interface struct {
+    // ...
+    egressBatch   int             // min(Device.BatchSize(), maxEgressBatch)，至少 1
+    egressBuf     []*pkt.Buffer   // 一批出队结果
+    egressIO      [][]byte        // 交给 Device.Write 的视图，复用不分配
+    egressPending []*pkt.Buffer   // 合并 egressCh 已排队包用的 scratch
+}
+```
+
+数据流：
+
+1. 生产者（`emitEgress`、`Send`、`SendUDP`）仍逐包投递到 `egressCh`。
+2. 出口 owner 收到第一个包后用 `collectEgress` 非阻塞地把 `egressCh` 里已经
+   排队的包一并取走，上限为 `egressBatch`。没有这一步，`Run` 路径永远不会
+   形成多包批——每次循环只等到一个包。
+3. 有队列时把这些包逐个 `Enqueue`，然后 `drainQueue`：若队列实现
+   `queue.BatchDequeuer` 且 `egressBatch > 1`，用 `DequeueBatch` 取整批并一次
+   `Write`；否则退回逐包 `Dequeue` + `Write`。
+4. `writeBatch` 用引擎持有的 `egressIO` 组装 `[][]byte`，写出后归还全部缓冲。
+
+写失败归因：
+
+- 新增 `forward.DropWriteError`（`String()` 为 `write_error`）。
+- `Write` 返回错误或短写时，只有设备未接受的包逐个记 `DropWriteError`，因此
+  `写入成功数 + write_error == 出队数` 恒成立。
+- 同步 `Send` 路径原先把写失败记成 `queue_full`，现在同样记 `write_error`，
+  避免“链路坏了”被读成“队列满了”。
+
+为什么默认仍是逐包写：Linux/Wintun/Android 后端当前都返回
+`BatchSize()==1`，`drainQueue` 因此走逐包分支；批量路径是为将来支持一次提交
+多包的后端准备的，并由 `TestEgressBatchSizeOneWritesPerPacket` 这个正向对照
+固定“不能分帧的后端不得合并”。
+
+统计快照：
+
+- `internal/stats/report.go` 新增 `Report`/`Snapshot.Report()`/`Snapshot.JSON()`，
+  把内部聚合形状（`map[int]`、256 项 `conntrack.PerProto`、`time.Duration`）
+  投影成稳定 JSON：十进制字符串键、浮点毫秒、丢弃原因对象、无 `PerProto`。
+- CLI 在组装引擎前创建唯一 `stats.Collector` 并注入
+  `forward.Dependencies.Stats`；`daemonOptions.OnStats` 让测试同步拿到同一实例，
+  `-stats-json` 在 `dataplane.stop` 前输出一行快照。

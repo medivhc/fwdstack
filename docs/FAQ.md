@@ -463,3 +463,35 @@ P63 起支持。三类整形队列的 `raw` 都可设置 `drop_interval`（整�
 `iface.open`/`queue.attach`。`fifo` 的 `drop_interval` 语义不变（内部改为
 委托共享 `queue.DropSampler`）。详见 [CONFIG.md](CONFIG.md) §12 与
 [DESIGN.md](DESIGN.md) 附录 G。
+
+## 13. P66 补充：批量出队、写失败与运行时统计
+
+**为什么 `-stats-json` 只在停止时输出一次？**
+它不是常驻指标端点。`fwdstack` 目前仍是一个按 `-run-for` 或信号退出的进程，
+所以 P66 只提供“生命周期结束时的一行快照”，便于脚本在进程退出前抓到计数。
+常驻 HTTP/`/debug/fwdstats` 仍未实现，需要单独设计。
+
+**快照里的 `ifaces`/`queues` 为什么是对象而不是数组？**
+接口索引不保证连续，数组会强迫消费方补空位。P66 固定用十进制字符串键
+（`"0"`、`"12"`），没有条目时是 `{}`。这也避免了直接 `json.Marshal` 一个
+`map[int]` 得到的非标准形状。
+
+**`write_error` 和 `queue_full` 有什么区别？**
+`queue_full` 表示队列真的满了（`ResultDropped`）；`write_error` 表示设备
+`Write` 报错或只写入了批次的一部分。P66 之前 `Run` 里的写失败被 `_ =` 丢弃、
+完全不计数，同步 `Send` 还把它误记成 `queue_full`，运维会把链路故障当成拥塞。
+现在两者分开，且短写只给“设备未接受”的包记 drop。
+
+**批量写会不会把多个包拼进一次 Wintun send？**
+不会。`drainQueue` 只在 `Device.BatchSize() > 1` 时才批量；Linux/Wintun/Android
+当前都返回 1，因此仍是一包一次 `Write`。`TestEgressBatchSizeOneWritesPerPacket`
+就是防止这条边界被改坏的正向对照。
+
+**批量上限为什么是 32？**
+`maxEgressBatch` 同时限制 scratch 内存和单个批次的排队延迟；`egressBatch` 取
+`min(Device.BatchSize(), 32)`。更大的批只会让慢链路的首包等待更久。
+
+**为什么 `collectEgress` 是必要的？**
+生产者逐包投递到 `egressCh`。如果出口 owner 每次只等一个包就入队/出队，那么
+`Run` 路径永远只形成单包批——批量能力形同虚设。`collectEgress` 用非阻塞
+接收把已经排队的包合并，空闲链路不会被延迟。

@@ -5700,3 +5700,79 @@ GOMAXPROCS=1 go test ./internal/queue/shaper -run '^$' \
 两项高于 shaper/prio）也保持一致，说明 rebase 到 P64 合并后的 main 没有改变
 采样路径的分配行为；基准内建的断言（1 丢/1 放严格交替、`BacklogPackets==1`、
 `BacklogBytes==64`、`ECNMarks==0`、`Reason` 仅 `aqm_drop`）在本轮全部通过。
+
+## 62. P66 出口 owner 批量出队/批量写与逐包写对比基准（2026-12-20）
+
+> 追加节：接续现有最大节号 §61，不改既有 §1–§61。P66 之前
+> `forward.Engine` 的出口 owner 无论设备能力如何都逐包 `Queue.Dequeue` +
+> `Device.Write`，`queue.BatchDequeuer` 与 `tunio.Device.BatchSize()` 都没有被
+> 使用；本节测批量路径（`BatchSize()==32`，一次 `Write` 覆盖整个 32 包 backlog）
+> 与逐包路径（`BatchSize()==1`，32 次 `Write`）在同一 FIFO、同一模板上的量级差，
+> 不构成门禁。
+
+### 62.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkEgressDrainBatch32` | `fifo.New`（`Limit=32`、`Pool(65535)`）挂到 `forward.Engine` 接口 1，设备为 `batchDevice`（`BatchSize()==32`，无真实 I/O）。每轮先 `Enqueue` 32 个 64 B IPv4/UDP 包（`now=1000`），再调用一次引擎的 `drainQueue`；`drainQueue` 在队列实现 `BatchDequeuer` 且 `BatchSize()>1` 时用 `DequeueBatch` 取一批并一次 `Write` 写出。计时内包含 32 次 `Enqueue`、1 次 `DequeueBatch`、1 次 `Write` 与 32 次池归还 |
+| `BenchmarkEgressDrainPerPacket32` | 同构造、同包数，但设备 `BatchSize()==1`，`drainQueue` 退回逐包 `Dequeue` + `Write`：计时内含 32 次 `Enqueue`、32 次 `Dequeue`、32 次 `Write` 与 32 次池归还 |
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkEgressDrain' -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行，基准与
+重负载测试分开执行；本节记录 2 轮 × 5 样本。两项基准在计时结束后都断言队列
+`BacklogPackets==0`、`pool.Outstanding()==0`，并断言设备实际收到的包数等于
+`b.N×32`；批量项另断言 `Write` 调用数恰好为 `b.N`（每轮一次），逐包项断言
+`Write` 调用数恰好为 `b.N×32`，因此计时不可能掩盖漏写、重复写或缓冲泄漏。
+
+### 62.2 5 样本结果
+
+第 1 轮：
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkEgressDrainBatch32` | **11.51 µs/op** | 10.42–11.93 | 9818–10527 | 97 |
+| `BenchmarkEgressDrainPerPacket32` | **16.97 µs/op** | 15.79–17.16 | 13340–15223 | 128 |
+
+第 2 轮（同机、同命令）：
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkEgressDrainBatch32` | **10.82 µs/op** | 10.27–11.68 | 9652–10553 | 97 |
+| `BenchmarkEgressDrainPerPacket32` | **15.95 µs/op** | 14.53–18.04 | 13364–14813 | 128 |
+
+两轮中位数差约 6.4%（批量）与 6.4%（逐包），量级一致。批量路径单轮 32 包少
+31 次 `Write` 调用，allocs/op 稳定少 31（97 对 128）。
+
+**allocs/op 差值的来源已用 pprof 核实**：`-memprofile` + `go tool pprof
+-sample_index=alloc_objects` 显示逐包项的分配对象集中在
+`pkt.(*Pool).Put`（35.8%）、`pkt.(*Pool).Get`（30.1%）与基准自身
+`(*batchDevice).Write`（26.9%，每包 `append([]byte(nil), raw[offset:]...)`
+做一份拷贝）；`forward.(*Engine).drainQueue` 的 flat 分配为 **0**。也就是说
+31 次差额来自基准设备的逐包记录拷贝，不是引擎热路径。引擎侧由
+`Interface.batchOne` 用接口 scratch 提供单元素批次，逐包路径也不再为每个包
+新建切片。B/op 在 5 个样本内波动较大（基准设备的拷贝），不作为比较依据；
+allocs/op 与 ns/op 才是本节可复现的量。
+
+### 62.3 判读与边界
+
+- 两项只覆盖 `drainQueue` 的同步 drain 语义（直接调用，不经 `Run` 的
+  `egressCh`/定时器）。`Run` 路径上的批量合并、写失败与短写归因由
+  `internal/contracts/p66_egress_contract_test.go` 与
+  `internal/forward/p66_egress_batch_test.go` 固定。
+- `BatchSize()==32` 是假设值：当前 Linux/Wintun/Android 后端都返回 1，因此
+  生产默认仍是逐包写；批量项度量的是“未来批式后端”可达的上界，不应读作当前
+  部署的提速承诺。
+- 计时内包含 32 次 `Enqueue`（批量与逐包相同），因此两列差值只反映出队与
+  设备写，不含入队成本；不含真实 `write(2)` 系统调用、TUN 拷贝、CLI 进程启动
+  或跨核竞争。真实设备的批量收益取决于内核是否支持一次提交多包。
+- allocs/op 的 31 次差额来自基准设备自身的逐包拷贝（pprof 已核实
+  `drainQueue` flat alloc 为 0），因此不应把 97/128 读作引擎的分配成本，也不
+  应把它当成生产环境的分配承诺。
+- 本轮不改 `internal/queue/fifo`、`internal/config` 生产代码或 `bench/` 性能
+  门禁；复跑先确认 allocs/op 仍为 97/128、ns/op 仍在 11 µs 与 16 µs 量级，
+  且两项的 `BacklogPackets==0`、`pool.Outstanding()==0`、`Write` 调用数断言
+  成立。

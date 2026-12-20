@@ -911,3 +911,24 @@ docs/                      设计与使用文档
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 G、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §15 与
 > [docs/benchmarks.md](docs/benchmarks.md) §61。
+
+## P66 更新：出口批量路径、写失败归因与 `-stats-json`（2026-12-20）
+
+> P66 补两处此前只有文档承诺、代码未落地的能力。其一，`forward.Engine` 的
+> 出口 owner 原先无条件逐包 `Dequeue` + `Write`，`queue.BatchDequeuer` 与
+> `tunio.Device.BatchSize()` 都没被使用；现在当队列实现 `BatchDequeuer` 且
+> 设备 `BatchSize()>1` 时，一次 `DequeueBatch` 的结果由一次 `Write` 写出，
+> `collectEgress` 把 `egressCh` 中已排队的包非阻塞合并成批，`[][]byte` 视图
+> 复用引擎 scratch。`BatchSize()==1` 的后端（Linux/Wintun/Android 当前全部
+> 如此）仍逐包写，行为与时延预算不变。
+>
+> 其二，`Run` 内设备写失败或短写原先被 `_ =` 丢弃、完全不计，同步 `Send`
+> 路径还把它误记成 `queue_full`；现在新增 `forward.DropWriteError`
+>（`write_error`），只对设备未接受的包计数。CLI 侧 `runDataplane` 现在创建
+> 唯一 `stats.Collector` 并注入 `forward.Dependencies.Stats`（此前从未注入，
+> `Snapshot()` 恒为零），并新增 `-stats-json`：停止前向 stdout 输出一行稳定
+> JSON 快照（`internal/stats/report.go`）。详见
+> [docs/CONFIG.md](docs/CONFIG.md) §13、[docs/api-contract.md](docs/api-contract.md) §16、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 H、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §17 与
+> [docs/benchmarks.md](docs/benchmarks.md) §62。

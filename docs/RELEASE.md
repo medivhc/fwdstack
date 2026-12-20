@@ -334,3 +334,30 @@ P63 把 P62 的 FIFO AQM 采样旋钮推广到 `internal/queue/shaper`：
 硬检查仍先于采样。CLI 打开设备前校验非法 raw 并以 `stage=queue` 退出 1。
 `conntrack`/`nat`/portmap/tun-cake stub 边界不变。详见
 [CONFIG.md](CONFIG.md) §12 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。
+
+## 13. P66 出口批量路径与运行时统计
+
+P66 让 `forward.Engine` 的出口 owner 真正使用批量能力：当队列实现
+`queue.BatchDequeuer` 且设备 `BatchSize()>1` 时，一次 `DequeueBatch` 的结果
+由一次 `Device.Write` 写出，`[][]byte` 视图复用引擎持有的 scratch；
+`collectEgress` 把 `egressCh` 中已排队的包非阻塞合并，否则 `Run` 路径永远只
+形成单包批。`BatchSize()==1` 的后端（Linux/Wintun/Android 当前全部如此）仍
+逐包写，行为与时延预算不变。
+
+同时修复两处记账缺陷：`Run` 内设备写失败/短写原先被 `_ =` 丢弃、完全不计
+数，同步 `Send` 路径还把它误记为 `queue_full`。现在新增
+`forward.DropWriteError`（`write_error`），只对设备未接受的包计数，保证
+“写出 + drop == 出队”。
+
+CLI 侧新增 `-stats-json`：`runDataplane` 现在创建唯一 `stats.Collector` 并注入
+`forward.Dependencies.Stats`（此前从未注入，`Snapshot()` 恒为零），停止前输出
+一行稳定 JSON（`internal/stats/report.go` 的 `Report`/`JSON`）。该标志与
+`-check-config`/`-print-config` 互斥，组合时退出 2。
+
+新增测试：`internal/stats/report_test.go`、`internal/forward/p66_egress_batch_test.go`、
+`internal/contracts/p66_egress_contract_test.go`、
+`cmd/fwdstack/stats_json_contract_test.go`，以及 2 项
+`internal/forward` 出口批量基准（`docs/benchmarks.md` §62）。默认路径与
+`conntrack`/`nat`/portmap/tuncake/gVisor stub 边界不变。详见
+[CONFIG.md](CONFIG.md) §13、[api-contract.md](api-contract.md) §16 与
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §17。

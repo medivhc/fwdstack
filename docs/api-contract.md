@@ -244,3 +244,40 @@ P63 起 CLI 对 `kind: shaper`/`prio`/`fair` 队列额外接受可选 raw
 `ErrAQMDropped`（非 `ErrEgressFull`）；`fifo` 的 `drop_interval` 语义不变。
 本文 §1 的 29 个 CLI 端点与 §10 的 10 个库级端点定义不变。详细跨包契约见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。
+
+## 16. P66 数据面补充：`-stats-json` 运行时统计快照
+
+> 追加节：不改既有 §1–§15。§1 曾记录“fwdstack 目前没有指标端点”，§2 的
+> E01–E19 表也不含运行时统计出口；P66 起新增一个**有界生命周期结束时**输出的
+> JSON 快照，仍是 CLI 端点而不是常驻 HTTP/metrics 服务。
+
+| ID | 调用 | 退出码 | stdout | 固定契约 |
+|---|---|---:|---|
+| E20 | `-config <daemon> -run-for=1ms -stats-json` | 0 | 启动行 + 一行 JSON + 停止行 | 恰好 3 行；JSON 在停止行之前，以 `\n` 结尾，可被 `encoding/json` 解码为 `stats.Report` |
+| E21 | `-config <valid> -check-config -stats-json` | 2 | 空 | stderr `fwdstack: -stats-json is only valid when starting the data plane`；不执行检查 |
+| E22 | `-config <valid> -print-config -stats-json` | 2 | 空 | 同 E21 的一条错误；stdout 保持空 |
+
+`stats.Report` 的稳定键（脚本可依赖）：
+
+```json
+{"uptime_ms":0,"global":{"packets":0,"bytes":0,"drops":0,"ecn_marks":0},
+ "ifaces":{},"queues":{},
+ "conntrack":{"entries":0,"max_entries":0,"inserts":0,"evictions":0,
+   "gc_deleted":0,"lookup_hit":0,"lookup_miss":0,"invalid":0,"create_failed":0},
+ "nat":{"snat_allocs":0,"snat_failures":0,"dnat_allocs":0,"dnat_failures":0,
+   "port_exhausted":0,"rewrites":0},
+ "tcpterm":{"conns":0,"accepted":0,"dialed":0,"injected":0,"inject_drops":0,
+   "outbound":0,"handshake_err":0,"retransmits":0,"recovered":0,"dropped":0,
+   "rate_limited":0,"idle_timeouts":0,"resets":0,"graceful_closed":0}}
+```
+
+- `ifaces`/`queues` 的键是十进制字符串形式的接口索引（`"0"`、`"12"`），不是
+  JSON 数组；没有对应接口或队列时是空对象 `{}` 而不是 `null`。
+- `queues.<id>.reason` 是丢弃原因到计数的对象，从未丢弃时为 `null`；键名与
+  `queue.Stats.Reason` 一致（`queue_full`/`aqm_drop`/`exceeds_burst`/
+  `flow_full`/`flow_table_full`/`nil_buffer`/`closed`）。
+- 队列延迟是浮点毫秒（`delay_p50_ms`/`delay_p99_ms`），不是 Go duration。
+- conntrack 不含内部 256 项 `PerProto` 数组；需要按协议统计时应扩展本契约而不是
+  泄漏内部结构。
+- 新增丢弃原因 `write_error`（`forward.DropWriteError`）：设备写失败或短写。
+  它与 `queue_full` 分开，脚本不应把两者合并。

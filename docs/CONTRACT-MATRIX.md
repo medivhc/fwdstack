@@ -1847,3 +1847,56 @@ go vet ./...
 `trace.stop` 落盘；正向子例校验 `queue.attach` 1 次且 kind/limit 正确、无
 `dataplane.start.error`）；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`
 全绿。
+
+## 17. P66 续记：出口 owner 批量出队/批量写、写失败归因与 CLI 运行时统计快照（2026-12-20）
+
+> 追加节：不改既有 §1–§16 与既有 §3.x 编号。分支 `p66-next`，基于
+> `origin/main@3597e2c`（已含 P63 §15/§16 与 P64 §14）。核对既有覆盖后仍有
+> 三处真实能力缺口：§4 明确记录 `DequeueBatch` 经 `forward.Engine.Run` 出口
+> owner 的批量出队路径“引擎当前逐包 `Dequeue`”；`Run` 内设备 `Write` 失败或
+> 短写被 `_ =` 丢弃、无任何计数，且同步 `Send` 路径把它误记为 `queue_full`；
+> CLI `runDataplane` 从不构造 `stats.Collector`，因此 `Engine.Snapshot()` 恒为
+> 零、没有任何可被脚本读取的运行时统计出口。本轮补齐上述缺口，并把 2 项
+> 出口批量基准追加为 `docs/benchmarks.md` §62（接续 main 现有最大 §61）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `stats.Report` / `Snapshot.Report()` / `Snapshot.JSON()`（`internal/stats/report.go`） | 新增操作者可依赖的稳定 JSON 投影：顶层键 `uptime_ms`/`global`/`ifaces`/`queues`/`conntrack`/`nat`/`tcpterm`；`Ifaces`/`Queues` 由 `map[int]` 改为十进制字符串键（避免 Go `map[int]` 的 JSON 编码形状）；队列 `DelayP50/P99` 转为 `delay_p50_ms`/`delay_p99_ms` 浮点毫秒、`BacklogPackets`→`backlog_packets`；conntrack 丢弃 256 项 `PerProto` 数组；`JSON()` 输出单行紧凑对象并以 `\n` 结尾，便于 NDJSON 消费；负 uptime 钳为 0 |
+| `TestSnapshotReportJSONShape` / `TestSnapshotReportZeroValue` / `TestSnapshotReportNegativeUptime`（`internal/stats/report_test.go`） | 固定上述键名与形状：`ifaces`/`queues` 必须用 `"12"` 这类十进制字符串键、`reason` 深拷贝、`conntrack` 不得泄漏 `PerProto`、`uptime_ms` 为 1250、`delay_p50_ms=3`/`delay_p99_ms=2.5`；零值快照编码为 `{}` 而非 `null`；`Report()` 是值投影，改返回值不影响快照 map；负 uptime 输出 0 |
+| `TestContractDataplaneAssemblesStatsCollector`（`cmd/fwdstack/stats_json_contract_test.go`） | CLI `runDataplane` 经 `daemonOptions.OnStats` 暴露真实 `*stats.Collector` 并传入 `forward.Dependencies.Stats`：转发 2 个 31 B 包后 collector 快照全局与入接口均为 2 包/62 B、0 drop（未注入前恒为 0）；未加 `-stats-json` 时 stdout 不含 `"uptime_ms"` |
+| `TestContractDataplaneStatsJSONSnapshot` | 带 `-stats-json` 时 stdout 恰好 3 行：启动行、一行 JSON、停止行；JSON 可被 `encoding/json` 解码，`global` 为 3 包/93 B、0 drop，`ifaces["0"]` 为 3 包/93 B，挂载的 `queues["1"]` 为 3 包/93 B/0 backlog |
+| `TestContractStatsJSONRequiresDataplane` | `-stats-json` 与 `-check-config`/`-print-config` 组合时退出 2、stderr 含 `-stats-json is only valid when starting the data plane`、stdout 空，与 `-run-for` 的模式边界一致，不被静默忽略 |
+| `DropWriteError` / `Engine.drainQueue` / `Engine.writeBatch` / `Engine.collectEgress`（`internal/forward/forward.go`） | 新增 `DropWriteError`（`String()` 为 `write_error`）。出口 owner 在队列实现 `queue.BatchDequeuer` 且设备 `BatchSize()>1` 时用 `DequeueBatch` 取一批并一次 `Write` 写出；`BatchSize()<=1` 时退回逐包 `Dequeue`+`Write`。`collectEgress` 把 `egressCh` 中已排队的包非阻塞地合并成一批（生产者仍逐包投递，否则 `Run` 下永远只形成单包批）；每批的 `[][]byte` 视图复用引擎持有的 scratch，不在热路径分配。写失败或短写按设备未接受的包数逐个记 `DropWriteError`，随后归还全部缓冲；同步 `emitEgress` 的写失败从 `queue_full` 改记 `write_error` |
+| `TestEgressBatchesDequeueAndWrite` / `TestEgressBatchSizeOneWritesPerPacket`（`internal/forward/p66_egress_batch_test.go`） | `BatchSize()==4` + FIFO（`BatchDequeuer`）下 4 个队列包由 1 次 `Write` 写出且保序、backlog 0、池 0；`BatchSize()==1` 的正向对照仍为 3 次单包 `Write`，证明批量不会在不能分帧的后端上合并（Linux/Wintun/Android 均返回 1） |
+| `TestEgressWriteErrorCountsDropWriteError` / `TestEgressShortWriteCountsRemainingPackets` / `TestSendWriteErrorIsNotQueueFull` | 设备 `Write` 返回错误时 2 个包全部记 drop、`queue_full==0`、池 0；4 包批中设备只接受 1 包时恰好记 2 个 drop（未接受的包）；同步 `Send` 的写失败记 1 次 drop 且池 0 |
+| `TestContractEgressBatchedRunWritesOneBatchPerDrain`（`internal/contracts/p66_egress_contract_test.go`） | `config.Parse` 双接口/双路由 + `queues[1]`（`kind=fifo`、`limit=16`）→ `fifo.Register` 注册表构造 `BatchDequeuer` → `forward.New`/`AddInterface`/`Run` + `clock.VirtualClock` + `stats.Collector` + trace；`BatchSize()==8` 设备首包 `Write` 被测试闸门挂起（`waitRunning` 先等引擎读循环进入该设备，避免 `Ingest` 在 `Run` 置位前走同步写路径），随后 5 个包在 `egressCh` 排队；放行后这 5 个包被合并为 1 次 `Write`（最大批次 `==6-1`），写出顺序与 payload 一致，collector 记 6 包/0 drop，取消后池 0 |
+| `TestContractEgressWriteErrorTraceAndStats` | 同一 `Run` 路径、`BatchSize()==4`、设备写恒定失败：3 个包各产生 1 条 `forward.drop(reason=write_error)`（共 3），`queue_full` 为 0，全局与接口 1 各 3 drop，取消后池 0；等待期间只轮询设备（`queue.Stats` 是单属主，不能与 `Enqueue` 并发读），collector 在 `Run` 返回后才读 |
+| `TestContractEgressShortWriteCountsOnlyRejected` | 首包 `Write` 被闸门挂起、随后 3 个包合并成 1 批，设备只接受该批 1 包：`Write` 批次恰为 `[1 3]`（确定性断言，不依赖时序切分），恰好 2 个 drop（未接受的包），池 0 |
+| `BenchmarkEgressDrainBatch32` / `BenchmarkEgressDrainPerPacket32`（`internal/forward/p66_egress_batch_bench_test.go`） | 2 项 `internal/forward` 包级基准（`Limit=32`、`Pool(65535)`、64 B IPv4/UDP 模板；`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`，2 轮）：批量项 `BatchSize()==32` 每轮 1 次 `Write`，中位 **11.51 µs/op**（10.42–11.93，97 allocs/op）；逐包项 `BatchSize()==1` 每轮 32 次 `Write`，中位 **16.97 µs/op**（15.79–17.16，128 allocs/op）；两项计时后均断言 `BacklogPackets==0`、`pool.Outstanding()==0`、设备收包数 `==b.N×32`，批量项另断言 `Write` 次数 `==b.N`；31 次 allocs/op 差额经 pprof 核实来自基准设备自身的逐包拷贝（`drainQueue` flat alloc 为 0），方法与边界见 `docs/benchmarks.md` §62 |
+| 文档与边界 | `docs/api-contract.md` §16、`docs/CONFIG.md` §13、`docs/DESIGN.md` 附录 H、`docs/FAQ.md` §13、`docs/DEPLOYMENT.md` §13、`docs/RELEASE.md` §13、`docs/TRACE.md` P66、`docs/benchmarks.md` §62、CHANGELOG、README/docs/README 只追加 P66 小节；本文件既有编号与旧 §1–§16 保留不变 |
+
+复验命令：
+
+```sh
+go test ./internal/stats -run '^TestSnapshotReport' -count=1 -v
+go test ./internal/forward -run '^TestEgress|^TestSendWriteError' -count=1 -v
+go test ./internal/contracts -run '^TestContractEgress' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneAssemblesStatsCollector$|^TestContractDataplaneStatsJSONSnapshot$|^TestContractStatsJSONRequiresDataplane$' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkEgressDrain' -benchmem -benchtime=1s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/stats ./internal/forward ./internal/contracts ./cmd/fwdstack -count=1
+go test ./internal/contracts -run '^TestContractEgress' -count=10
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增 3 项 stats JSON 投影单元测试、5 项 `internal/forward` 批量/写失败
+单元测试、3 项跨包 `Run` 路径契约与 3 项 CLI 运行时统计契约全部 PASS；2 项
+出口批量基准 2 轮 × 5 样本 PASS（批量 11.51→10.82 µs/op、逐包 16.97→15.95 µs/op，
+量级一致），allocs/op 稳定为 97 与 128（差额已用 pprof 归因到基准设备拷贝）；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、目标 4 包
+`-race`、`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。本轮不改
+`internal/queue` 各队列实现、`internal/config` 生产代码或 `tunio` 后端；
+`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。

@@ -201,3 +201,21 @@ P63 起 CLI 启动校验 `kind: shaper`/`prio`/`fair` 的可选 raw
 ECN 标记只透出队列快照的 `ECNMarks`。采样不改变 `NextDeadline` 定时事件
 语义，因此 shaper/fair/prio 的既有 deadline trace 路径不变。详见
 [CONFIG.md](CONFIG.md) §12 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。
+
+## P66 补充：出口批量路径与 `-stats-json` 的 trace 边界
+
+P66 不改任何既有 trace 事件名或字段。出口 owner 的批量合并（`collectEgress`）
+与批量写（`writeBatch`）都不新增事件：成功的批量写在设备侧不可见，仍只透出
+`forward` 的包/字节计数。
+
+变化只在 `forward.drop` 的 `reason` 取值：
+
+- 设备 `Write` 报错或短写现在记 `reason="write_error"`（`forward.DropWriteError`），
+  每个设备未接受的包各一条，字段仍为 `ifindex` 与 `bytes`。
+- P66 之前 `Run` 内的写失败被 `_ =` 丢弃、不产生任何事件；同步 `Send` 路径
+  则错误地记成 `reason="queue_full"`。现在两条路径一致使用 `write_error`。
+- 队列真正满时仍是 `reason="queue_full"`；两者不得合并统计。
+
+`-stats-json` 不写 trace：快照直接写到 stdout 的 JSON 行，位于
+`dataplane.stop` 之前。启用该标志不改变 `dataplane.start`/`iface.open`/
+`queue.attach`/`dataplane.stop`/`trace.stop` 的顺序或字段。

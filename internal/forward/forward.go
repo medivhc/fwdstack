@@ -56,6 +56,10 @@ const (
 	DropHostpathFull
 	DropTCPTermFull
 	DropPolicy
+	// DropWriteError reports a device write that failed or was short. It is
+	// distinct from DropQueueFull so operators can tell a full queue from a
+	// broken/short link write instead of seeing both as "queue_full".
+	DropWriteError
 )
 
 // String returns a stable name for diagnostics and tests.
@@ -87,6 +91,8 @@ func (r DropReason) String() string {
 		return "tcpterm_full"
 	case DropPolicy:
 		return "policy"
+	case DropWriteError:
+		return "write_error"
 	default:
 		return "unknown"
 	}
@@ -124,6 +130,19 @@ type Interface struct {
 	// egressCh is created by forward. All egress producers post here; only
 	// the egress owner consumes it and calls Queue.
 	egressCh chan *pkt.Buffer
+
+	// egressBatch, egressBuf and egressIO are engine-owned scratch used by the
+	// egress owner. egressBatch is the device's advertised batch depth (1 for
+	// every current backend), egressBuf holds one dequeued batch and egressIO
+	// is the [][]byte view handed to Device.Write so batching never allocates
+	// on the hot path.
+	egressBatch int
+	egressBuf   []*pkt.Buffer
+	egressIO    [][]byte
+
+	// egressPending is the scratch slice used to coalesce packets already
+	// waiting in egressCh into one device batch.
+	egressPending []*pkt.Buffer
 }
 
 // Dependencies are the collaborators injected into the engine.
@@ -170,6 +189,10 @@ type Engine struct {
 const (
 	egressChannelSize = 128
 	localTTL          = 64
+	// maxEgressBatch bounds how many packets the egress owner dequeues and
+	// hands to one Device.Write call. It caps scratch memory and the latency
+	// a single write can add for a slow link.
+	maxEgressBatch = 32
 )
 
 // New assembles an engine from configuration and dependencies.
@@ -489,16 +512,16 @@ func (e *Engine) emitEgress(inIf int, iface *Interface, b *pkt.Buffer, now int64
 			if out == nil {
 				break
 			}
-			size := out.Len
+			outSize := out.Len
 			if err := e.writeAndRelease(iface, out); err != nil {
-				e.recordDrop(inIf, size, DropQueueFull)
+				e.recordDrop(inIf, outSize, DropWriteError)
 				return err
 			}
 		}
 		return nil
 	}
 	if err := e.writeAndRelease(iface, b); err != nil {
-		e.recordDrop(inIf, b.Len, DropQueueFull)
+		e.recordDrop(inIf, b.Len, DropWriteError)
 		return err
 	}
 	return nil
@@ -527,6 +550,130 @@ func (e *Engine) writePacket(iface *Interface, b *pkt.Buffer) error {
 	return nil
 }
 
+// drainQueue writes every packet the queue can send at now. When the queue
+// implements queue.BatchDequeuer and the device advertises a batch depth above
+// one, packets are dequeued and written in batches so one Device.Write call
+// covers several packets; otherwise it falls back to one Dequeue/Write pair per
+// packet. Every dequeued buffer is released and every failed or short write is
+// counted as DropWriteError, so a broken link can no longer vanish silently.
+func (e *Engine) drainQueue(iface *Interface, now int64) {
+	if iface == nil || iface.Queue == nil {
+		return
+	}
+	batch := iface.egressBatch
+	bd, canBatch := iface.Queue.(queue.BatchDequeuer)
+	if !canBatch || batch <= 1 || len(iface.egressBuf) < batch {
+		for {
+			out := iface.Queue.Dequeue(now)
+			if out == nil {
+				return
+			}
+			e.writeBatch(iface, iface.batchOne(out))
+		}
+	}
+	for {
+		n := bd.DequeueBatch(iface.egressBuf, batch, now)
+		if n <= 0 {
+			return
+		}
+		e.writeBatch(iface, iface.egressBuf[:n])
+	}
+}
+
+// batchOne returns a one-element batch backed by the interface scratch so the
+// per-packet path does not allocate a slice per packet. drainQueue and the
+// egress owner own the scratch, so the view is valid until the next call.
+func (iface *Interface) batchOne(b *pkt.Buffer) []*pkt.Buffer {
+	if cap(iface.egressBuf) == 0 {
+		iface.egressBuf = make([]*pkt.Buffer, 1)
+	}
+	iface.egressBuf[0] = b
+	return iface.egressBuf[:1]
+}
+
+// writeBatch writes buf with one Device.Write call and releases every buffer.
+// A write error or a short write is attributed to DropWriteError for each
+// packet the device did not accept, which keeps "packets in == written +
+// dropped" true even on a failing link.
+func (e *Engine) writeBatch(iface *Interface, buf []*pkt.Buffer) {
+	if len(buf) == 0 {
+		return
+	}
+	if iface.Device == nil {
+		for _, b := range buf {
+			if b != nil {
+				e.recordDrop(iface.ID, b.Len, DropWriteError)
+				e.release(b)
+			}
+		}
+		return
+	}
+	ioBufs := iface.egressIO
+	if cap(ioBufs) < len(buf) {
+		ioBufs = make([][]byte, len(buf))
+	} else {
+		ioBufs = ioBufs[:len(buf)]
+	}
+	for i, b := range buf {
+		if b == nil {
+			ioBufs[i] = nil
+			continue
+		}
+		ioBufs[i] = b.Bytes()
+	}
+	n, err := iface.Device.Write(ioBufs, 0)
+	if n < 0 {
+		n = 0
+	}
+	if n > len(buf) {
+		n = len(buf)
+	}
+	if err == nil && n != len(buf) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		for i := n; i < len(buf); i++ {
+			if b := buf[i]; b != nil {
+				e.recordDrop(iface.ID, b.Len, DropWriteError)
+			}
+		}
+	}
+	for _, b := range buf {
+		e.release(b)
+	}
+}
+
+// collectEgress returns first plus every packet already waiting in the egress
+// channel, up to the interface's batch depth. Producers post packets one at a
+// time, so without this coalescing the egress owner would enqueue and drain a
+// single packet per iteration and never form a device batch. The receive after
+// the first one is non-blocking, so an idle link is not delayed.
+func (e *Engine) collectEgress(iface *Interface, first *pkt.Buffer) []*pkt.Buffer {
+	batch := iface.egressBatch
+	if batch <= 1 {
+		return iface.batchOne(first)
+	}
+	if cap(iface.egressPending) < batch {
+		iface.egressPending = make([]*pkt.Buffer, 0, batch)
+	}
+	buf := iface.egressPending[:0]
+	buf = append(buf, first)
+	for len(buf) < batch {
+		select {
+		case b := <-iface.egressCh:
+			if b == nil {
+				continue
+			}
+			buf = append(buf, b)
+		default:
+			iface.egressPending = buf
+			return buf
+		}
+	}
+	iface.egressPending = buf
+	return buf
+}
+
 func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 	defer e.wg.Done()
 	var timer clock.Timer
@@ -550,14 +697,7 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 		// Drain every packet the queue can send at the current instant. A
 		// shaping queue stops returning packets once its tokens run out.
 		if iface.Queue != nil {
-			now := e.clk.Now()
-			for {
-				out := iface.Queue.Dequeue(now)
-				if out == nil {
-					break
-				}
-				_ = e.writeAndRelease(iface, out)
-			}
+			e.drainQueue(iface, e.clk.Now())
 		}
 
 		var deadlineC <-chan struct{}
@@ -576,12 +716,21 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 			if b == nil {
 				continue
 			}
+			// Coalesce everything already queued for this interface so a burst
+			// becomes one device batch instead of one Write per packet.
+			batch := e.collectEgress(iface, b)
 			if iface.Queue != nil {
-				// Enqueue consumes b on every result, including drops.
-				size := b.Len
-				e.recordQueueDrop(iface.ID, size, iface.Queue.Enqueue(b, e.clk.Now()))
+				// Enqueue consumes every buffer on every result, including
+				// drops.
+				for _, p := range batch {
+					if p == nil {
+						continue
+					}
+					size := p.Len
+					e.recordQueueDrop(iface.ID, size, iface.Queue.Enqueue(p, e.clk.Now()))
+				}
 			} else {
-				_ = e.writeAndRelease(iface, b)
+				e.writeBatch(iface, batch)
 			}
 		case <-deadlineC:
 			// The queue deadline expired; loop to dequeue due packets and
@@ -600,28 +749,16 @@ func (e *Engine) egressLoop(ctx context.Context, iface *Interface) {
 						size := b.Len
 						res := iface.Queue.Enqueue(b, e.clk.Now())
 						if res == queue.ResultQueued {
-							for {
-								out := iface.Queue.Dequeue(e.clk.Now())
-								if out == nil {
-									break
-								}
-								_ = e.writeAndRelease(iface, out)
-							}
+							e.drainQueue(iface, e.clk.Now())
 						} else {
 							e.recordQueueDrop(iface.ID, size, res)
 						}
 					} else {
-						_ = e.writeAndRelease(iface, b)
+						e.writeBatch(iface, iface.batchOne(b))
 					}
 				default:
 					if iface.Queue != nil {
-						for {
-							out := iface.Queue.Dequeue(e.clk.Now())
-							if out == nil {
-								break
-							}
-							_ = e.writeAndRelease(iface, out)
-						}
+						e.drainQueue(iface, e.clk.Now())
 					}
 					return
 				}
@@ -844,6 +981,21 @@ func (e *Engine) AddInterface(iface Interface) error {
 		}
 	}
 	iface.egressCh = make(chan *pkt.Buffer, egressChannelSize)
+	// Size the batch scratch from the device's advertised depth. Every current
+	// backend reports 1, but a future batching backend gets a larger write
+	// batch without changing the egress owner.
+	batch := 1
+	if iface.Device != nil {
+		if n := iface.Device.BatchSize(); n > 1 {
+			batch = n
+		}
+	}
+	if batch > maxEgressBatch {
+		batch = maxEgressBatch
+	}
+	iface.egressBatch = batch
+	iface.egressBuf = make([]*pkt.Buffer, batch)
+	iface.egressIO = make([][]byte, batch)
 	// Normalise local address prefixes and register them with hostpath.
 	if len(iface.Addrs) > 0 {
 		addrs := make([]netip.Prefix, 0, len(iface.Addrs))
