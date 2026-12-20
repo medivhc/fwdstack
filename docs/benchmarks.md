@@ -5285,3 +5285,101 @@ P61 只新增 `fifo.New` 的 raw 阈值解析、`FIFO.Enqueue` 在既有 `queue_
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。后续如为 FIFO 阈值
 建立性能预算，应沿用既有队列基准相同的 CPU 亲和性、`GOMAXPROCS=1`、
 `-benchmem -benchtime=2s -count=5` 方法并另起新节，不改本轮及既有节号。
+
+## 56. P61 队列 AQM 早丢弃阈值 shaper/fair/prio 包级基准（2026-12-20）
+
+> 追加节：接续现有最大节号 §55，不改既有 §1–§55 的编号、数字或引用。P61
+> （分支 `p61-par-contract`，基于 `origin/main@e3c1d66`）只新增契约测试、基准与
+> 本文档，不改生产代码。main 的 P60-next 已为 `shaper`/`prio` 增加可选
+> `raw.drop_threshold`、为 `fair` 增加共享 `raw.drop_threshold` 与既有 flow 的
+> `raw.flow_drop_threshold`（均为整数 `0..limit`，默认 0 关闭）：`Enqueue` 在
+> `closed`/`nil_buffer`/`queue_full`/`exceeds_burst` 硬检查之后，若阈值开启且当前
+> 排队包数 `count >= threshold`，则消费并归还新包、记 `aqm_drop` 并返回
+> `queue.ResultAQMDropped`；`fair` 共享阈值先于 flow 查找/创建，per-flow 阈值只
+> 对既有 flow 且通过 `flow_limit` 后生效；`prio` 共享阈值先于 DSCP 分 band；被早
+> 丢弃的包不进入 ECN 出队标记，硬上限（阈值等于 `limit`）仍返回
+> `ResultDropped`/`queue_full`。§54 只记录 P60 未新增基准及其边界；§47–§49
+> 覆盖无 AQM 的 shaper/fair/prio 入出队/调度/阻塞/deadline，§50/§52/§53 覆盖
+> prio/fair/shaper 的 ECN 标记，均无 AQM 早丢弃数字。本节新增 4 项
+> `internal/queue/shaper` 包级基准，分别覆盖 shaper 共享早丢弃、fair 共享早丢弃
+> （新 flow 不创建）、fair 既有 flow 早丢弃、prio 共享早丢弃（不分 band）。全部
+> 固定单核、逐项单独执行，不加入 `TestHotPathPerformanceGate`、
+> `TestDataPlaneMedianGate`、`TestPerformanceGate` 或任何门禁预算。
+
+### 56.1 方法与用例
+
+| 基准 | 覆盖路径与固定数据 |
+|---|---|
+| `BenchmarkShaperAQMDropThreshold` | `New`（`Kind=shaper`、`Limit=queue.DefaultLimit`、共享 `pkt.Pool(128)`、`rate="1gbit"`、`burst="64kb"`、`drop_threshold="1"`）；`ResetTimer` 前用 64 B 全零模板与 `Meta.DSCP=46`/`FlowHash=1` 预填 1 包使 `count=1` 达到阈值。每次迭代 `pool.Get` → 拷贝 64 B 模板 → `Len=64`、`Meta.DSCP=46`、`Meta.FlowHash=1` → `Enqueue(buf, 0)`，断言返回 `queue.ResultAQMDropped`。覆盖 `dropThreshold > 0 && count >= dropThreshold` 判断、`recordDrop("aqm_drop")` 计数与 `release` 归还池；不计时出队、ECN 标记、令牌重填或 IP 解析 |
+| `BenchmarkFairAQMSharedDropThreshold` | `NewFair`（`Limit=DefaultLimit`、`Pool(128)`、`rate="1gbit"`、`burst="64kb"`、`flows="8"`、`quantum="1500"`、`drop_threshold="1"`、`flow_drop_threshold="1"`）；预填 1 个 `FlowHash=1` 的 64 B 包。每次迭代取池/拷贝 64 B 模板并设 `Meta.FlowHash=2`、`Meta.DSCP=46`，`Enqueue(buf, 0)` 必须返回 `ResultAQMDropped`；循环后断言 `len(q.flows)==1`，证明共享阈值在 flow 查找/创建前命中，未为被丢弃的新 flow 建立表项 |
+| `BenchmarkFairAQMFlowDropThreshold` | `NewFair`（同上 1 Gbit/s + 64 KiB 桶、`flows="8"`、`quantum="1500"`，共享阈值关闭，`flow_limit="4"`、`flow_drop_threshold="1"`）；预填 1 个 `FlowHash=1` 的 64 B 包使既有 flow 的 `f.count=1`。每次迭代取池/拷贝并设 `Meta.FlowHash=1`、`Meta.DSCP=46`，`Enqueue(buf, 0)` 必须返回 `ResultAQMDropped`；循环后断言 `len(q.flows)==1` 且 flow 1 仍 `count==1`，覆盖既有 flow 查表、`flow_limit` 通过后 `flowDropThreshold > 0 && f.count >= flowDropThreshold` 的每流早丢弃分支 |
+| `BenchmarkPrioAQMDropThreshold` | `NewPrio`（1 Gbit/s + 64 KiB 桶、`Limit=DefaultLimit`、`Pool(128)`、`bands="2"`、`dscp="46=0"`、`default_band="1"`、`drop_threshold="1"`）；预填 1 个 `Meta.DSCP=0`（default band 1）的 64 B 包。每次迭代取池/拷贝并设 `Meta.FlowHash=1`、`Meta.DSCP=46`（本应进入 band 0），`Enqueue(buf, 0)` 必须返回 `ResultAQMDropped`；循环后断言 `bands[0].count==0`、`bands[1].count==1`，证明共享阈值在 DSCP 分 band 前命中，被拒高优先级包未改变任何 band 队列 |
+
+4 项基准的每个迭代都在固定 `count=1` 的阈值已命中状态调用 `Enqueue`，断言
+返回 `ResultAQMDropped`；循环后统一检查队列 `Packets=1`、`Bytes=64`、
+`BacklogPackets=1`、`BacklogBytes=64`、`Drops=b.N`、`ECNMarks=0`、原因表仅有
+`aqm_drop=b.N`，随后 `Close` 释放预填包并断言 `pool.Outstanding()==0`。计时内
+包含池取、64 B 模板拷贝、元数据写入、`Enqueue` 阈值比较/`aqm_drop` 原因计数与
+归还池；不包含成功入队、出队、令牌重填、`NextDeadline`、IP 解析或 ECN 标记。
+
+命令（固定单核，3 轮 × 每轮 `-count=5`、`-benchtime=2s`）：
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^Benchmark(Shaper|Fair|Prio)AQM' \
+  -benchmem -benchtime=2s -count=5
+```
+
+上述命令连续执行 3 轮。采集在共享开发机（Intel i7-12700，
+`GOMAXPROCS=1`、绑定 CPU 19）上进行，4 项基准与重负载测试分开执行；每项共 15
+个样本，B/op 与 allocs/op 在各自 15 个样本内完全一致（104/2，与 §47–§53 同一
+观测口径）。预填发生在 `ResetTimer` 前，计时内队列计数恒为 1，每次早丢弃都
+精确命中阈值 1。
+
+### 56.2 3×5 结果
+
+| 基准 | 轮 1 中位 | 轮 2 中位 | 轮 3 中位 | 合并 15 样本中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BenchmarkShaperAQMDropThreshold` | 133.1 | 129.1 | 128.6 | **129.6 ns/op** | 127.8–133.5 | 104 | 2 |
+| `BenchmarkFairAQMSharedDropThreshold` | 127.3 | 128.0 | 132.7 | **128.0 ns/op** | 124.6–133.9 | 104 | 2 |
+| `BenchmarkFairAQMFlowDropThreshold` | 129.5 | 129.2 | 128.6 | **129.2 ns/op** | 125.1–136.2 | 104 | 2 |
+| `BenchmarkPrioAQMDropThreshold` | 126.0 | 131.4 | 125.9 | **127.2 ns/op** | 123.8–148.0 | 104 | 2 |
+
+4 项 AQM 早丢弃路径的合并中位数集中在 **127.2–129.6 ns/op**：shaper 129.6、
+fair 共享 128.0、fair 既有 flow 129.2、prio 127.2 ns/op。fair 每个既有 flow
+路径较共享路径高约 1.2 ns（约 0.9%），对应共享阈值判断后的一次既有 flow map
+查找与 `flow_limit` 判断；shaper 与 fair 共享/prio 路径差约 1.6–2.4 ns，三项
+不同队列实现/结构不同且样本范围重叠，prio 15 样本中还存在 148.0 ns 的高值尾
+（共享开发机调度抖动），因此这些差值仅作量级记录，不应据此推断生产环境跨队列
+性能排序。预填与单包拒绝路径不引入新的堆分配，B/op 与 allocs/op 在每项 15 个
+样本内均为 104/2，与 §47–§53 现有队列基准的分配量级一致；原因 map 的
+`aqm_drop` 计数与池归还已包含在时间内且未增加 allocs/op。
+
+### 56.3 判读与边界
+
+- 4 项只覆盖 `internal/queue/shaper` 三类队列在阈值 1 已命中时的 `Enqueue`
+  早丢弃拒绝路径；不覆盖 `config.Parse` → `queue.Registry` 构造、`forward.Engine`
+  的 `Ingest`/`Send`/`SendUDP`/`Run` 出口 owner、`clock.VirtualClock` 精确
+  deadline、`stats.Collector`/`forward.drop` trace、CLI `runDataplane` 设备写与
+  信号退出，也不覆盖被丢弃包在直连/运行中路径的收支统计；这些由
+  `docs/CONTRACT-MATRIX.md` §8 与新增 §10 的契约测试固定（§8 既有记录不改）。
+- 基准配置把阈值固定为 1 且只验证拒绝分支，不覆盖 `drop_threshold=0`（关闭）、
+  阈值等于 `limit`、`closed`/`nil_buffer`/`queue_full`/`exceeds_burst` 硬检查
+  优先级、fair `flow_table_full`/`flow_full` 优先于阈值、prio 低/高 band 连续
+  丢弃与 `NextDeadline`/严格优先级出队、`DequeueBatch`、令牌阻塞、ECN 阈值
+  交互、`Close` 排空或 `ResultClosed`。这些边界由
+  `TestP61AQMPrecedenceAllQueues`、`TestP61FairAQMFlowBoundaryPrecedence`、
+  `TestP61PrioAQMDropsBothBandsWithoutSchedulingMutation`、
+  `TestP61ForwardSendUDPAQMDropAndHardLimitDistinction`、
+  `TestContractShaperAQMAndECNInterplayIPv6ForwardRunAndStats`、
+  `TestContractDataplaneAQMEmptyThresholdsFailBeforeDeviceOpen` 及既有
+  §8 测试覆盖。
+- 计时内包含池取/归还、64 B 拷贝与 `Enqueue` 拒绝分支，但不包含真实设备写、
+  低速令牌重填、CLI 进程启动、出口 owner 调度尾延迟或跨核竞争；跨主机或共享
+  负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、`GOMAXPROCS=1`、
+  `-benchtime=2s` 与 `-count=5`。
+- 本轮不改 `internal/config`、`internal/queue/shaper`、`internal/forward` 生产
+  代码或 `bench/` 性能门禁；复跑先确认 B/op 与 allocs/op 仍为 104/2，4 项均
+  保持 `ResultAQMDropped`、`Drops==b.N`、`Reason["aqm_drop"]==b.N`、
+  `Packets==1`、`BacklogPackets==1`、`ECNMarks==0`，fair 共享项 flow 表仍为 1，
+  prio 项 band 计数仍为 0/1。
