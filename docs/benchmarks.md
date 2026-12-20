@@ -5417,3 +5417,70 @@ GOMAXPROCS=1 go test ./internal/queue/fifo -run '^$' -bench BenchmarkFIFOAQMDrop
 - 不覆盖 config/registry 构造、forward/CLI/trace、ECN 标记路径、真实网络负载
   或与 shaper/fair/prio 的横向比较。行为契约见
   `docs/CONTRACT-MATRIX.md` §11 与 `internal/queue/fifo/threshold_test.go`。
+## 58. P62 FIFO 阈值 ECN/AQM 包级基准（2026-12-20）
+
+分支 `p62-par-contract`，基于 `origin/main@729d3e6`（P61 AQM/ECN 契约合并后）。
+本轮不改生产代码，只新增 `internal/queue/fifo` FIFO 阈值 ECN/AQM 包级基准与
+跨包契约测试，并把数字追加到本节；`docs/CONTRACT-MATRIX.md` §9/§10 已固定
+FIFO 阈值 ECN/AQM 行为与 AQM 边界，本轮补齐 FIFO 在 `internal/queue/fifo`
+包级的 AQM 早丢弃与 ECN 标记/低于阈值路径基准（§56 只覆盖 shaper/fair/prio
+AQM，§50/§52/§53 只覆盖 prio/fair/shaper ECN），以及 FIFO IPv6 经
+`config.Parse` → `queue.Registry` → `*fifo.FIFO` → `forward.Engine` 直接
+`Ingest`/`Send` 路径的 ECN 标记 + AQM 丢弃跨包契约。
+
+### 58.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkFIFOAQMDropThreshold` | `fifo.New` + `Pool(128)`，`Limit=DefaultLimit`、`drop_threshold=1`；`ResetTimer` 前预填 1 个 64 B IPv4/UDP 模板包（DSCP 46/ECT(0)）使共享计数达到阈值；计时内每次 `Get` → 拷贝 64 B → `Enqueue(now=0)` 断言 `ResultAQMDropped`，被拒绝包由 `Enqueue` 归还池；计时后断言 1 包/64 B backlog、`Drops==b.N`、`ECNMarks==0`、仅 `aqm_drop==b.N`，`Close` 后池 0 |
+| `BenchmarkFIFOECNMarkIPv4` | `Limit=DefaultLimit`、`ecn_threshold=1`；迭代内池取/拷贝 64 B IPv4/UDP 模板（DSCP 46/ECT(0)，`ip.UpdateChecksum`）、入队/出队/归还并断言 `Meta.ECN==3` 且 IPv4 TOS ECN bits 为 CE；计时后断言 `ECNMarks==b.N` |
+| `BenchmarkFIFOECNMarkIPv6` | 同上，但 64 B IPv6 模板（DSCP 46/ECT(1)、无 next header payload）与 `ecn_threshold=1`；出队后断言 `Meta.ECN==3` 且 IPv6 traffic class ECN bits 为 CE |
+| `BenchmarkFIFOECNBelowThreshold` | `ecn_threshold=2`；单个 64 B IPv4/UDP ECT(0) 包入队后 `count=1<2`，出队后断言 ECN 保持 2 且 `ECNMarks==0` |
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/fifo -run '^$' \
+  -bench '^BenchmarkFIFO(AQM|ECN)' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行，基准与
+重负载测试分开执行；本节记录 1 轮 × 5 样本（另有 1 轮确认量级一致）。B/op 与
+allocs/op 在 5 个样本内完全一致（104/2，与 §47/§50/§52/§53/§56 同一观测口径）。
+AQM 预填发生在 `ResetTimer` 前，计时内队列计数恒为 1，每次早丢弃都精确命中
+阈值 1。
+
+### 58.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkFIFOAQMDropThreshold` | **134.5 ns/op** | 133.7–137.3 | 104 | 2 |
+| `BenchmarkFIFOECNMarkIPv4` | **171.9 ns/op** | 166.7–173.5 | 104 | 2 |
+| `BenchmarkFIFOECNMarkIPv6` | **180.3 ns/op** | 177.6–182.8 | 104 | 2 |
+| `BenchmarkFIFOECNBelowThreshold` | **130.9 ns/op** | 123.4–134.0 | 104 | 2 |
+
+FIFO AQM 早丢弃中位数为 **134.5 ns/op**，与 §56 中 shaper/fair/prio AQM
+（127.2–129.6 ns/op）处于同一量级；FIFO ECN 标记 IPv4/IPv6 中位数分别为
+**171.9/180.3 ns/op**，低于阈值路径为 **130.9 ns/op**（不做 ECN 改写与计数）。
+IPv6 较 IPv4 高约 8.4 ns（约 4.9%），低于阈值较 IPv4 标记低约 41.0 ns（约
+23.8%），反映 ECN 改写/计数分支成本；这些差值仅作同机量级记录，不应据此推断
+生产环境排序。预填/单包路径不引入新的堆分配，B/op 与 allocs/op 稳定为 104/2。
+
+### 58.3 判读与边界
+
+- 4 项只覆盖 `internal/queue/fifo` 的 `Enqueue` AQM 早丢弃拒绝路径与 `Dequeue`
+  ECN 阈值标记/低于阈值路径；不覆盖 `config.Parse` → `queue.Registry` 构造、
+  `forward.Engine` 的 `Ingest`/`Send`/`Run`、`stats.Collector`/`forward.drop`
+  trace、CLI `runDataplane` 设备写与信号退出，也不覆盖被丢弃包在直连/运行中
+  路径的收支统计；这些由 `docs/CONTRACT-MATRIX.md` §9/§10/§11 的契约测试固定。
+- 基准不覆盖 `drop_threshold=0`/`ecn_threshold=0`（关闭）、阈值等于 `limit`、
+  `closed`/`nil_buffer`/`queue_full` 硬检查优先级、ECN+AQM 交互、`Close` 排空
+  不标记、`DequeueBatch` 或 `ResultClosed`。这些边界由 `internal/queue/fifo`
+  包级测试与 `docs/CONTRACT-MATRIX.md` §9/§11 覆盖。
+- 计时内包含池取/归还、64 B 拷贝与 `Enqueue`/`Dequeue` 分支，但不包含真实设备
+  写、CLI 进程启动或跨核竞争；跨主机或共享负载下绝对值会变化，回归对比应使用
+  相同 CPU 亲和性、`GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。
+- 本轮不改 `internal/queue/fifo`、`internal/forward`、`internal/config` 生产代码
+  或 `bench/` 性能门禁；复跑先确认 B/op 与 allocs/op 仍为 104/2，AQM 项保持
+  `ResultAQMDropped`、`Drops==b.N`、`Reason["aqm_drop"]==b.N`、`Packets==1`、
+  `BacklogPackets==1`、`ECNMarks==0`，ECN 标记项 `ECNMarks==b.N`，低于阈值项
+  `ECNMarks==0` 且 ECN 保持 2。

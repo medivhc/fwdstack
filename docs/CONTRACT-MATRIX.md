@@ -1611,6 +1611,23 @@ adapter 仍为 stub。
 | `TestFIFODropIntervalDefaultPreservesP61` | `drop_interval` 未配置时（默认 1）在 `drop_threshold` 命中后每个候选都丢弃，与 P61 行为一致 |
 | 代码/文档边界 | 仅 `internal/queue/fifo` 实现与其测试/文档变更；不改 `queue.Result`/`queue.Discipline` 接口、不改 forward/CLI/trace 语义（`ResultAQMDropped` → `DropAQM`/`ErrAQMDropped` 映射沿用 P60/P61）；`drop_interval` 无随机源，计数器为每个 AQM 候选递增的确定性状态 |
 
+## 12. P62 续记：FIFO IPv6 阈值 ECN/AQM 跨包契约与包级基准（2026-12-20）
+
+> 追加节：不改既有 §1–§10 与既有 §3.x 编号。分支 `p62-par-contract`，基于
+> `origin/main@729d3e6`；只新增契约测试、包级基准与文档，不改生产代码。
+> §9 已固定 FIFO 阈值 ECN/AQM 的包级/IPv4 跨包/CLI 契约，§10 补齐了
+> shaper/fair/prio AQM 边界与 shaper IPv6 AQM+ECN 交互；但 FIFO 仍缺少 IPv6
+> 经 `config.Parse` → `queue.Registry` → `*fifo.FIFO` → `forward.Engine`
+> 直接 `Ingest`/`Send` 路径的 ECN 标记 + AQM 早丢弃跨包契约，也缺少
+> `internal/queue/fifo` 包级 AQM/ECN 基准（§56 只覆盖 shaper/fair/prio AQM，
+> §50/§52/§53 只覆盖 prio/fair/shaper ECN）。本轮补齐上述缺口，并把 4 项
+> FIFO 基准追加为 `docs/benchmarks.md` §58（接续 main 现有最大 §57，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestContractFIFOThresholdIPv6ForwardAndStats` | `config.Parse` IPv6 双接口/双路由与 `queues[1]`（`kind=fifo`、`limit=4`、`ecn_threshold=2`、`drop_threshold=3`）→ `fifo.Register` 注册表构造 `*fifo.FIFO` 且实现 `BatchDequeuer`、超限 `drop_threshold=5` 拒绝 `ErrInvalidConfig` → `forward.New`/`Ingest`/`Send` + `stats.Collector` + trace：预填 51 B IPv6/UDP ECT(0)（DSCP 10）后 `Ingest` 一包 ECT(1)（DSCP 46）立即 FIFO 写出，仅队头在 `count=2` 时由 ECT(0) 标 CE、第二包保持 ECT(1)；两包均 51 B、TTL=64/63、IPv6 源/目的地址、DSCP、traffic class ECN 位、UDP 校验和/端口/payload 保持；`fifo`/collector/engine 快照均报 2 包/102 B/0 drop/1 `ECNMarks`/0 backlog；再预填 3 包至 `drop_threshold=3` 后 `Ingest` 返回 `VerdictDrop`、`Send` 返回 `ErrAQMDropped`（非 `ErrEgressFull`）且无设备写；全局/接口 0/1 各记 1 drop，队列/collector/engine 快照 5 包/255 B/2 drops/1 mark/3 backlog/153 B/仅 `aqm_drop=2`，trace 两条 `forward.drop(reason=aqm,ifindex=0|1,bytes=51)` 各 1；`Close` 后池零泄漏 |
+| `BenchmarkFIFOAQMDropThreshold` / `BenchmarkFIFOECNMarkIPv4` / `BenchmarkFIFOECNMarkIPv6` / `BenchmarkFIFOECNBelowThreshold` | 新增 4 项 `internal/queue/fifo` 包级基准（1 轮 × 5 样本，`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`，另 1 轮确认量级一致）：`Limit=DefaultLimit`、`Pool(128)`、64 B 模板；AQM 项 `drop_threshold=1` 预填 1 包后每次 `Enqueue` 断言 `ResultAQMDropped`，中位数 **134.5 ns/op**（133.7–137.3，104 B/op、2 allocs/op）；IPv4 ECN 项 `ecn_threshold=1`、DSCP 46/ECT(0) 每次出队标 CE，中位数 **171.9 ns/op**（166.7–173.5，104/2）；IPv6 ECN 项 `ecn_threshold=1`、DSCP 46/ECT(1) 每次出队标 CE，中位数 **180.3 ns/op**（177.6–182.8，104/2）；低于阈值项 `ecn_threshold=2`、单包 ECT(0) 保持 2 且 `ECNMarks==0`，中位数 **130.9 ns/op**（123.4–134.0，104/2）；方法与边界见 `docs/benchmarks.md` §58 |
+
 复验命令：
 
 ```sh
@@ -1619,3 +1636,22 @@ go build ./...
 go vet ./...
 go test ./... -count=1 -p 1
 ```
+
+分支 `p62-par-contract` 复验命令与结果：
+
+go test ./internal/contracts -run '^TestContractFIFOThreshold' -count=1 -v
+go test ./internal/queue/fifo -run '^$' -bench '^BenchmarkFIFO(AQM|ECN)' -benchmem -benchtime=1s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/contracts ./cmd/fwdstack ./internal/queue/fifo ./internal/forward -count=1
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增 FIFO IPv6 跨包契约测试 PASS；4 项 FIFO 基准 1 轮 × 5 样本 PASS（另 1
+轮确认量级一致），B/op 与 allocs/op 在 5 个样本内稳定为 104/2，合并中位数与
+范围见 `docs/benchmarks.md` §58；`gofmt -l .` 无输出，`go build ./...`、
+`go vet ./...`、目标 4 包 `-race`、`go test ./... -count=1 -p 1` 与
+`git diff --check` 全绿。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor
+adapter 仍为 stub。
