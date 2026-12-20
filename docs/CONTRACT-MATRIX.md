@@ -1992,3 +1992,47 @@ CLI 数据面契约全部 PASS；2 项 IPv6 fair AQM 拒绝路径基准 5 样本
 `-race`、`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。本轮不改
 生产代码，未实现的 `portmap`/`queue/tuncake`/gVisor adapter
 仍为 stub（`conntrack`/`nat` 已由 main §18 落地）。
+
+## 20. P68 续记：portmap `-L/-R` Manager 落地与 CLI `-L` 数据面接通（2026-12-21）
+
+> 追加节：不改既有 §1–§18 与既有 §3.x 编号。分支 `p68-next`，基于
+> `origin/main@928e1bf`（已含 P67 §18/§19 与 benchmarks §63/§64）。§3.x/§18/§19 末尾记录 `portmap` 仍为
+> stub、`port_map` 不生效；本轮把 `internal/portmap` 落地为真实 `Manager`
+> 并把启用 `direction: L` 的映射接入 `cmd/fwdstack` 数据面。更新既有契约测试
+> `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` 中 portmap 的 stub
+> 断言为真实行为，测试名与 gVisor/TCPTracker stub 断言保持；CLI `-R` 因无
+> nexus `RemoteTransport` 在打开设备前失败，gVisor 与 `tuncake` 仍为 stub。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `portmap.Manager` 接口（`internal/portmap/portmap.go`） | `Apply(ctx, specs)`/`Status() []Status`/`Stats() Stats`/`Close(ctx)`；`NewManager(cfg, st, d, pub, rt ...RemoteTransport)` 第五参为可选变参，旧四参调用兼容，`d == nil` 回退 `net.Dialer`；`st` 仅 `-L` 需要、`rt` 仅 `-R` 需要，缺失返回 `ErrMissingDependency`；`Close` 幂等、`Close` 后 `Apply` 返回 `ErrClosed`；`Status` 按 `Spec.ID` 排序并提供 `Spec`/`Listening`/`Active`/`LastError`；`Stats` 提供 `Accepts`/`Dialed`/`Active`/`Bytes`/`Errors`/`Rejected` |
+| spec 归一化与校验 | `Apply` 先校验全部声明并以 `errors.Join` 聚合 `ErrInvalidSpec` 且不触碰既有状态：`id` 去空白非空唯一；`direction` 只能 `LocalForward`/`RemoteForward`；`proto` 留空归一化 `tcp` 且仅接受 `tcp`；`bind` 有效且端口非 0，IPv4-mapped 地址 unmapped 归一化；同 `direction+bind` 不允许重复（含禁用条目）；`target` 去空白非空且为 `host:port`，host 非空、端口 `1..65535`，`unix:` 明确拒绝；`IdleTimeout`/`MaxConns` 非负 |
+| 声明式 reconcile 与发布 | 缺失的旧映射停止并 `Unpublish`；禁用映射停止监听/`Unpublish` 但保留状态行；同 `direction+bind` 的 target/参数变化原地 `Publish` 新 spec 并更新状态（不重建 listener、不断已有连接）；`bind` 或方向变化先 `startMapping` 新 listener，成功后再 `stopMapping` 旧 listener；`Publish` nil 跳过，最多尝试 3 次（重试间隔 10ms，遵守 `ctx`），失败时关闭刚建 listener/取消 accept 并记录 `Status.LastError`；`Unpublish` 仅在原映射实际监听时调用 |
+| listener 与连接生命周期 | `-L` 经 `tcpterm.Stack.Listen(bind)`，`-R` 经 `RemoteTransport.Listen(ctx, spec)`（`netListener` 将 context 取消转换为关闭底层 listener）；`halfConn` 统一；accept 计数 `Accepts++`；`MaxConns > 0` 时活跃连接数达到上限立即关闭新连接并 `Rejected++`，不发起 dial；dial 超时 10s，成功 `Dialed++`，失败记 `Errors`/`LastError` 并关闭入站；relay 为两个 goroutine + 32 KiB `sync.Pool` buffer 双向拷贝，正常 EOF 传播 `CloseWrite`/`CloseRead` 半关闭，错误/超时关闭两侧，双向总字节累计 `Bytes`；空闲超时默认 5m（`IdleTimeout <= 0` 取默认），随读写活动刷新 deadline，超时计 `Errors`；accept 非 timeout 错误 `Errors++`、记录 `LastError`、`Listening=false` 并退出循环 |
+| `Close(ctx)` | 停止全部 listener/取消 accept，仅对曾监听的映射 `Unpublish`，按 deadline 等待活跃连接排空；超时强制关闭活跃连接、`Errors++` 并返回 `ctx.Err()`（`errors.Join`）；重复 `Close` 返回 `nil`；关闭后重复关闭不重复 `Unpublish` |
+| `TestSpecValidationAndDuplicateErrors` / `TestMissingDependencyReportsStatusAndError` / `TestLocalForwardBidirectionalHalvesAndStatus` / `TestMaxConnsRejectsWithoutDialing` / `TestDialFailureAndLastError` / `TestPublishRetryFailureReconcileAndUpdate` / `TestUnexpectedAcceptFailureMarksNotListening` / `TestRemoteForwardUsesTransportAndDialer` / `TestIdleTimeoutClosesActiveRelay` / `TestCloseDeadlineForcesActiveConnectionAndReturnsError` / `TestApplyCanceledPublishContext`（`internal/portmap/portmap_test.go`） | 11 项确定性单测，使用 fake stack/listener/dialer/publisher/remote 与内存双工 pipe：非法 spec 与重复 id/bind（含禁用 bind）、缺失 `-L` 栈/`-R` transport 错误及状态 `LastError`、`-L` 双向+半关闭+`Status`/`Stats`、`MaxConns` 不 dial 并计 `Rejected`、dial 失败记 `Errors`/`LastError`、publish 失败重试与原地更新/禁用/移除/换 bind 回滚及失败保留旧状态、listener 被关闭触发致命 accept 后 `Listening=false` 且 `Errors` 不重复、`-R` transport+自定义 dialer、空闲超时关闭活跃连接并计错误、短 deadline `Close` 强制关闭并返回 `DeadlineExceeded` 且 `Errors>0`、取消的 `Apply` 上下文关闭并清理 listener；`go test -race ./internal/portmap -count=1` PASS |
+| `cmd/fwdstack` 的 `port_map:` 接线（`cmd/fwdstack/daemon.go`） | `portMapSpecsFromConfig` 在打开设备前校验并映射全部 `port_map` 条目（id 非空唯一、bind 合法非 0 且 unmap、direction L/R、同 direction+bind 不重复、proto 留空或 tcp、target host:port 端口 1..65535、idle_timeout/max_conns 非负）；非法或启用 `R` 映射时 `runDataplane` 以退出码 1、`stage=portmap`、stderr 字段错误失败且 `OpenDevice` 0 次；禁用 `R` 允许启动；启用 `L` 时按 `tcp.*` 构造 native TCP 栈（`MaxConns`/`RecvBuffer`/`SendBuffer`/`IdleTimeout`/`ShutdownGrace`/`MaxConnsPerListener`/`ConnRate`/`ConnBurst`/`Trace`）与共享 `hostpath.Table`，注入 `forward.Dependencies.HostPath/TCPTerm`，native `SetSink` 调 `engine.Send`；`portMgr.Apply` 成功后将每个启用 `L` 的 `spec.Bind` 注册到 `hostpath.AddListener`；停止顺序为关闭设备 → `portMgr.Close(5s)` → `engine.Close` → `tcpStack.Close` → `ct.Close` |
+| `TestRunDataplaneLocalPortMapHandshake` / `TestRunDataplaneLocalPortMapRelaysBytes` / `TestRunDataplaneRemotePortMapFailsBeforeOpen` / `TestPortMapSpecsFromConfigMapsAndRejectsInvalid` / `TestRunDataplaneInvalidPortMapFailsBeforeOpen` / `TestRunDataplaneDisabledRemotePortMapStarts`（`cmd/fwdstack/p68_portmap_daemon_test.go`） | 6 项 CLI/映射测试：启用 `-L` 经真实 native 栈完成 SYN→SYN-ACK 握手；真实本地 TCP target 经 `-L` 双向转发 `hello`/`world`、校验回复 IPv4/TCP 校验和与端口并在 SIGTERM 后干净退出；启用 `-R` 在 `OpenDevice` 前以退出码 1、`stage=portmap` 失败且不输出启动行；config→spec 映射补齐字段并拒绝空 id/重复 id/重复 bind（含禁用项）/非法 bind/端口 0/方向/proto/target/负 idle/max；非法 `target`/空 `id` 在打开设备前退出 1；禁用 `-R` 可正常启动并 SIGTERM 退出 0 |
+| `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs`（`internal/contracts/runtime_adapters_contract_test.go`） | portmap 断言更新为真实 `portmap.NewManager`（无栈/无 transport 时 `Apply` 返回 `ErrMissingDependency` 且 `Status.LastError` 非空、空 spec `Apply` 成功、`Stats` 可读、`Close` 幂等、`Close` 后 `Apply` 返回 `ErrClosed`）；测试名与 gVisor/TCPTracker 仍为显式 stub 的断言保持不变 |
+| 文档与边界 | `docs/CONFIG.md` §15、`docs/api-contract.md` §18、`docs/DESIGN.md` 附录 J、`docs/FAQ.md` §15、`docs/DEPLOYMENT.md` §15、`docs/RELEASE.md` §15、`docs/TRACE.md` P68、`docs/PRODUCT-GAPS.md` §8、`docs/benchmarks.md` §65、CHANGELOG、README、`docs/README.md` 与 examples 注释只追加 P68 小节；既有 §1–§19 与旧 stub 历史描述保留。本轮不改 `internal/config` 校验/默认值、`internal/tcpterm`、`internal/forward`、`internal/queue` 或 `tunio` 后端；未新增独立基准，不把既有基准数字改标为 P68 |
+
+复验命令：
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/portmap -count=1
+go test ./internal/contracts -run '^TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestRunDataplaneLocalPortMap|^TestRunDataplaneRemotePortMap|^TestPortMapSpecsFromConfig|^TestRunDataplaneInvalidPortMap|^TestRunDataplaneDisabledRemotePortMap' -count=1 -v
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增 11 项 `internal/portmap` 单测与 6 项 CLI/映射测试、更新 1 项 portmap
+契约测试；`go test -race ./internal/portmap`、目标契约测试、CLI 映射测试、
+`gofmt -l .`（无输出）、`go build ./...`、`go vet ./...`、全量
+`go test ./... -count=1 -p 1` 与 `git diff --check` 均通过。本轮未新增基准
+（`docs/benchmarks.md` §65），不改既有队列/TCP 栈实现或配置校验；CLI `-R`
+需要未来 nexus `RemoteTransport`，portmap 自身 `Status`/`Stats` 尚未进入
+`-stats-json`。

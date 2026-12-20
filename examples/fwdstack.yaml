@@ -148,3 +148,8 @@ port_map:
     idle_timeout: 10m
     max_conns: 32
     enabled: false
+
+# P68: enabled direction: L mappings are now wired into the data plane
+# (native TCP stack + hostpath + forward). enabled direction: R mappings need a
+# nexus RemoteTransport; this CLI build has none, so keep reverse-ssh disabled
+# until that adapter is available.

@@ -5,6 +5,29 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P68 端口映射 `-L/-R` 落地并接入 CLI `-L`：`internal/portmap` 实现真实
+  `Manager`（`Apply` 声明式 reconcile、归一化/重复校验、同 bind 原地更新、
+  先建新后关旧、`Publish` 最多尝试 3 次/失败回滚与 `LastError`、`Status` 排序、
+  `Stats` 计数、幂等 `Close` 与 deadline 排空/强制关闭计错误），`NewManager`
+  以可选变参保留旧四参调用兼容；`-L` 经 `tcpterm.Stack.Listen`，`-R` 经
+  可选 `RemoteTransport`。连接路径实现 `MaxConns` 拒绝、10s dial 超时、默认
+  5m 空闲超时、32 KiB 池化双向 relay 与 `CloseWrite`/`CloseRead` 半关闭传播。
+  CLI 在打开设备前用 `portMapSpecsFromConfig` 校验形状；启用 `R` 因无 nexus
+  `RemoteTransport` 以 `stage=portmap` 失败，禁用 `R` 可启动；启用 `L` 时按
+  `tcp.*` 构造 native TCP 栈与共享 `hostpath.Table`，注入
+  `forward.Dependencies.HostPath/TCPTerm`，native sink 指向 `engine.Send`，
+  listener 注册 hostpath，停止按设备→portmap→engine→tcpstack→conntrack 清理；
+  `-stats-json` 的 `tcpterm` 段反映真实栈计数。新增
+  `internal/portmap/portmap_test.go`（11 项）与
+  `cmd/fwdstack/p68_portmap_daemon_test.go`（6 项，含真实本地 TCP target 经
+  `-L` 双向转发），并更新
+  `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` 的 portmap 断言
+  为真实行为（gVisor 仍为 stub）；未新增独立基准（`docs/benchmarks.md` §65）。
+  同步 CHANGELOG、README、docs/README、CONFIG §15、api-contract §18、DESIGN
+  附录 J、CONTRACT-MATRIX §20、FAQ §15、DEPLOYMENT §15、RELEASE §15、TRACE
+  P68、PRODUCT-GAPS §8 与 examples 注释。未新增依赖，docs 仅追加不重写既有
+  编号；CLI `-R`/tuncake/gVisor 仍缺，IPv6 NAT66 不变。
+
 - P67 conntrack 与 NAT44 落地并接入 forward/CLI：`internal/conntrack` 实现
   分片双向 key 表（`Lookup` 单分片读锁、热路径原子计数/`Update` 不持表锁）、
   TCP 状态机（SYN_SENT/SYN_RECV/ESTABLISHED/FIN_WAIT/CLOSE_WAIT/LAST_ACK/

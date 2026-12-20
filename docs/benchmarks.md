@@ -5910,3 +5910,26 @@ per-flow 项 5 样本集中在 661.9–683.4 ns/op。两项 5 样本内 B/op 与
   代码或 `bench/` 性能门禁；复跑先确认 B/op 与 allocs/op 仍为 104/2，两项
   计时后的 `Drops==b.N`、`Reason` 仅 `aqm_drop`、`BacklogPackets==1`、
   `ECNMarks==0` 断言均成立。
+
+## 65. P68 portmap：复用 native/forward 热路径，无新增独立基准（2026-12-21）
+
+P68 把 `internal/portmap` 从 stub 落地并接入 CLI `-L` 数据面，但没有新增需要
+单独计时的包处理算法或数据结构：
+
+- 数据面热路径完全复用既有实现：报文经既有 `hostpath.MatchTCP` 判定进入
+  `internal/tcpterm/native`，native 出站经 `forward.Engine.Send` 与既有路由/
+  出口队列/设备写路径；`portmap` 的 relay 只是两个 goroutine 的 32 KiB 池化
+  `io.CopyBuffer`，不是新的逐包协议解析器。`-R` 的库级路径使用调用方提供的
+  `RemoteTransport`，CLI 构建未启用。
+- 因此本轮**不新增、不提交伪造的基准数字**，也不把既有 P54/P56/P66/P67 的
+  数字改标为 P68。端口映射的确定性验证由单元/集成测试承担：
+  `internal/portmap/portmap_test.go` 覆盖校验/reconcile/半关闭/MaxConns/
+  publish 重试/空闲超时/关闭 deadline，`cmd/fwdstack/p68_portmap_daemon_test.go`
+  覆盖真实 native 握手与本地 TCP target 双向转发。两者均为功能与竞态测试，
+  不用于给出吞吐或延迟结论。
+- 性能边界提醒：`-L` 的 TCP 终结与双向 Go 拷贝不在 P67 §63 的
+  `forward.IngestUDP` 整包成本内；若后续需要容量规划，应单独增加 loopback
+  真实 socket 下的 relay 吞吐/首字节延迟与 `Apply` reconcile 开销基准，并在
+  同机同负载条件下记录样本。
+- 既有基准入口不变：`docs/benchmarks.md` §54（native TCP）、§56/§62（forward
+  出口/批量）与 §63（conntrack/NAT44）仍是当前可用的性能参考。

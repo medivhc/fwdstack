@@ -392,3 +392,40 @@ P67 把 `internal/conntrack` 与 `internal/nat` 从 stub 落地并接入数据�
 
 详见 [CONFIG.md](CONFIG.md) §14、[api-contract.md](api-contract.md) §17、
 [DESIGN.md](DESIGN.md) 附录 I 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §18。
+
+## 15. P68 portmap（-L/-R）能力补充
+
+P68 把 `internal/portmap` 从 stub 落地为真实端口映射管理器，并把
+`direction: L` 接入 CLI 数据面：
+
+- `portmap.Manager`：声明式 `Apply`/`Status`/`Stats`/幂等 `Close`；spec
+  校验与重复检测、缺失依赖 `ErrMissingDependency`、关闭后 `ErrClosed`；
+  `Publish` 最多尝试 3 次并在失败时回滚 listener/记录 `LastError`；同
+  direction+bind 原地更新不打断连接，bind/方向变更先建新后关旧，禁用/删除
+  会 `Unpublish`。新增每映射 `MaxConns` 拒绝、10s dial 超时、默认 5m 空闲
+  超时、32 KiB 池化双向 relay、半关闭传播、`Accepts`/`Dialed`/`Active`/
+  `Bytes`/`Errors`/`Rejected` 统计，以及带 deadline 的排空关闭（超时强制
+  关闭并计错误）。
+- 两种监听路径：`-L` 经 `tcpterm.Stack.Listen`，`-R` 经可选
+  `RemoteTransport.Listen`（`NewManager` 第五参为 variadic，旧四参调用兼容）。
+  `Close` 后状态保留且 `Listening=false`，非 timeout 的 accept 致命错误也会
+  清除监听状态。
+- CLI：`portMapSpecsFromConfig` 在打开设备前校验 `port_map` 形状；启用
+  `direction: R` 因缺少 nexus `RemoteTransport` 以退出 1、`stage=portmap`
+  失败；禁用 `R` 可启动。启用 `L` 时按 `tcp.*` 构造 native TCP 栈和共享
+  `hostpath.Table`，注入 `forward.Dependencies.HostPath/TCPTerm`，native
+  sink 指向 `engine.Send`，listener 注册到 hostpath；停止时按设备 →
+  portmap → engine → tcpstack → conntrack 顺序清理。
+- 新增测试：`internal/portmap/portmap_test.go`（11 项单元测试）、
+  `cmd/fwdstack/p68_portmap_daemon_test.go`（6 项 CLI/映射测试，含真实本地
+  TCP target 双向转发与握手），并更新
+  `internal/contracts/runtime_adapters_contract_test.go` 中 portmap stub
+  断言为真实行为；gVisor 仍为显式 stub。本轮未新增独立基准（`docs/benchmarks.md`
+  §65 说明沿用既有 native/forward 基线）。
+
+边界：无 nexus `RemoteTransport` 适配器/CLI `-R` 鉴权、无运行中配置 reload、
+portmap `Status`/`Stats` 未加入 `-stats-json`、不支持 `unix:` target/UDP 映射；
+`internal/config` 字段/校验、`internal/tcpterm`、`internal/forward` 队列与
+`tunio` 后端未改。详见 [CONFIG.md](CONFIG.md) §15、
+[api-contract.md](api-contract.md) §18、[DESIGN.md](DESIGN.md) 附录 J、
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §20。

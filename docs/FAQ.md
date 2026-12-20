@@ -536,3 +536,53 @@ DNAT 规则的 `iface` 必须等于入接口。
 NAT44 把 echo request 的 identifier 当作“端口”从 `port_min..port_max` 分配，
 从而让同一外部地址后的多台内部主机拥有不同映射；reply 会还原为原始 ID，
 ICMP 校验和同步重算。ICMPv4 校验和没有零值特例；IPv4 UDP 的零校验和保持为 0。
+
+## 15. P68 补充：port_map（-L/-R）与排障
+
+**现在可以在 CLI 里直接用 `port_map:` 了吗？**
+`direction: L` 且 `enabled: true` 的条目已接入真实数据面：fwdstack 在本地
+TCP 终止栈监听 `bind`，接受连接后按 10s 超时 dial `target`，并在两侧之间
+双向转发。`direction: R` 的库级路径需要 `RemoteTransport`；当前 CLI 构建没有
+nexus 传输，所以启用的 `R` 会在打开任何设备前以 `stage=portmap` 失败。保持
+`enabled: false` 的 `R` 条目可以留在配置里，不影响启动（`examples/fwdstack.yaml`
+即如此）。
+
+**启用 `-R` 时为什么直接退出 1、连 TUN 都不打开？**
+因为远端监听与鉴权必须经过 nexus 的 `RemoteTransport`，本仓库尚未提供该
+适配器；CLI 在 `OpenDevice` 之前调用 `portMapSpecsFromConfig` 并检查启用
+方向，失败时 stderr 提示 `remote (-R) mappings require a nexus RemoteTransport`，
+trace 中启动错误阶段为 `stage=portmap`，不会产生 `iface.open`。禁用该条目后
+可正常启动；后续接入 nexus 时应由远端适配器承担认证/ACL。
+
+**`-L` 连不上或数据没转发，先查什么？**
+1. `-check-config` 是否通过、`bind` 是否是本机/VPN 地址且端口非 0、条目是否
+   `enabled: true`；配置非法在打开设备前 `stage=portmap` 退出 1。
+2. 到 `bind` 的报文是否实际进入 fwdstack 所在接口并命中 `hostpath` 监听地址
+   （`bind` 需精确匹配目的地址+端口；TCP 校验和错误或分片未重组会在进入
+   TCP 栈前被丢弃）；路由是否需要指向该接口。
+3. 本机能否按 target `host:port` 连接到目标：`dial` 有 10s 超时，失败会计入
+   portmap `Errors` 并写 `Status.LastError`；`-stats-json` 的 `tcpterm` 段可看
+   原生栈的握手、注入/出站、`dropped`、`handshake_err`、`rate_limited` 等。
+4. 连接是否超过 `max_conns`：超限连接会被关闭并计入 `rejected`，不会 dial
+   目标；`0` 表示不设映射级上限（仍受 `tcp.max_conns` 等栈限制）。
+5. 空闲超过 `idle_timeout`（默认 5 分钟；配置 `0` 也取默认值）会关闭两侧并
+   计入错误；`tcp.idle_timeout` 是 TCP 栈自身的另一层超时。
+
+**一个方向关闭会不会把另一方向也立即断掉？**
+不会。relay 在读到一侧 EOF 时只对该侧执行 `CloseWrite` 并关闭反向读，
+另一方向仍可继续发送数据，直到对端也关闭；只有错误、RST 或空闲超时才同时
+关闭两侧。连接建立后若目标主动关闭，客户端仍可读到目标剩余数据。
+
+**`-stats-json` 里为什么没有 portmap 的 accepts/dials/rejected 字段？**
+P68 没有改动 §16 固定的 JSON 投影：`tcpterm` 段现在会反映 `-L` 使用的原生
+TCP 栈计数，但 `portmap.Manager.Status()`/`Stats()`（每映射 `Listening`/
+`Active`/`LastError` 与 `Accepts`/`Dialed`/`Active`/`Bytes`/`Errors`/`Rejected`）
+目前只在 Go 库级可用，未加入 `-stats-json`，也没有新增命令行 status 子命令
+或 HTTP 指标端点。
+
+**在库级调用 `Apply` 更新映射会中断已有连接吗？**
+只改 `target`/参数且 `direction`+`bind` 不变时会先发布新 spec 再原地更新，
+已有 listener/连接保持；改 `bind` 或方向时先建新 listener 再停旧的。发布最多
+尝试 3 次（间隔 10ms），最终失败关闭新 listener 并把错误写入 `Status.LastError`，
+保留旧状态。`Close(ctx)` 会等活跃连接在截止时间前排空，超时强制关闭并计入错误；
+`Close` 后不能再 `Apply`（返回 `portmap.ErrClosed`）。

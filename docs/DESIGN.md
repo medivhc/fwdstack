@@ -2497,3 +2497,92 @@ type Interface struct {
 - 未改动边界：`port_map`、`internal/queue/tuncake`、`internal/tcpterm/gvisor`
   与 `TCPTracker` 字段仍按原 stub/显式边界保留；本地 TCP 终结仍优先于
   conntrack，二者不跟踪同一条流；IPv6 只透传/分片重组，不做 NAT66。
+
+## 附录 J：P68 portmap `-L/-R` 实现与 CLI 接入（2026-12-21）
+
+> 追加附录：§7 给出 `portmap` 的接口草案，P68 将其中的 `Manager` 从 stub
+> 落地为真实实现，并把启用 `-L` 接入 `cmd/fwdstack` 数据面。既有 §1–§7
+> 与附录 A–I 的设计/历史边界不改写。
+
+### J.1 Spec、Manager 与声明式 reconcile
+
+- `internal/portmap/portmap.go` 实现 `Manager`：`Apply`、`Status`、`Stats`、
+  `Close`。`NewManager(cfg, st, d, pub, rt ...RemoteTransport)` 保留原四参
+  调用兼容，第五参为可选 `RemoteTransport`（`-R` 用）；`d == nil` 时使用
+  `net.Dialer`。缺失 `st`（`L`）或 `rt`（`R`）返回 `ErrMissingDependency`，
+  并在状态中保留 `LastError` 便于排障。
+- `Apply` 先归一化/校验全部声明：`id` 非空且唯一；`direction` 为
+  `LocalForward`/`RemoteForward`；`proto` 留空或 `tcp`；`bind` 为有效
+  `AddrPort` 且端口非 0（IPv4-mapped 地址 unmapped 归一化）；同
+  `direction`/`bind` 不重复（含禁用条目）；`target` 为 `host:port` 且端口
+  `1..65535`；`IdleTimeout`/`MaxConns` 非负。校验失败返回 `ErrInvalidSpec`
+  的 `errors.Join`，不触碰已有监听。
+- reconcile 保留禁用条目的状态行但不监听；同方向同 bind 的参数变化原地
+  `Publish` 新 spec 后更新状态（不重建 listener、不断已有连接）；bind 或方向
+  变化先 `startMapping` 新 listener，成功后再停旧 listener；删除/禁用先
+  `Unpublish` 再关闭 listener 并停止 accept。`Publish` 遵守调用方 `ctx`，
+  最多尝试 3 次（间隔 10ms）；若最终失败则关闭刚创建的 listener 并记录
+  `Status.LastError`，不会留下无发布记录的半成品监听。`Close` 后 `Apply`
+  返回 `ErrClosed`，`Close` 幂等。
+
+### J.2 listener 适配、半关闭与 relay
+
+- `-L` 使用 `tcpterm.Stack.Listen(bind)` 的 `tcpterm.Listener`；`-R` 使用
+  `RemoteTransport.Listen` 的 `net.Listener`。内部以 `acceptListener`/
+  `halfConn` 统一两者：`net.Conn` 通过 `netConnAdapter` 优先调用底层
+  `CloseWrite`/`CloseRead`，不支持半关闭时 `CloseWrite` 回退为整连接关闭。
+- 每个 accept 到的连接先检查 `MaxConns`（按映射活跃连接计数，超限关闭并
+  计入 `Rejected`，不发起 dial），随后在 10s dial 超时内调用 `Dialer` 连接
+  target。relay 使用两个 goroutine + 32 KiB `sync.Pool` buffer 双向
+  `io.CopyBuffer`；正常 EOF 时只 `CloseWrite` 对端并 `CloseRead` 本端，允许
+  另一方向继续；任一侧错误/超时则关闭两侧并回收两个 goroutine。空闲计时用
+  包装后的 `SetDeadline`（默认 5 分钟，可按映射 `IdleTimeout` 覆盖）随读写
+  活动刷新；超时关闭两侧并计入 `Errors`。成功转发的双向字节合计计入
+  `Bytes`，dial 成功计入 `Dialed`，每次 accept 计入 `Accepts`。
+- `Close(ctx)` 关闭所有 listener/cancel accept，`Unpublish` 活跃映射，并在
+  调用方 deadline 前等待连接排空；超时强制 `Close` 两侧并增加错误计数、
+  返回 context 错误。accept 遇到非 timeout 致命错误时清除 `Listening` 并写
+  `LastError`，不会继续显示“正在监听”。`Status()` 按 id 排序并同时提供
+  `Spec`、`Listening`、`Active`、`LastError`。
+
+### J.3 CLI 接线与生命周期
+
+- `cmd/fwdstack/daemon.go` 的 `portMapSpecsFromConfig` 在打开设备之前完成
+  port_map 形状校验与规范化。存在启用的 `R` 映射时，因其依赖 nexus
+  `RemoteTransport` 而本构建未提供，`runDataplane` 在打开任何设备前以
+  `stage=portmap` 退出 1；禁用条目不影响启动。
+- 存在启用的 `L` 映射时，CLI 以 `tcp.*` 字段构造 `tcpterm/native` 配置
+  （`MaxConns`/`RecvBuffer`/`SendBuffer`/`IdleTimeout`/`ShutdownGrace`/
+  `MaxConnsPerListener`/`ConnRate`/`ConnBurst`/`Trace`）并 `native.New`；
+  同时创建共享 `hostpath.Table`。二者填入 `forward.Dependencies.HostPath`/
+  `TCPTerm`，native `SetSink` 指向 `enginePtr.Send`，使 native 栈产生的
+  出站包复用既有路由/出口队列/设备写路径；`forward.New` 还把 TCPTerm 注册
+  到 stats collector。
+- 引擎建立后调用 `portMgr.Apply(ctx, specs)`，再把启用的 `L` listener 地址
+  注册到 `hostpath.AddListener`，随后才启动 `engine.Run`。数据面停止时按
+  “关闭设备 → `portMgr.Close(5s)` → `engine.Close` → `tcpStack.Close` →
+  `ct.Close`”顺序释放；启动任一阶段失败都经同一 `stop` 路径清理。
+- `forward.Engine` 的入口顺序不变：IPv4 校验 → 分片重组 → `hostpath.MatchTCP`
+  命中则 `TCPTerm.Inject` 并返回 `VerdictTerminated` → 否则才进入本地 UDP/
+  ICMP/conntrack/NAT/路由。因此 `-L` 映射流不会在 conntrack/NAT 中留下重复
+  状态；conntrack/NAT 配置与 P67 行为不变。
+
+### J.4 测试与边界
+
+- 单元测试 `internal/portmap/portmap_test.go` 用可控 `fakeStack`/
+  `fakeListener`/`fakeDialer`/`fakePublisher`/`fakeRemote` 与内存双工 pipe
+  固定 spec 校验/重复、缺失依赖、半关闭、MaxConns、dial 失败与 `LastError`、
+  publish 重试/失败回滚、原地更新/禁用/重绑、远程 transport、空闲超时、关闭
+  deadline 强制关闭与 canceled publish 回滚；`-race` 通过。
+- CLI 测试 `cmd/fwdstack/p68_portmap_daemon_test.go` 固定：真实 native 栈
+  握手、真实本地 TCP target 经 `-L` 双向转发字节、失败的 `-R` 在
+  `OpenDevice` 前以 `stage=portmap` 失败、配置映射与非法输入、禁用 `-R`
+  可启动。
+- 契约测试 `internal/contracts/runtime_adapters_contract_test.go` 的
+  `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` 已把 portmap
+  断言更新为真实 `Apply`/`Status`/`Stats`/`Close`/`ErrClosed`；gVisor 仍为
+  显式 stub。`internal/config`、`internal/tcpterm`、`internal/forward` 的既有
+  配置字段/接口与队列实现未改。
+- 仍未落地：nexus `RemoteTransport` 适配器与 CLI `-R` 认证/ACL、动态配置
+  重载入口、`port_map` 自身统计加入 `-stats-json`、`unix:`/UDP target、
+  gVisor adapter 与 `tuncake` 队列。

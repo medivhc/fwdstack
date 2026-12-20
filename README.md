@@ -952,3 +952,24 @@ docs/                      设计与使用文档
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 I、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §18 与
 > [docs/benchmarks.md](docs/benchmarks.md) §63。
+
+## P68 更新：portmap `-L/-R` 落地并接入 CLI `-L` 数据面（2026-12-21）
+
+> P68 把此前仍为 stub 的 `internal/portmap` 实现为真实端口映射管理器：
+> 声明式 `Apply`/`Status`/`Stats`/幂等 `Close`，校验与重复检测、publish
+> 最多尝试 3 次/失败回滚与 `LastError`、同 bind 原地更新、`MaxConns` 拒绝、
+> 10s dial 超时、默认 5m 空闲超时、32 KiB 池化双向 relay 与 TCP 半关闭传播，
+> 以及与 `net.Listener` 适配的 `-R` `RemoteTransport` 路径。CLI 在打开设备前
+> 校验 `port_map:` 形状；启用的 `direction: L` 真实接入 native TCP 栈与共享
+> `hostpath.Table`（native sink 指向 `engine.Send`，listener 注册到
+> hostpath），启用 `direction: R` 因本构建无 nexus `RemoteTransport` 以退出
+> 码 1、`stage=portmap` 失败，禁用 `R` 不阻止启动；`-stats-json` 的
+> `tcpterm` 段反映真实原生栈计数。新增 `internal/portmap/portmap_test.go`
+> （11 项）与 `cmd/fwdstack/p68_portmap_daemon_test.go`（6 项，含真实本地
+> TCP target 双向转发），并更新契约测试中的 portmap 断言；gVisor 与
+> `tun-cake` 仍为 stub，portmap 自身统计未加入 `-stats-json`，CLI `-R` 需
+> 未来 nexus 适配器。详见 [docs/CONFIG.md](docs/CONFIG.md) §15、
+> [docs/api-contract.md](docs/api-contract.md) §18、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 J、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §20 与
+> [docs/benchmarks.md](docs/benchmarks.md) §65。

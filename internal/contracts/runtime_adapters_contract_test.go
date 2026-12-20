@@ -296,10 +296,11 @@ func portMapSpecFromConfig(t *testing.T, pm config.PortMapConfig) portmap.Spec {
 	}
 }
 
-// TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs fixes the config
-// -> TCP termination/port mapping adapter boundary. The in-tree native stack
-// must accept config-derived limits and be constructible, while the gVisor and
-// portmap adapters must reject work with ErrNotImplemented until implemented.
+// TestContractConfigTCPAndPortMapAdapters fixes the config -> TCP
+// termination/port mapping adapter boundary. The in-tree native stack accepts
+// config-derived limits and is constructible; P68 makes the port mapping
+// manager reconcile local listeners and report status instead of returning
+// ErrNotImplemented. The gVisor adapter remains an explicit stub.
 func TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs(t *testing.T) {
 	const doc = `
 ifaces:
@@ -423,13 +424,30 @@ port_map:
 	if mgr == nil {
 		t.Fatal("portmap.NewManager returned nil manager")
 	}
-	if err := mgr.Apply(ctx, specs); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("portmap.Manager.Apply = %v, want ErrNotImplemented", err)
+	if err := mgr.Apply(ctx, specs); err != nil {
+		t.Fatalf("portmap.Manager.Apply = %v, want nil", err)
 	}
-	if err := mgr.Close(ctx); !errors.Is(err, errs.ErrNotImplemented) {
-		t.Fatalf("portmap.Manager.Close = %v, want ErrNotImplemented", err)
+	status := mgr.Status()
+	if len(status) != 2 {
+		t.Fatalf("portmap.Manager.Status = %+v, want 2 mappings", status)
 	}
-	requireNotImplementedPanic(t, "portmap.Manager.Status", func() { _ = mgr.Status() })
+	if status[0].Spec.ID != "ssh" || status[0].Listening || status[1].Spec.ID != "web" || !status[1].Listening {
+		t.Fatalf("portmap status = %+v, want disabled ssh and listening web", status)
+	}
+	if stats := mgr.Stats(); stats.Accepts != 0 || stats.Active != 0 || stats.Errors != 0 {
+		t.Fatalf("fresh portmap stats = %+v, want zero traffic", stats)
+	}
+	if err := mgr.Close(ctx); err != nil {
+		t.Fatalf("portmap.Manager.Close = %v, want nil", err)
+	}
+	for _, st := range mgr.Status() {
+		if st.Listening {
+			t.Fatalf("status after Close still listening: %+v", st)
+		}
+	}
+	if err := mgr.Apply(ctx, specs); !errors.Is(err, portmap.ErrClosed) {
+		t.Fatalf("Apply after Close = %v, want ErrClosed", err)
+	}
 }
 
 // TestContractForwardAssemblyAndQueueStatsBoundary fixes the daemon assembly

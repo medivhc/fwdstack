@@ -325,3 +325,50 @@ CLI：
   `Table.Stats()`/`NAT.Stats()`；进程停止时 conntrack `Close` 会清空
   `entries`，因此退出时 `entries` 通常为 0，而 `inserts`/`lookup_hit`/
   `snat_allocs`/`rewrites` 保留累计值。
+
+## 18. P68 数据面补充：portmap `Manager` 与 `port_map` CLI 边界
+
+> 追加节：不改 §1–§17 的端点编号、退出码或输出流向。P68 不新增 CLI flag、
+> 不新增进程级端点、不删除配置字段。
+
+### 18.1 `internal/portmap` 库级语义
+
+- `NewManager(cfg, st, d, pub, rt ...RemoteTransport) Manager`：第五个参数为
+  可选变参，旧的四参调用保持兼容。`d == nil` 回退到 `net.Dialer`；`st` 仅
+  `-L` 需要，`rt` 仅 `-R` 需要，缺失时 `Apply` 返回 `ErrMissingDependency`。
+- `Manager` 接口新增 `Stats() Stats`（`Accepts`/`Dialed`/`Active`/`Bytes`/
+  `Errors`/`Rejected`），`Status() []Status` 按 `Spec.ID` 排序并保留
+  `Spec`/`Listening`/`Active`/`LastError`；`Close` 后 `Apply` 返回
+  `ErrClosed`，`Close` 重复调用返回 `nil`。
+- `Apply(ctx, specs)` 先归一化并校验全部 spec（`id` 非空唯一、`direction`
+  为 L/R、`proto` 为空或 `tcp`、`bind` 合法且端口非 0、同 direction+bind
+  不重复（含禁用条目）、`target` 为 `host:port` 且端口 1..65535、idle/max
+  非负），任一项非法返回 `ErrInvalidSpec`（`errors.Join` 聚合）且不改动现有
+  状态。合法声明式 reconcile：新增/更新/禁用/删除；同方向同 bind 的
+  target/参数变更原地发布更新且不重建 listener，bind 或方向改变时先建新
+  listener 再关旧；`Publish` 最多尝试 3 次（间隔 10ms，遵守 `ctx`），失败
+  关闭新 listener 并记录 `LastError`。
+- 生命周期：accept 后按 `MaxConns` 拒绝超限连接（计入 `Rejected`，不 dial）；
+  dial 超时 10s；转发采用 32 KiB 池化 buffer，传播 `CloseWrite`/`CloseRead`
+  半关闭；`IdleTimeout <= 0` 使用默认 5 分钟，空闲超时关闭两侧并计入
+  `Errors`；`Bytes` 为双向字节合计。listener 出现非超时的 accept 错误时
+  `Listening=false` 并保留 `LastError`。
+- `Close(ctx)` 停止 listener、`Unpublish`、等待活跃连接排空；`ctx` 到期强制
+  关闭并计错误且返回 `ctx.Err()`。
+
+### 18.2 CLI `port_map:` 行为
+
+- 打开设备前由 `portMapSpecsFromConfig` 校验条目形状；非法条目退出码 1、
+  `stage=portmap`、stderr 含 `port_map[i].<field>`，不写 `iface.open`/启动行。
+- 启用的 `direction: R` 因缺少 nexus `RemoteTransport` 在打开设备前以
+  `stage=portmap` 失败；`enabled: false` 的 `R` 不阻止启动。
+- 启用的 `L` 启用 native TCP 终结栈 + 共享 `hostpath.Table`：
+  `forward.Dependencies.HostPath/TCPTerm` 被注入，native sink 调用
+  `engine.Send`，映射 listener 注册到 hostpath；停止顺序为关闭设备 →
+  `portMgr.Close` → `engine.Close` → `tcpStack.Close` → `ct.Close`。
+- `-stats-json` 的字段集合与含义不变（§16）；`tcpterm` 段现在反映真实
+  native 栈计数。portmap 自身的 `Status`/`Stats` 目前只通过 Go API 暴露，
+  未加入命令行 JSON 或新端点。
+- 既有退出码、stdout/stderr 归属、`forwarding=udp` 启动行和无 trace 时的
+  输出契约均不变；`-L` 数据面流量仍先经 `hostpath` 本地 TCP 判定进入
+  `tcpterm`，不进入 conntrack/NAT。

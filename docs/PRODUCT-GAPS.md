@@ -124,3 +124,39 @@ stub，一次性实现会同时改动多个高风险包，无法在本阶段给�
   应用层网关（ALG，如 FTP/SIP 载荷改写）。IP 分片会先由 `forward` 的重组路径
   合并为完整报文再进入 conntrack/NAT，NAT 本身不逐分片改写。
 - 没有多核扩展性/真实 TUN + NAT 吞吐压测数字；§6 的基准是单核单流成本。
+
+## 8. P68 回填：端口映射 `-L/-R` 缺口状态（2026-12-21）
+
+§7 结尾把 `internal/portmap`（`-L/-R` 端口映射）列为仍未回填的 stub，
+`port_map:` 配置可校验但不生效。本节只追加现状，不改写 §1–§7 的历史结论。
+
+已回填：
+
+- `internal/portmap` 不再是 stub：实现声明式 `Manager`（校验、重复检测、
+  reconcile、publish 最多尝试 3 次/回滚与 `LastError`、`Status`/`Stats`、
+  幂等关闭与 deadline 排空）；支持 `-L`（`tcpterm.Stack.Listen`）和 `-R`
+  （可选 `RemoteTransport`）两条 listener 路径；连接侧实现 10s dial 超时、
+  默认 5m 空闲超时、`MaxConns` 拒绝、32 KiB 池化双向 relay 与半关闭传播。
+- CLI `runDataplane` 在打开设备前校验 `port_map` 形状；启用的
+  `direction: L` 真实接入 native TCP 栈与共享 `hostpath.Table`，native sink
+  复用 `engine.Send` 出口路径，listener 注册到 hostpath，停止时按序排空并
+  关闭；配置非法或启用 `R` 以 `stage=portmap` 在打开设备前退出 1。禁用 `R`
+  条目允许存在。
+- 测试覆盖 `internal/portmap/portmap_test.go`（11 项，含并发 `-race`）与
+  `cmd/fwdstack/p68_portmap_daemon_test.go`（6 项，含真实本地 TCP target
+  经 `-L` 的握手与双向字节转发），并更新
+  `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs` 中 portmap stub
+  断言为真实行为。
+
+仍未回填：
+
+- 没有 nexus `RemoteTransport` 适配器与 CLI `direction: R` 运行路径，也没有
+  远端映射的认证/ACL；当前 CLI 启用任何 `R` 映射会在打开设备前失败。
+- 没有配置热重载入口；库级 `Apply` 支持 reconcile，但 CLI 只在启动时调用
+  一次。portmap 的 `Status`/`Stats` 尚未进入 `-stats-json`，也没有 HTTP 指标
+  端点或 `fwdstack stats` 子命令。
+- `target` 只支持 `host:port`，不支持 `unix:` 或 nexus 内部服务名；`proto`
+  只支持 `tcp`，不支持 UDP 映射；`tcpterm/gvisor` adapter 与
+  `queue/tuncake` 仍是 stub。
+- 没有针对 `-L` relay 吞吐/延迟的独立基准；新路径复用已有 native TCP 栈、
+  hostpath 与 forward 出口路径，其基线仍以既有 native/forward/§63 记录为准。

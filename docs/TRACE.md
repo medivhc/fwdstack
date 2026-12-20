@@ -240,3 +240,27 @@ P67 不新增 trace 事件名，也不改既有事件字段。conntrack 与 NAT4
 `lookup_miss`/`invalid`/`create_failed` 只通过 `-stats-json` 的
 `conntrack`/`nat` 段暴露（字段名不变，见 `docs/api-contract.md` §16/§17）。
 conntrack GC 本身不写 trace 事件。
+
+## P68 补充：portmap `-L` 的原生 TCP trace 与启动边界
+
+P68 不新增或改名任何 trace 事件，也不改变既有字段。启用
+`direction: L` 的 `port_map` 后，CLI 按 `tcp.*` 配置构造 native TCP 栈并把
+同一个 tracer 注入（`native.Config.Trace`），因此 `trace: true` 时会看到
+既有 `tcp.*` 事件（例如 `tcp.listen`、`tcp.conn.open`、
+`tcp.conn.idle_timeout`、`tcp.conn.limit_reached`、`tcp.conn.rate_limited`、
+`tcp.conn.retransmit`、`tcp.conn.recover`、`tcp.conn.close`、`tcp.listener.close`、
+`tcp.shutdown.begin`/`done`/`force`）；未启用 `L` 映射时不构造该栈，因此不会
+出现这些事件。portmap 自身的 accept/dial/byte 统计不写 trace。
+
+启动失败边界：`port_map` 条目形状非法或启用 `direction: R`（本构建无 nexus
+`RemoteTransport`）时，在打开任何设备前以退出码 1 失败，trace 写
+`dataplane.start.error(stage=portmap,error=…)`、`dataplane.stop(reason=startup_error)`
+并正常 `trace.stop`；不会出现 `iface.open`、`tcp.listen` 或 `dataplane.start`
+之后的启动行。监听失败（端口占用）或发布失败发生在设备打开后，同样以
+`stage=portmap` 失败，但已打开的设备/队列会经停止路径关闭，随后
+`dataplane.stop(reason=startup_error)`。
+
+`-stats-json` 行为不变：仍在 `dataplane.stop` 之前输出一行 JSON，其中
+`tcpterm` 段来自 native 栈真实计数；portmap 自身的 `Status`/`Stats` 不在该
+JSON 中。已知 `-L` 流的 TCP 报文经既有 `hostpath` → `tcpterm.Inject` 路径，
+致命注入错误/丢包沿用既有 `forward.drop` 与 native 统计，不新增事件名。

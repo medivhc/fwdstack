@@ -656,3 +656,79 @@ fwdstack -config examples/fwdstack.yaml -run-for 5s -stats-json
 示例见 `examples/fwdstack.yaml` 的 `conntrack:`/`nat:` 节；验证配置仍只需
 `fwdstack -config examples/fwdstack.yaml -check-config`。运行时可再加
 `-stats-json` 观察 `conntrack`/`nat` 计数。
+
+## 15. P68 补充：`port_map`（-L/-R）已接入数据面
+
+> 追加节：接续 §14，不改既有 §1–§14。§1/§7/§14 中“`port_map` 仍未接通”
+> 描述的是 P67 及之前的状态；P68 起 `internal/portmap` 不再是 stub，CLI
+> 数据面会把启用且方向为 `L` 的映射接入转发路径，方向 `R` 在库级通过
+> 可选 `RemoteTransport` 可用，但 CLI 构建没有 nexus 传输，启用时会在打开
+> 设备前明确失败。
+
+字段与校验规则（§4.8）不变：`id` 非空且唯一；`direction` 为 `L`/`R`；
+`proto` 仅支持 `tcp`（留空归一化为 `tcp`）；`bind` 为 `addr:port` 且端口
+非 0；同一 `direction` + `bind` 不重复；`target` 为 `host:port` 且端口
+`1..65535`；`idle_timeout`/`max_conns` 非负。`enabled: false` 的条目也会被
+CLI 校验配置形状，但不会监听、不会发布，也不要求 `R` 的传输依赖。
+
+启动顺序与失败边界：
+
+- `portMapSpecsFromConfig` 在打开任何 TUN 设备前校验全部条目并转换为
+  `portmap.Spec`；非法条目以退出码 1、`stage=portmap` 失败，stderr 带字段名，
+  不产生 `iface.open`。
+- 存在启用的 `direction: R` 时同样在打开设备前以 `stage=portmap` 失败：
+  `portmap: remote (-R) mappings require a nexus RemoteTransport, which is not
+  available in this build`。只含禁用 `R` 的配置可正常启动。
+- 存在启用的 `L` 时，CLI 按 `tcp.*` 构造原生 `tcpterm/native` 栈
+  （`max_conns`、`recv_buffer`、`send_buffer`、`idle_timeout`、
+  `shutdown_grace`、`max_conns_per_listener`、`conn_rate`、`conn_burst` 及
+  `Trace`），并创建共享 `hostpath.Table`；两者通过 `forward.Dependencies`
+  注入引擎。原生栈 sink 指向 `engine.Send`，每个启用的 `L` 映射在 `Apply`
+  后把 `bind` 注册到 `hostpath`，使目的为该 listener 的 TCP 报文经
+  `Inject` 进入 TCP 终结栈。
+- 映射在 `forward.Engine.Run` 之前完成 `Apply`。监听失败（例如端口占用）或
+  `Publish` 失败同样以 `stage=portmap` 失败；`stop` 路径会关闭设备，再依次
+  关闭 portmap manager、转发引擎与原生 TCP 栈，最后关闭 conntrack。
+
+运行时语义：
+
+- 每个连接的 `accept → dial → 双向 relay` 使用真实 host 网络 dial target
+  （10s 超时）；relay 使用 32 KiB 池化 buffer，传播 TCP 半关闭（FIN）并支持
+  对端继续读/写另一方向。`idle_timeout: 0` 使用默认 **5 分钟** 空闲超时；
+  空闲超时触发后关闭两侧并计入 portmap `Errors`。
+- `max_conns > 0` 按映射并发计数；超限连接被立即关闭并计入 `Rejected`，
+  不发起 target dial。
+- 库级 `Manager.Apply` 声明式 reconcile：同 `direction` + `bind` 的
+  target/参数更新原地生效（不打断已有连接）；`bind` 改变时先建立新
+  listener 再关闭旧 listener；禁用/删除会停止监听并 `Unpublish`。发布最多
+  尝试 3 次（重试间隔 10ms，遵守调用方 context），失败后 listener 回滚并
+  写入 `Status.LastError`。
+- `Close(ctx)` 停止 accept、关闭 listener 并 `Unpublish`，在 `ctx` 截止前
+  等待活跃连接排空；超时强制关闭并计一次错误、返回 context 错误；重复
+  `Close` 返回 `nil`，`Close` 后 `Apply` 返回 `portmap.ErrClosed`。
+- 观测：库级 `Manager.Status()`/`Manager.Stats()` 提供
+  `Accepts`/`Dialed`/`Active`/`Bytes`/`Errors`/`Rejected` 与每个映射的
+  `Listening`/`Active`/`LastError`；CLI `-stats-json` 的 `tcpterm` 段来自
+  原生 TCP 栈（握手、注入/出站、丢包、重传、限流、空闲关闭等），portmap
+  自身计数目前不在该 JSON 中。启用 trace 时原生栈会写既有 `tcp.*` 事件。
+
+示例：`examples/fwdstack.yaml` 的 `local-web`（`L`，`enabled: true`）现在会
+真实监听并经 native TCP 栈转发到 `10.0.0.2:80`；`reverse-ssh` 保持
+`enabled: false`，因此示例配置可直接在无 nexus 的 CLI 构建中启动。最小映射：
+
+```yaml
+port_map:
+  - id: local-web
+    direction: L
+    proto: tcp
+    bind: 10.0.0.1:8080
+    target: 10.0.0.2:80
+    idle_timeout: 5m
+    max_conns: 128
+    enabled: true
+```
+
+与既有 NAT44 的边界：本地 TCP 终结判定先于 conntrack/NAT，命中的映射流不会
+进入 conntrack 表；`-R` 的 nexus 认证/ACL 仍由远端传输实现，本仓库没有该
+适配器。详见 [DESIGN.md](DESIGN.md) 附录 J 与
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §20。

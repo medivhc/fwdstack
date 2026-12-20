@@ -15,9 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,15 +28,19 @@ import (
 	"github.com/medivhc/fwdstack/internal/config"
 	"github.com/medivhc/fwdstack/internal/conntrack"
 	"github.com/medivhc/fwdstack/internal/forward"
+	"github.com/medivhc/fwdstack/internal/hostpath"
 	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/nat"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
+	"github.com/medivhc/fwdstack/internal/portmap"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/queue/fifo"
 	"github.com/medivhc/fwdstack/internal/queue/shaper"
 	"github.com/medivhc/fwdstack/internal/route"
 	"github.com/medivhc/fwdstack/internal/stats"
+	"github.com/medivhc/fwdstack/internal/tcpterm"
+	"github.com/medivhc/fwdstack/internal/tcpterm/native"
 	"github.com/medivhc/fwdstack/internal/trace"
 	"github.com/medivhc/fwdstack/internal/tunio"
 	"github.com/medivhc/fwdstack/internal/udp"
@@ -179,6 +185,9 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		ct            conntrack.Table
 		natT          *nat.NAT
 		udpMux        udp.Mux
+		tcpStack      tcpterm.Stack
+		hostTable     hostpath.Table
+		portMgr       portmap.Manager
 		echoWG        sync.WaitGroup
 		createdQueues []queue.Discipline
 		queuedIfaces  = make(map[int]mountedQueue)
@@ -198,11 +207,17 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		// device is closed, which lets the engine's readers retire before
 		// Engine.Close waits for its goroutines and drains egress.
 		closeErr := closeIfaces()
-		if engine != nil {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = engine.Close(closeCtx)
-			cancel()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if portMgr != nil {
+			_ = portMgr.Close(closeCtx)
 		}
+		if engine != nil {
+			_ = engine.Close(closeCtx)
+		}
+		if tcpStack != nil {
+			_ = tcpStack.Close(closeCtx)
+		}
+		cancel()
 		if ct != nil {
 			ct.Close()
 		}
@@ -354,6 +369,48 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}
 	ct = conntrack.New(ctCfg, clk)
 
+	// Port mappings are validated before opening devices. Local (-L) mappings
+	// need the in-tree native TCP termination plane plus a shared hostpath table
+	// so the forwarder injects matching TCP segments into the stack; remote (-R)
+	// mappings need a nexus RemoteTransport, which this build does not provide.
+	portSpecs, perr := portMapSpecsFromConfig(cfg)
+	if perr != nil {
+		return fail("portmap", perr)
+	}
+	hasLocalPort, hasRemotePort := false, false
+	for _, spec := range portSpecs {
+		if !spec.Enabled {
+			continue
+		}
+		switch spec.Direction {
+		case portmap.LocalForward:
+			hasLocalPort = true
+		case portmap.RemoteForward:
+			hasRemotePort = true
+		}
+	}
+	if hasRemotePort {
+		return fail("portmap", fmt.Errorf("portmap: remote (-R) mappings require a nexus RemoteTransport, which is not available in this build"))
+	}
+	if hasLocalPort {
+		nativeCfg := native.DefaultConfig()
+		nativeCfg.MaxConns = cfg.TCP.MaxConns
+		nativeCfg.RecvBuffer = cfg.TCP.RecvBuffer
+		nativeCfg.SendBuffer = cfg.TCP.SendBuffer
+		nativeCfg.IdleTimeout = cfg.TCP.IdleTimeout
+		nativeCfg.ShutdownGrace = cfg.TCP.ShutdownGrace
+		nativeCfg.MaxConnsPerListener = cfg.TCP.MaxConnsPerListener
+		nativeCfg.ConnRate = cfg.TCP.ConnRate
+		nativeCfg.ConnBurst = cfg.TCP.ConnBurst
+		nativeCfg.Trace = tr
+		tcpStack, perr = native.New(nativeCfg)
+		if perr != nil {
+			return fail("portmap", fmt.Errorf("create native TCP stack: %w", perr))
+		}
+		hostTable = hostpath.New()
+		portMgr = portmap.NewManager(cfg, tcpStack, &net.Dialer{Timeout: 10 * time.Second}, nil)
+	}
+
 	for i, iface := range cfg.Ifaces {
 		mtu := iface.MTU
 		if mtu == 0 {
@@ -393,6 +450,8 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		Routes:    routes,
 		UDP:       udpMux,
 		ICMP:      icmpHandler,
+		HostPath:  hostTable,
+		TCPTerm:   tcpStack,
 		Trace:     tr,
 		Stats:     collector,
 	})
@@ -400,6 +459,9 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		return fail("engine", fmt.Errorf("create forwarding engine: %w", err))
 	}
 	enginePtr = engine
+	if tcpStack != nil {
+		tcpStack.SetSink(func(b *pkt.Buffer) error { return enginePtr.Send(b, 0) })
+	}
 	for i, item := range opened {
 		addrs := make([]netip.Prefix, 0, len(cfg.Ifaces[i].Addrs))
 		for _, raw := range cfg.Ifaces[i].Addrs {
@@ -431,6 +493,18 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 				trace.Str("kind", mount.kind),
 				trace.Int("limit", int64(mount.limit)),
 			)
+		}
+	}
+	if portMgr != nil {
+		if aerr := portMgr.Apply(ctx, portSpecs); aerr != nil {
+			return fail("portmap", fmt.Errorf("apply port mappings: %w", aerr))
+		}
+		if hostTable != nil {
+			for _, spec := range portSpecs {
+				if spec.Enabled && spec.Direction == portmap.LocalForward {
+					hostTable.AddListener(spec.Bind)
+				}
+			}
 		}
 	}
 	for _, addr := range opts.BindUDP {
@@ -486,6 +560,92 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	}
 
 	return stop(reason, level)
+}
+
+// portMapSpecsFromConfig converts validated port_map entries into portmap
+// specs. It performs the shape checks needed by direct library callers that
+// bypass config.Validate, and keeps disabled entries so Apply can report them.
+func portMapSpecsFromConfig(cfg config.Config) ([]portmap.Spec, error) {
+	if len(cfg.PortMap) == 0 {
+		return nil, nil
+	}
+	out := make([]portmap.Spec, 0, len(cfg.PortMap))
+	ids := make(map[string]int, len(cfg.PortMap))
+	binds := make(map[string]int, len(cfg.PortMap))
+	for i, pm := range cfg.PortMap {
+		id := strings.TrimSpace(pm.ID)
+		if id == "" {
+			return nil, fmt.Errorf("port_map[%d].id: must not be empty", i)
+		}
+		if prev, dup := ids[id]; dup {
+			return nil, fmt.Errorf("port_map[%d].id: duplicate mapping id %q (also port_map[%d])", i, id, prev)
+		}
+		ids[id] = i
+		bind, err := netip.ParseAddrPort(strings.TrimSpace(pm.Bind))
+		if err != nil {
+			return nil, fmt.Errorf("port_map[%d].bind %q: %w", i, pm.Bind, err)
+		}
+		if bind.Port() == 0 {
+			return nil, fmt.Errorf("port_map[%d].bind: port must not be 0", i)
+		}
+		bind = netip.AddrPortFrom(bind.Addr().Unmap(), bind.Port())
+		var dir portmap.Direction
+		var dirName string
+		switch strings.ToUpper(strings.TrimSpace(pm.Direction)) {
+		case "L":
+			dir, dirName = portmap.LocalForward, "L"
+		case "R":
+			dir, dirName = portmap.RemoteForward, "R"
+		default:
+			return nil, fmt.Errorf("port_map[%d].direction: unsupported direction %q (want L or R)", i, pm.Direction)
+		}
+		bindKey := dirName + "/" + bind.String()
+		if prev, dup := binds[bindKey]; dup {
+			return nil, fmt.Errorf("port_map[%d].bind: duplicate bind %s (also port_map[%d])", i, bind, prev)
+		}
+		binds[bindKey] = i
+		proto := strings.ToLower(strings.TrimSpace(pm.Proto))
+		if proto == "" {
+			proto = "tcp"
+		}
+		if proto != "tcp" {
+			return nil, fmt.Errorf("port_map[%d].proto: unsupported protocol %q (only tcp is supported)", i, pm.Proto)
+		}
+		target := strings.TrimSpace(pm.Target)
+		targetErr := func(format string, args ...any) error {
+			return fmt.Errorf("port_map[%d].target %q: "+format, append([]any{i, target}, args...)...)
+		}
+		if target == "" {
+			return nil, targetErr("must not be empty")
+		}
+		host, portStr, err := net.SplitHostPort(target)
+		if err != nil {
+			return nil, targetErr("invalid host:port: %v", err)
+		}
+		if host == "" {
+			return nil, targetErr("host must not be empty")
+		}
+		if port, err := strconv.Atoi(portStr); err != nil || port < 1 || port > 65535 {
+			return nil, targetErr("port %q must be 1..65535", portStr)
+		}
+		if pm.IdleTimeout < 0 {
+			return nil, fmt.Errorf("port_map[%d].idle_timeout: must be >= 0", i)
+		}
+		if pm.MaxConns < 0 {
+			return nil, fmt.Errorf("port_map[%d].max_conns: must be >= 0", i)
+		}
+		out = append(out, portmap.Spec{
+			ID:          id,
+			Direction:   dir,
+			Proto:       proto,
+			Bind:        bind,
+			Target:      target,
+			IdleTimeout: pm.IdleTimeout,
+			MaxConns:    pm.MaxConns,
+			Enabled:     pm.Enabled,
+		})
+	}
+	return out, nil
 }
 
 // natConfigFromConfig maps validated config NAT settings onto nat.Config.

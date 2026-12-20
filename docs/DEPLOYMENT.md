@@ -496,3 +496,72 @@ nat:
   且仍需有匹配的 `snat[]` 规则决定回程源。
 - NAT 只处理 IPv4；IPv6 继续透传/分片重组，不做 NAT66。`port_map`（`-L/-R`）
   仍未接入，不要用它承载生产映射。
+
+## 15. P68 部署补充：启用 `-L` 端口映射与 `-R` 边界
+
+> 追加节：接续 §14，不改既有 §1–§14。§14 末尾“`port_map`（`-L/-R`）仍未
+> 接入”描述的是 P67 状态；P68 起启用的 `direction: L` 会真实监听并经原生
+> TCP 栈转发，启用的 `direction: R` 在无 nexus 传输的 CLI 构建中会在打开
+> 设备前失败。
+
+最小本地映射片段（完整示例见 `examples/fwdstack.yaml`）：
+
+```yaml
+ifaces:
+  - name: tun0
+    addrs: [10.0.0.1/24]
+    forward: true
+routes:
+  - dst: 10.0.0.0/24
+    iface: tun0
+tcp:
+  max_conns: 1024
+  recv_buffer: 1MiB
+  send_buffer: 1MiB
+  idle_timeout: 10m
+port_map:
+  - id: local-web
+    direction: L
+    proto: tcp
+    bind: 10.0.0.1:8080
+    target: 10.0.0.2:80
+    idle_timeout: 5m
+    max_conns: 128
+    enabled: true
+```
+
+部署检查：
+
+- 先运行 `fwdstack -config <file> -check-config`。`port_map` 条目的 `id`
+  唯一非空、`direction` 为 `L`/`R`、`proto` 仅 `tcp`、`bind` 非 0 且同方向不
+  重复、`target` 为 `host:port` 且端口 `1..65535`、`idle_timeout`/`max_conns`
+  非负；配置形状非法时在打开任何 TUN 前退出 1、`stage=portmap` 且不写
+  `iface.open`（直接调用库入口绕过校验时也会在 `portMapSpecsFromConfig`
+  再检查一次）。
+- 当前 CLI 没有 nexus `RemoteTransport`。启用任何 `direction: R` 条目会在
+  打开设备前以退出码 1、`stage=portmap` 失败，stderr 提示需要
+  `RemoteTransport`；不需要的 `R` 条目保留 `enabled: false` 即不影响启动
+  （`examples/fwdstack.yaml` 的 `reverse-ssh` 即禁用）。
+- 监听失败（端口已被占用）或 `Publish` 失败同样以 `stage=portmap` 退出
+  1；此时已打开的设备、引擎与 TCP 栈会由停止路径关闭，不会留下半开监听。
+  `-L` 的监听地址是 `bind` 精确的本地 TCP 地址，`hostpath` 按该地址匹配
+  入站 TCP；请只绑定 VPN 地址或回环地址，确需 `0.0.0.0` 时自行用主机防火墙
+  限制来源并配置 `max_conns`/`tcp.max_conns`/`tcp.conn_rate` 等上限。
+- 内存规划同时考虑原生 TCP 栈（约 `tcp.max_conns × (recv_buffer+send_buffer)`
+  的上界，按实际读写增长）与每个映射的 `port_map[].max_conns`；超限连接立即
+  关闭并计入 `rejected`，不会 dial `target`。target 连接超时 10s；空闲超过
+  `idle_timeout`（缺省/0 为 5 分钟）会关闭两侧。TCP 栈自身的 `tcp.idle_timeout`
+  是另一层超时。
+- 本地终结优先于 conntrack/NAT：目的为 `bind` 的 TCP 报文进入 native TCP
+  栈，不会创建 conntrack 表项或占用 NAT 端口；普通转发流仍按 P67 的
+  conntrack/NAT 管线运行。
+- `stop` 顺序为关闭设备 → `portMgr.Close`（最多 5s 排空，超时强制关闭活跃
+  连接）→ `engine.Close` → `tcpStack.Close` → `ct.Close`。有长连接时停止可能
+  接近该排空上限；生产环境应结合 `idle_timeout` 与信号管理规划。
+- 观测：`-stats-json` 的 `tcpterm` 段来自真实原生栈（握手、注入/出站、
+  `dropped`、`handshake_err`、`rate_limited`、重传/恢复、空闲超时等）；
+  `port_map` 自身的 `Status`/`Stats` 目前只在 Go API，不在 JSON 中。启用
+  `trace: true` 可看到既有 `tcp.*` 事件（`tcp.listen`、`tcp.conn.open` 等）。
+
+仍未支持：CLI `-R` 与 nexus ACL、`unix:` target/UDP 映射、配置热重载与运行中
+映射状态端点。不要用当前构建承载未鉴权的公网 `-R` 映射。

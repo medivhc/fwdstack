@@ -197,3 +197,17 @@ ICMP echo ID 重映射、校验和重写），并接入 `forward.Engine` 与 CLI
 [CONFIG.md](CONFIG.md) §14、[api-contract.md](api-contract.md) §17、
 [DESIGN.md](DESIGN.md) 附录 I、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §18、
 [benchmarks.md](benchmarks.md) §63。
+
+## 14. P68 增补
+
+P68 落地真实 `internal/portmap`（`-L` 经 `tcpterm.Stack.Listen`、`-R` 经可选
+`RemoteTransport`；声明式 reconcile、publish 最多尝试 3 次/`LastError`、
+`MaxConns`、10s dial 超时、默认 5m 空闲超时、32 KiB 池化双向 relay 与半关闭、
+`Status`/`Stats`、带 deadline 的幂等 `Close`），并把启用的 `direction: L`
+接入 CLI 数据面：打开设备前校验 `port_map` 形状，启用 `R` 因无 nexus 传输以
+`stage=portmap` 失败，启用 `L` 时构造 native TCP 栈与共享 `hostpath.Table`
+注入 `forward.Engine`，native sink 复用 `engine.Send`，listener 注册到
+hostpath 并纳入停止清理；`-stats-json` 的 `tcpterm` 段随之反映真实栈计数。
+见 [CONFIG.md](CONFIG.md) §15、[api-contract.md](api-contract.md) §18、
+[DESIGN.md](DESIGN.md) 附录 J、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §20、
+[benchmarks.md](benchmarks.md) §65。
