@@ -1656,3 +1656,51 @@ git diff --check
 `go vet ./...`、目标 4 包 `-race`、`go test ./... -count=1 -p 1` 与
 `git diff --check` 全绿。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor
 adapter 仍为 stub。
+## 13. P63 续记：FIFO AQM `drop_interval` 跨包/CLI 契约与 forward 包级基准（2026-12-20）
+
+> 追加节：不改既有 §1–§12 与既有 §3.x 编号。分支 `p63-par-contract`，基于
+> `origin/main@37126bd`（已含 P62 §11/§12 与 benchmarks §57/§58）；只新增契约
+> 测试、`internal/forward` 包级基准与文档，不改生产代码。§11 已固定 FIFO
+> `drop_interval` 的包级语义（默认 1、计数 1-based 采样、非法值拒绝），§12 固定了
+> FIFO 阈值 ECN/AQM 的 IPv6 跨包与 CLI 边界；但 `drop_interval` 仍缺少
+> `config.Parse` → `queue.Registry` → `*fifo.FIFO` → `forward.Engine`
+> `Ingest`/`Send` 的采样放行/拒绝跨包契约，也缺少 CLI 挂载与非法 raw 的设备前
+> 拒绝边界，`docs/benchmarks.md` 也没有经过 `forward.Engine` 的采样 AQM 路径数字
+> （§57 只有 `internal/queue/fifo` 单包微基准，§58 只有 FIFO 阈值 AQM/ECN 包级
+> 基准）。本轮补齐上述缺口，并把 2 项 forward 基准追加为 `docs/benchmarks.md`
+> §59（接续 main 现有最大 §58，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestContractFIFODropIntervalForwardAndStats`（`internal/contracts/p63_fifo_drop_interval_contract_test.go`） | `config.Parse` 双接口/双路由与 `queues[1]`（`kind=fifo`、`limit=4`、`ecn_threshold=1`、`drop_threshold=2`、`drop_interval=2`）→ `fifo.Register` 注册表构造 `*fifo.FIFO` 且实现 `BatchDequeuer`，`drop_interval` 取 `0`/`-1`/`65536`/`x`/空串/空白串均返回 `ErrInvalidConfig` → `forward.New`/`AddInterface` + `stats.Collector` + trace。预填 2 包至 `drop_threshold=2` 后：第 1 个候选（计数 1，奇数）由 `Send` 拒绝并返回 `ErrAQMDropped`（非 `ErrEgressFull`）且无设备写；第 2 个候选（计数 2，偶数）经 `Ingest` 放行并连带预填包按 FIFO 出队，`ecn_threshold=1` 使 3 包 ECT 全部标 CE（TTL 64/64/63、DSCP 10/10/46 保持）；三处快照均为 3 包/93 B/1 drop/3 marks/`aqm_drop=1`。再预填 2 包后第 3 个候选（计数 3，奇数）由 `Ingest` 拒绝返回 `VerdictDrop`（归因入接口 0），第 4 个候选（计数 4，偶数）由 `Send` 放行并连带 2 包出队；最终 6 包/186 B/2 drops/6 marks/0 backlog/仅 `aqm_drop=2`，全局 drop 2、接口 0/1 各 1，trace 两条 `forward.drop(reason=aqm,bytes=31)` 各 1，`Close` 后池零泄漏 |
+| `TestContractDataplaneFIFODropIntervalMount`（`cmd/fwdstack/p63_fifo_drop_interval_contract_test.go`） | `config.Parse`（trace 落盘）→ CLI `runDataplane` + 双 `scriptedDevice`；tun1 挂载 `kind=fifo`/`limit=4`/`ecn_threshold=1`/`drop_threshold=1`/`drop_interval=3`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=fifo,limit=4)` 且 stdout 含 `queues=1`；FIFO 无整形，入队即出队，因此采样 AQM 在该数据面不会被触发：4 包按入站顺序 i01–i04 全部写出，前 3 包 ECT(0)/ECT(1)/ECT(0) 由 `ecn_threshold=1` 标 CE（DSCP 46/10/34 保持）、Not-ECT 保持 0，4 包均 31 B、TTL=63、IPv4/UDP 校验和与 payload/端口保持；`forward.drop` 计数 0、tun0 无写；SIGTERM 退出 0、stderr 空、两设备关闭 |
+| `TestContractDataplaneFIFODropIntervalInvalidRawFailsBeforeDeviceOpen` | 同文件：`drop_interval` 取 `0`/`-1`/`65536`/`half`/空串时 `config.Parse` 接受文档但 `runDataplane` 在打开设备前以 `exit 1`/`stage=queue` 失败，stderr 同时含 `fifo` 与 `drop_interval`，`OpenDevice` 调用 0 次、`iface.open`/`queue.attach` 均 0，`trace.stop` 仍落盘 |
+| `BenchmarkForwardFIFOAQMDropIntervalReject` / `BenchmarkForwardFIFOAQMDropIntervalSampled`（`internal/forward/p63_aqm_interval_bench_test.go`） | 新增 2 项 `internal/forward` 包级基准（`Limit=64`、`Pool(65535)`、64 B IPv4/UDP 模板；1 轮 × 5 样本，`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`，另 1 轮确认量级一致）：`drop_threshold=1`+`drop_interval=1` 预填 1 包后每次 `Ingest` 断言 `VerdictDrop`，中位数 **1012 ns/op**（951.4–1048，232 B/op、5 allocs/op）；`ecn_threshold=1`+`drop_threshold=1`+`drop_interval=4` 下放行即被引擎排空、每轮放行后真实重填 1 包恢复阈值，断言 `aqm_drop==⌈N/4⌉` 且 `Packets==1+2×admitted`、`ECNMarks==2×admitted`，中位数 **1694 ns/op**（1647–1721，442 B/op、10 allocs/op）；方法与边界见 `docs/benchmarks.md` §59 |
+
+复验命令：
+
+```sh
+go test ./internal/contracts -run '^TestContractFIFODropInterval' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneFIFODropInterval' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardFIFOAQMDropInterval' -benchmem -benchtime=1s -count=5
+```
+
+分支 `p63-par-contract` 复验命令与结果：
+
+```sh
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/contracts ./cmd/fwdstack ./internal/forward ./internal/queue/fifo -count=1
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增 FIFO `drop_interval` 跨包契约与 2 项 CLI 边界测试 PASS；2 项 forward
+基准 1 轮 × 5 样本 PASS（另 1 轮确认量级一致：采样项两轮中位数 1694→1616 ns/op
+差约 4.6%，拒绝项 1012→958.2 ns/op 差约 5.3%，仅作同机量级记录），B/op 与 allocs/op 在 5 个样本内稳定为 232/5 与
+442/10；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、目标 4 包 `-race`、
+`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。本轮不改
+`internal/queue/fifo`、`internal/forward`、`internal/config` 生产代码；`conntrack`/
+`nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。

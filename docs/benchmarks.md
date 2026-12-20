@@ -5485,3 +5485,64 @@ IPv6 较 IPv4 高约 8.4 ns（约 4.9%），低于阈值较 IPv4 标记低约 41
   `ResultAQMDropped`、`Drops==b.N`、`Reason["aqm_drop"]==b.N`、`Packets==1`、
   `BacklogPackets==1`、`ECNMarks==0`，ECN 标记项 `ECNMarks==b.N`，低于阈值项
   `ECNMarks==0` 且 ECN 保持 2。
+
+## 59. P63 FIFO AQM `drop_interval` 经 `forward.Engine` 的拒绝/采样放行基准（2026-12-20）
+
+> 追加节：接续现有最大节号 §58，不改既有 §1–§58。§57 只测
+> `internal/queue/fifo` 内单包 `Enqueue` 采样微基准（67.10 ns/op，1 样本），§58
+> 只测 FIFO 阈值 AQM 早丢弃与 ECN 标记的包级路径，都没有覆盖
+> `config.Parse`/`queue.Registry` 构造后的 `*fifo.FIFO` 挂在
+> `forward.Engine` 出口、经 `Ingest` 走解析/校验和/统计/路由/TTL 递减/入队采样/
+> 出队写设备/池回收的完整路径。本节补 2 项 `internal/forward` 包级基准，观察
+> “全部拒绝”与“1/4 丢弃 + 3/4 放行并排空”两条采样路径的量级；不构成门禁。
+
+### 59.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkForwardFIFOAQMDropIntervalReject` | `fifo.Register` → 注册表构造 `*fifo.FIFO`（`Limit=64`、`Pool(65535)`、`drop_threshold=1`、`drop_interval=1`）挂到 `forward.Engine` 接口 1（`benchSinkDevice`，无真实 I/O 阻塞）；`ResetTimer` 前预填 1 个 64 B IPv4/UDP 包（DSCP 46/ECT(0)）使队列处于阈值命中态。计时内每次 `Ingest` 一个新构造的 64 B 池化包（`now=i+1`），断言返回 `VerdictDrop`；覆盖 `ip.Parse`、IPv4 校验和验证、入站统计、路由查找、TTL 递减、`Enqueue` 阈值判断 + 1-based 候选计数 + 模运算、`aqm_drop` 记账/trace 与池归还，无设备写。计时后断言 `Packets==1`、`Drops==Reason["aqm_drop"]==b.N`、`ECNMarks==0`、`BacklogPackets==1` |
+| `BenchmarkForwardFIFOAQMDropIntervalSampled` | 同构造，但 `ecn_threshold=1`、`drop_threshold=1`、`drop_interval=4`，使候选按 1、5、9… 丢弃、其余放行。计时内每次 `Ingest` 一个 64 B 池化 ECT(0) 包：拒绝分支只计丢弃；放行分支由引擎同步 `Enqueue` + 循环 `Dequeue` + 设备写 + 池归还排空，随后基准在计时区内真实重填 1 包恢复阈值（重填本身是 `Enqueue` 真实工作，不是空转）。计时后断言仅 `aqm_drop` 一类原因且等于 `⌈b.N/4⌉`、`queue_full==0`，并用 `Packets==1+2×admitted`、`ECNMarks==2×admitted`（放行轮各排空 2 个 ECT 包、末尾重填包保持未标记）交叉校验采样计数、排空与标记三者一致 |
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardFIFOAQMDropInterval' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行，基准与
+重负载测试分开执行；本节记录 1 轮 × 5 样本（另有 1 轮确认量级一致）。B/op 与
+allocs/op 在 5 个样本内完全一致（232/5 与 442/10），与 §47/§50/§52/§53/§56/§58
+同一观测口径。预填与重填发生在同一计时口径内，采样项每轮的真实工作量（拒绝或
+放行+排空+重填）由基准末尾的 `Drops`/`Packets`/`ECNMarks` 断言固定。
+
+### 59.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkForwardFIFOAQMDropIntervalReject` | **1012 ns/op** | 951.4–1048 | 232 | 5 |
+| `BenchmarkForwardFIFOAQMDropIntervalSampled` | **1694 ns/op** | 1647–1721 | 442 | 10 |
+
+拒绝路径中位数为 **1012 ns/op**，采样混合路径为 **1694 ns/op**（高约 67.4%）。
+采样项每次放行要多做一次 `Dequeue`、一次设备写与一次重填 `Enqueue`，因此单次
+迭代分配翻倍（442/10 对 232/5）、耗时明显高于纯拒绝路径；两条路径都远高于
+§57 的 67.10 ns/op，因为后者只计时 `internal/queue/fifo` 内的单次 `Enqueue`，
+不含 `forward.Engine` 的解析/校验和/统计/路由/TTL/出队写设备。这些差值仅作同机
+量级记录，不应据此推断生产环境排序。
+
+### 59.3 判读与边界
+
+- 2 项只覆盖 `forward.Engine` 同步（未 `Run`）路径上的 FIFO 采样 AQM 拒绝与
+  放行+排空；不覆盖 `Run` 的 egress owner 协程、`clock.VirtualClock` 定时器、
+  `stats.Collector` 快照、`forward.drop` trace 内容与 CLI `runDataplane` 设备写/
+  信号退出。这些由 `docs/CONTRACT-MATRIX.md` §11/§13 的契约测试固定。
+- 基准不覆盖 `drop_interval` 的其它取值（2、3、65535）、`drop_threshold=0`
+  （关闭采样）、`ecn_threshold=0`、阈值等于 `limit`、`closed`/`nil_buffer`/
+  `queue_full` 硬检查优先级、`DequeueBatch` 或 IPv6 模板；这些由
+  `internal/queue/fifo` 包级测试与 `docs/CONTRACT-MATRIX.md` §11/§12/§13 覆盖。
+- 采样项的重填在计时区内，属于真实工作量，因此该数字包含“放行后立刻补满阈值”
+  的成本，不代表纯放行吞吐；复跑时先确认 `Drops==⌈N/4⌉`、
+  `Reason` 仅含 `aqm_drop`、`Packets==1+2×admitted`、`ECNMarks==2×admitted`、
+  `BacklogPackets==1`、`Close` 后 `pool.Outstanding()==0`，再比较 ns/op。
+- 计时内包含池取/归还与 64 B 拷贝，但不包含真实设备 I/O、CLI 进程启动或跨核
+  竞争；跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
+  `GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。
