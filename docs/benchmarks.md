@@ -5546,3 +5546,61 @@ allocs/op 在 5 个样本内完全一致（232/5 与 442/10），与 §47/§50/�
 - 计时内包含池取/归还与 64 B 拷贝，但不包含真实设备 I/O、CLI 进程启动或跨核
   竞争；跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
   `GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。
+
+## 60. P64 fair/prio AQM 早丢弃经 `forward.Engine` 的拒绝路径基准（2026-12-20）
+
+> 追加节：接续现有最大节号 §59，不改既有 §1–§59 编号或引用。P64（分支
+> `p64-par-contract`，基于 `origin/main@48b7bb4`）只新增契约测试、基准与文档，
+> 不改生产代码。§56 已为 `internal/queue/shaper` 的 shaper/fair/prio 三类队列
+> 记录包内 `Enqueue` 的 AQM 早丢弃微基准（约 127–130 ns/op），§59 为 FIFO
+> `drop_interval` 记录经 `forward.Engine.Ingest` 的拒绝/采样放行基准，但都
+> 没有 fair/prio 的 AQM 拒绝路径经 `config.Parse` → `queue.Registry` →
+> `*shaper.Fair`/`*shaper.Prio` 挂到 `forward.Engine` 出口后的完整路径数字。
+> 本节补 2 项 `internal/forward` 包级基准，只观察“共享阈值已命中、每包必被
+> AQM 拒绝”这一条路径的量级；不构成门禁。
+
+### 60.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkForwardFairAQMDropReject` | `shaper.RegisterFair` → 注册表构造 `*shaper.Fair`（`Limit=64`、`Pool(65535)`、`rate=1gbit`、`burst=64kb`、`flows=8`、`quantum=1500`、`drop_threshold=1`）挂到 `forward.Engine` 接口 1（`benchSinkDevice`，无真实 I/O 阻塞）；`ResetTimer` 前预填 1 个 64 B IPv4/UDP 包（DSCP 46/ECT(0)）使共享计数命中阈值。计时内每次 `Ingest` 一个新构造的 64 B 池化包（`now=i+1`），断言返回 `VerdictDrop`；覆盖 `ip.Parse`、IPv4 校验和验证、入站统计、路由查找、TTL 递减、`Fair.Enqueue` 的 `closed`/`nil_buffer`/`queue_full`/`exceeds_burst` 硬检查与共享 `drop_threshold` 判断（位于 flow 查找/创建之前，因此 flow 表恒为 1）、`aqm_drop` 记账与池归还，无设备写。计时后断言 `Packets==1`、`Drops==Reason["aqm_drop"]==b.N`、`ECNMarks==0`、`BacklogPackets==1`、`len(Reason)==1` |
+| `BenchmarkForwardPrioAQMDropReject` | 同构造，但为 `shaper.RegisterPrio` → `*shaper.Prio`（`Limit=64`、`rate=1gbit`、`burst=64kb`、`bands=2`、`dscp=46=0`、`default_band=1`、`drop_threshold=1`）。计时内每次 `Ingest` 一个 64 B 池化包并断言 `VerdictDrop`；覆盖同一引擎前置路径加上 `Prio.Enqueue` 的共享 `drop_threshold` 判断（位于 DSCP→band 分类之前，因此 band 计数保持 0/1 不被扰动）与 `aqm_drop` 记账。计时后断言与 fair 项相同 |
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForward(Fair|Prio)AQMDropReject$' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行，基准与
+重负载测试分开执行；本节记录 1 轮 × 5 样本（另有 1 轮确认量级一致）。B/op 与
+allocs/op 在 5 个样本内完全一致（216/4），与 §56/§59 同一观测口径。
+
+### 60.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkForwardFairAQMDropReject` | **816.1 ns/op** | 806.5–820.9 | 216 | 4 |
+| `BenchmarkForwardPrioAQMDropReject` | **823.6 ns/op** | 807.0–840.8 | 216 | 4 |
+
+第二轮（同口径复跑）中位为 fair **815.1 ns/op**（809.1–849.6）、prio
+**829.5 ns/op**（814.5–963.2），与上表差约 0.1% 与 0.7%，仅作同机量级记录。
+两项都明显高于 §56 的 127–130 ns/op：§56 只计时 `internal/queue/shaper` 内的
+单次 `Enqueue`，本节还包含 `forward.Engine` 的解析、IPv4 校验和验证、入站
+统计、路由查找、TTL 递减与池取/拷贝/归还。这些差值仅作同机量级记录，不应据此
+推断生产环境排序。
+
+### 60.3 判读与边界
+
+- 2 项只覆盖 `forward.Engine` 同步（未 `Run`）路径上的 fair/prio AQM 拒绝；
+  不覆盖 `Run` 的 egress owner 协程、`clock.VirtualClock` 定时器、
+  `stats.Collector` 快照、`forward.drop` trace 内容与 CLI `runDataplane` 设备写/
+  信号退出。这些由 `docs/CONTRACT-MATRIX.md` §8/§10/§14 的契约测试固定。
+- 基准只覆盖“共享阈值已命中、必被拒绝”的路径；不覆盖 per-flow
+  `flow_drop_threshold`、`drop_threshold=0`（关闭 AQM）、阈值等于 `limit`
+  （硬 `queue_full` 优先）、`closed`/`nil_buffer`/`exceeds_burst` 优先级、
+  放行+DRR/严格优先级排空、`DequeueBatch` 或 IPv6 模板；这些由
+  `internal/queue/shaper` 包级测试与 `docs/CONTRACT-MATRIX.md` §8/§10/§14 覆盖。
+- 计时内包含池取/归还与 64 B 拷贝，但不包含真实设备 I/O、CLI 进程启动或跨核
+  竞争；跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
+  `GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。

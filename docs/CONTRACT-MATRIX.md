@@ -1336,6 +1336,15 @@ git diff --check
 - `portmap`、`queue/tuncake` 与 gVisor adapter 仍是 stub：§3.21 已固定配置 `port_map` → `portmap.Spec`、`tcpterm/native` 配置构造与空匹配，以及 gVisor/portmap 未实现入口的显式失败；`hostpath`、`stats`、`clock` 已有包级实现和契约（§3.20），P51 起已接入 `forward` 数据面循环，P53 固定 `hostpath`+native 经 `forward` 的本地 TCP 拦截/转发/坏校验和拒绝边界（§3.25），P54 固定库级完整本地 TCP 流（§3.27）与 `shaper` 整形/egress deadline 调度（§3.26），P55 补齐 `shaper` 跨包与 CLI 实路径（§3.28）并固定 `fair` 流公平 DRR 队列/CLI 挂载（§3.29），P56 补齐 `fair` 跨包与 CLI DRR 实路径（§3.30），P57 恢复并补齐 `prio` 跨包与 CLI 严格优先级实路径（§3.31/§3.32），P58 补齐 `fair` 阈值 ECN 标记的包级/`forward`/CLI 参数校验边界（§3.33）；但 CLI 数据面仍只装配 `forwarding=udp`（未接 TCP 终结），portmap 运行路径也未接入。
 - Wintun 契约在 Linux 上验证配置/包边界，P46 起 `smoke-xplat.sh` 还会校验 windows/amd64 产物身份并编译 Windows 平台/Wintun 契约测试二进制；真实 DLL、适配器创建和权限仍由 Windows runner 验收。Android 真机上的 `VpnService.establish()` 网络切换同样由设备/模拟器验收，共享 fd 生命周期契约已在 linux/android 构建中执行。
 - darwin 本轮只固定 TCP/UDP 数据面语义，未实现 `tun_darwin`/NetworkExtension，因此没有真实 macOS TUN 收发契约；macOS CI 运行 `go test -short`，网络扩展/权限仍属后续工作。
+- P64 续记（§14）已把 `fair`/`prio` 的阈值 ECN 从 IPv4 扩到 IPv6 经
+  `config.Parse` → `queue.Registry` → `forward.Engine.Run` 的跨包路径与 CLI
+  `runDataplane` 数据面，并把 `queue.BatchDequeuer` 与阈值 ECN、token 桶阻塞、
+  DRR 轮转、严格优先级组合固定为契约；同时固定 CLI 对“跨 kind raw 参数”在
+  打开设备前的 `stage=queue` 拒绝。仍未覆盖：`DequeueBatch` 经
+  `forward.Engine.Run` egress owner 的批量出队路径（引擎当前逐包 `Dequeue`）、
+  `drop_interval` 与 `fair`/`prio`/`shaper` 的组合（该旋钮仅 `fifo` 支持）、
+  AQM 与 `flow_limit`/`flow_drop_threshold` 在 IPv6 下的交互，以及上面列出的
+  conntrack/NAT/portmap/tuncake/gVisor stub 边界。
 
 ## 5. P59 续记：shaper 阈值 ECN 标记（§3.34，2026-12-20）
 
@@ -1704,3 +1713,60 @@ git diff --check
 `go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。本轮不改
 `internal/queue/fifo`、`internal/forward`、`internal/config` 生产代码；`conntrack`/
 `nat`/`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
+
+## 14. P64 续记：fair/prio IPv6 阈值 ECN 跨包/CLI 契约、`DequeueBatch` 阈值契约与 forward AQM 拒绝基准（2026-12-20）
+
+> 追加节：不改既有 §1–§13 与既有 §3.x 编号；§13 的 P63 记录保留不变。分支
+> `p64-par-contract`，基于 `origin/main@48b7bb4`（已含 P63 §13 与 benchmarks
+> §59）；只新增契约测试、`internal/forward` 包级基准与文档，不改生产代码。
+> 核对既有覆盖后仍有以下缺口：§12/§13 已把 FIFO 阈值 ECN/AQM 固定到 IPv6 与
+> `drop_interval`，§10 只给 shaper 做了 IPv6 AQM+ECN 端到端，`fair`/`prio` 的
+> 阈值 ECN 仅在 IPv4 下经 `forward.Engine.Run` 验证（§52/§50 是包级 IPv6 基准，
+> §3.30/§3.32 的跨包契约是 IPv4）；`queue.BatchDequeuer` 只被固定为“保序 +
+> 受 `max`/`cap(dst)` 限制”，没有任何契约把 `DequeueBatch` 与阈值 ECN、token
+> 桶阻塞、DRR 轮转、严格优先级组合起来；CLI 非法 raw 用例只覆盖同一 kind 内的
+> 非法值/空值，未固定“跨 kind 参数必须被拒绝”；`docs/benchmarks.md` 也没有
+> fair/prio 的 AQM 拒绝路径经 `forward.Engine` 的数字（§56 只测
+> `internal/queue/shaper` 包内 `Enqueue`，§59 只测 FIFO）。本轮补齐上述缺口，
+> 并把 2 项 forward 基准追加为 `docs/benchmarks.md` §60（接续 main 现有最大
+> §59，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestContractFairECNThresholdIPv6ForwardRunAndStats`（`internal/contracts/p64_fair_prio_ecn_ipv6_contract_test.go`） | `config.Parse` IPv6 双接口/双路由 + `queues[1]`（`kind=fair`、`limit=5`、`rate=800`、`burst=53b`、`flows=2`、`quantum=51`、`ecn_threshold=4`、`flow_ecn_threshold=2`）→ `shaper.RegisterFair` 注册表构造 `*shaper.Fair` 且实现 `BatchDequeuer` → `forward.New`/`Ingest`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`；51 B IPv6/UDP 下即时 p0（DSCP46/ECT(0)）在 count 1 低于两阈值保持 ECT(0)，随后 flow A 3 包/flow B 2 包按 DRR 在精确 490/510/510/510/510 ms 写出 A1/B1/A2/B2/A3，其中 A1(5,3) 与 B1(4,2) 由共享阈值标 CE、A2(3,2) 仅由 per-flow 阈值标 CE、B2(2,1) ECT(0) 与 A3(1,1) Not-ECT 保持；每包 51 B、hop limit 63、IPv6 地址/DSCP/ECN 位/UDP 伪首部校验和/payload 均保持；`fair`/collector/engine 三层快照运行前 6 包/306 B/0 drop/0 mark/5 backlog，运行后 6 包/306 B/0 drop/3 marks/0 backlog，取消+`Close` 后池零泄漏 |
+| `TestContractPrioECNThresholdIPv6ForwardRunAndStats` | `config.Parse` IPv6 + `queues[1]`（`kind=prio`、`limit=4`、`rate=800`、`burst=53b`、`bands=2`、`dscp=46=0`、`default_band=1`、`ecn_threshold=2`）→ `shaper.RegisterPrio` → `forward.Run`：即时 band0 p0 在 count 1 保持 ECT(0)；到达序 h01/l01/h02/l02 在精确 490/510/510/510 ms 按严格优先级写成 h01/h02/l01/l02，h01(count 4) 标 CE、h02 为 Not-ECT 不变、l01(count 2) 标 CE、l02(count 1) 保持 ECT(1)；三层快照 5 包/255 B/0 drop/2 marks/0 backlog，取消+`Close` 后池 0 |
+| `TestContractDataplaneFairECNThresholdIPv6Marking`（`cmd/fwdstack/p64_ecn_ipv6_contract_test.go`） | CLI `runDataplane` + 双 `scriptedDevice`：tun1 挂载 `kind=fair`/`limit=5`/`rate=800`/`burst=53b`/`flows=2`/`quantum=51`/`ecn_threshold=4`/`flow_ecn_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=fair,limit=5)` 且 stdout 含 `queues=1`；6 包 i01/a01/b01/a02/b02/a03 全部按 DRR 写出且首延迟 >=300 ms（真实 800 bit/s 重填），ECN 依次 2/3/3/3/2/0、DSCP 46/10/46/34/46/0 保持，hop limit 63、IPv6 地址、UDP 伪首部校验和与 payload 保持；tun0 无写、无多余写；SIGTERM 退出 0、stderr 空、两设备关闭 |
+| `TestContractDataplanePrioECNThresholdIPv6Marking` | 同文件：tun1 挂载 `kind=prio`/`limit=4`/`bands=2`/`dscp=46=0`/`default_band=1`/`ecn_threshold=2`；5 包 i01/h01/l01/h02/l02 按严格优先级写成 i01/h01/h02/l01/l02，ECN 2/3/0/3/1、DSCP 46/46/46/10/34 保持，首延迟 >=300 ms，`queue.attach(kind=prio,limit=4)`，退出 0、设备关闭 |
+| `TestContractFIFODequeueBatchThresholdECN`（`internal/contracts/p64_batch_dequeue_contract_test.go`） | `fifo.Register` 注册表构造 `limit=6`/`ecn_threshold=2` 的 `*fifo.FIFO`：`DequeueBatch(dst cap=2, max=3)` 返回 2（受 `cap(dst)` 限制）且两包在 count 3/2 时 ECT(0)/ECT(1) 均标 CE、`ECNMarks=2`；剩余 1 包在 count 1 出队保持 Not-ECT，最终 2 marks/0 backlog/0 drop，池 0 |
+| `TestContractShaperDequeueBatchTokenBound` | `shaper.Register` 构造 `limit=6`/`rate=800`/`burst=35b`/`ecn_threshold=2`：`DequeueBatch(max=3, now=0)` 仅返回 1（35 B 桶只够 1 个 31 B 包）且该包在 count 3 标 CE；`NextDeadline(0)` 精确为 270 ms，1 ns 前批量返回 0、到点返回 1；第三包在 580 ms 返回 1 但 count 1 低于阈值保持 ECT(0)；最终 3 包/93 B/2 marks/0 backlog，池 0 |
+| `TestContractFairDequeueBatchKeepsDRRAndFlowECN` | `shaper.RegisterFair` 构造 `limit=6`/`flows=2`/`quantum=31`/`ecn_threshold=3`/`flow_ecn_threshold=2`：单次 `DequeueBatch(max=5)` 按 DRR 返回 a01/b01/a02/b02/a03，ECN 依次 3/3/3/2/0（前两包共享阈值、第三包仅 per-flow、后两包低于两阈值），5 包/155 B/3 marks/0 backlog，池 0 |
+| `TestContractPrioDequeueBatchKeepsStrictPriority` | `shaper.RegisterPrio` 构造 `limit=4`/`bands=2`/`dscp=46=0`/`default_band=1`/`ecn_threshold=2`：到达序 h01/l01/h02/l02 的单次 `DequeueBatch(max=4)` 按严格优先级返回 h01/h02/l01/l02，ECN 依次 3/0/3/1（h02 为 Not-ECT），4 包/124 B/2 marks/0 backlog，池 0 |
+| `TestContractDataplaneCrossKindRawParamsFailBeforeDeviceOpen`（`cmd/fwdstack/p64_cross_kind_raw_contract_test.go`） | CLI 九例跨 kind raw：`shaper`/`fair`/`prio` 传 `drop_interval`、`fifo`/`shaper`/`prio` 传 `flow_drop_threshold`、`fifo`/`shaper`/`prio` 传 `flow_ecn_threshold`；`config.Parse` 接受文档但 `runDataplane` 在打开设备前以 `exit 1`/`stage=queue` 失败，`OpenDevice` 调用 0 次、`iface.open`/`queue.attach` 均 0，stderr 与 `dataplane.start.error` 同时含 kind 与具体 raw 键，`trace.stop` 仍落盘 |
+| `TestContractDataplaneAcceptedRawPerKind` | 同文件的正向对照：`fifo`（`ecn_threshold`/`drop_threshold`/`drop_interval`）、`shaper`（`rate`/`burst`/`ecn_threshold`/`drop_threshold`）、`fair`（含 `flow_limit`/`flow_ecn_threshold`/`flow_drop_threshold` 全量）、`prio`（`bands`/`dscp`/`default_band`/两阈值）各自完整 raw 均在 `limit=4` 下挂载成功，`queue.attach` 1 次且 kind/limit 正确、`iface.open` 1 次、无 `dataplane.start.error`，证明上一条不是“一律拒绝”导致的假绿 |
+| `BenchmarkForwardFairAQMDropReject` / `BenchmarkForwardPrioAQMDropReject`（`internal/forward/p64_aqm_kind_bench_test.go`） | 新增 2 项 `internal/forward` 包级基准（`Limit=64`、`Pool(65535)`、64 B IPv4/UDP 模板；1 轮 × 5 样本，`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`，另 1 轮确认量级一致）：fair 共享阈值 `drop_threshold=1` 预填 1 包后每次 `Ingest` 断言 `VerdictDrop`，中位 **816.1 ns/op**（806.5–820.9，216 B/op、4 allocs/op）；prio `bands=2`/`dscp=46=0`/`default_band=1` 同口径，中位 **823.6 ns/op**（807.0–840.8，216 B/op、4 allocs/op）；两项计时后均断言 `Packets=1`、`Drops=Reason["aqm_drop"]=b.N`、`ECNMarks=0`、`BacklogPackets=1`、仅 `aqm_drop` 一类原因；方法与边界见 `docs/benchmarks.md` §60 |
+
+复验命令：
+
+```sh
+go test ./internal/contracts -run '^TestContract(Fair|Prio)ECNThresholdIPv6|^TestContract(FIFO|Shaper|Fair|Prio)DequeueBatch' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplane(Fair|Prio)ECNThresholdIPv6Marking|^TestContractDataplane(CrossKindRawParamsFailBeforeDeviceOpen|AcceptedRawPerKind)' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForward(Fair|Prio)AQMDropReject$' -benchmem -benchtime=1s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/contracts ./cmd/fwdstack ./internal/forward ./internal/queue/fifo ./internal/queue/shaper -count=1
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增 2 项跨包契约（fair/prio IPv6 阈值 ECN）、4 项 `DequeueBatch` 组合
+契约、2 项 CLI IPv6 数据面契约与 2 项 CLI 跨 kind raw 契约（含 9 个子例与 4 个
+正向子例）全部 PASS；2 项
+forward AQM 基准 1 轮 × 5 样本 PASS（另 1 轮确认量级一致：fair 中位
+816.1→815.1 ns/op、prio 823.6→829.5 ns/op，差约 0.1%/0.7%，仅作同机量级
+记录），B/op 与 allocs/op 在 5 个样本内稳定为 216/4；`gofmt -l .` 无输出，
+`go build ./...`、`go vet ./...`、目标 5 包 `-race`、`go test ./... -count=1 -p 1`
+与 `git diff --check` 全绿。本轮不改 `internal/queue/fifo`、`internal/queue/shaper`、
+`internal/forward`、`internal/config` 生产代码；`conntrack`/`nat`/`portmap`/
+`queue/tuncake`/gVisor adapter 仍为 stub。
