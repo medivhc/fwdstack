@@ -1947,3 +1947,48 @@ go test ./... -count=1 -p 1
 3 项 CLI/映射测试，更新 1 项契约测试，新增 8 项基准（`docs/benchmarks.md` §63）。
 `gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、目标三包 `-race`、全量
 `go test ./... -count=1 -p 1` 与 `git diff --check` 全绿；基准 8 项均为 PASS。
+
+## 19. P67 续记：fair IPv6 AQM 与 `flow_limit`/`flow_drop_threshold`/`drop_interval` 交互契约（2026-12-20）
+
+> 追加节：不改既有 §1–§17 与既有 §3.x 编号。分支 `p67-par-contract`，基于
+> `origin/main@258ea1d`（已含 P66 §17 与 §62）。§4 明确列出的未覆盖项
+> “AQM 与 `flow_limit`/`flow_drop_threshold` 在 IPv6 下的交互”此前只有
+> IPv4 的 fair AQM 契约（P60）与 IPv4 的 `flow_drop_interval` 契约（P63）；
+> 本轮补齐 IPv6 5 元组 FlowHash 下的共享/每流 AQM、`flow_limit` 硬上限与
+> 确定性采样优先级，并新增 2 项 IPv6 fair AQM 拒绝路径包级基准
+> （`docs/benchmarks.md` §64，接续 main 现有最大 §63）。不新增依赖，不改
+> `internal/queue/shaper`、`internal/forward`、`internal/config` 或 CLI 生产
+> 代码；`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub（`conntrack`/`nat` 已由 main §18 落地）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestP67FairIPv6FlowLimitWinsOverPerFlowAQM`（`internal/queue/shaper/p67_ipv6_aqm_test.go`） | IPv6 40 B 包、`limit=4`/`flows=2`/`flow_limit=2`/`flow_drop_threshold=1`/`flow_drop_interval=2`：flow 11 首包入队；第二个包命中 per-flow 候选 1 返回 `ResultAQMDropped`；第三个包候选 2 入队；第四个包在 `flow_limit=2` 处被硬上限拦截，返回 `ResultDropped` 并记 `flow_full`，**不推进** per-flow sampler；出队首包后 flow 计数降为 1，下一包命中候选 3 仍为 `ResultAQMDropped`（若过期采样器被推进则会误放行），`aqm_drop=2`/`flow_full=1`，入队 IPv6 包的 DSCP/ECN 字节与 `Meta.ECN` 保持不变，`Close` 后池 0 |
+| `TestP67FairIPv6SharedAQMPrecedesFlowTable`（同上） | `flows=1`、共享 `drop_threshold=1`/`drop_interval=2` 且 per-flow 阈值同时开启：flow 11 首包占满唯一 flow 槽；共享候选 1 的 flow 22 包在 flow 查找前被 `ResultAQMDropped` 丢弃且不新建 flow；共享候选 2 的 flow 33 包通过采样器后仍被 flow 表容量拦截为 `ResultDropped`（`flow_table_full`）且不新建 flow；共享候选 3 的 flow 11 包再次 `ResultAQMDropped`，flow 11 自己的 sampler 全程未推进；统计 `Packets=1/Drops=3/aqm_drop=2/flow_table_full=1/flow_full=0`、`len(flows)==1`，出队后池 0 |
+| `TestContractFairAQMFlowLimitIPv6ForwardRunAndStats`（`internal/contracts/p67_fair_ipv6_aqm_contract_test.go`） | `config.Parse` IPv6 双接口双路由 + `fair` `limit=6`/`rate=800`/`burst=53b`/`flows=2`/`quantum=51`/`flow_limit=3`/`ecn_threshold=2`/`drop_threshold=4`/`drop_interval=2`/`flow_drop_threshold=2`/`flow_drop_interval=2` → `shaper.RegisterFair` 注册表（构造 `*shaper.Fair` 与 `BatchDequeuer`）→ `forward.New`/`Ingest` + `clock.VirtualClock` + `stats.Collector` + 内存 trace + `Run`：首包立即写出；flow A 的 per-flow 候选 1 丢/2 放/3 丢、第 4 个候选前先命中 `flow_limit=3` 记 `flow_full`；flow B 由 forward 的 IPv6 5 元组 FlowHash 建流，`drop_threshold=4` 后共享采样器候选取 1 丢/2 放/3 丢/4 放但随后被 flow B 独立 per-flow 候选 1 丢/5 丢/6 放，末包再被硬 `limit` 拦截为 `queue_full`；队列/collector/engine 三层快照一致为 7 包/357 B/7 drops（`aqm_drop=5`/`flow_full=1`/`queue_full=1`），`Run` 前 6 backlog，按精确 490 ms + 5×510 ms 以 DRR 顺序 A1/B1/A2/B2/A3/B3 写出，`ecn_threshold=2` 只把前 5 个 ECT 包标 CE（最后 Not-ECT 保持），三层最终 5 marks/0 backlog，`forward.drop` trace 恰好 `reason=aqm`×5 + `reason=queue_full`×2（bytes=51），`Close` 后池 0 |
+| `TestContractDataplaneFairAQMFlowLimitIPv6`（`cmd/fwdstack/p67_fair_ipv6_aqm_contract_test.go`） | CLI `runDataplane` IPv6 数据面挂 `fair` `limit=4`/`rate=800`/`burst=53b`/`flows=2`/`quantum=51`/`flow_limit=3`/`drop_threshold=3`/`drop_interval=2`/`flow_drop_threshold=1`/`flow_drop_interval=2`：首个包立即写出，flow A 依次 per-flow 丢/放/丢/放填到 3 包，flow B 的 b01 被共享候选 1 丢、b02 通过共享候选 2 入队成第 4 包、b03 在硬 limit 处 `queue_full`；真实 800 bit/s 令牌重填下按 DRR 写出 a01→b02→a03→a05（首延迟 ≥300 ms 对应 490 ms 理论值），IPv6 51 B 包的 hop limit=63、DSCP/ECN 不变、地址/端口/UDP 伪首部校验和/payload 保持，tun0 无写；trace 恰好 1 条 `queue.attach(kind=fair,limit=4)`、3 条 `forward.drop(reason=aqm,ifindex=1,bytes=51)` 与 1 条 `forward.drop(reason=queue_full,ifindex=1,bytes=51)`，SIGTERM 退出 0、stderr 空、设备关闭 |
+| `BenchmarkForwardFairSharedAQMDropRejectIPv6` / `BenchmarkForwardFairPerFlowAQMDropRejectIPv6`（`internal/forward/p67_ipv6_aqm_bench_test.go`） | 2 项 `internal/forward` IPv6 fair AQM 拒绝路径包级基准（64 B IPv6/UDP 模板、`Limit=64`、`Pool(65535)`；`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`）：共享项 `drop_threshold=1` 预填后每次 `Ingest` 走 IPv6 解析/路由/TTL/FlowHash 标注 + 共享阈值采样丢弃（不查 flow）；per-flow 项 `flow_limit=4`/`flow_drop_threshold=1` 预填与循环同源端口的 flow 后每次通过 `flow_limit` 硬检查再被该 flow 采样器丢弃；中位 **704.8 ns/op**（652.8–1211）与 **662.7 ns/op**（661.9–683.4），均 104 B/op、2 allocs/op，计时后断言恰好 `b.N` 次 `aqm_drop`、`Packets=1`、backlog=1、0 `flow_full`/`flow_table_full`/`ECNmarks`；方法与边界见 `docs/benchmarks.md` §64 |
+| 文档与边界 | 本文件只追加 §19；`docs/benchmarks.md` 只追加 §64；不改既有 §1–§18/§63 与旧测试；`go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿后仅推分支 `p67-par-contract` |
+
+复验命令：
+
+```sh
+go test ./internal/queue/shaper -run '^TestP67' -count=1 -v
+go test ./internal/contracts -run '^TestContractFairAQMFlowLimitIPv6' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplaneFairAQMFlowLimitIPv6$' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardFair(Shared|PerFlow)AQMDropRejectIPv6$' -benchmem -benchtime=1s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/queue/shaper ./internal/contracts ./internal/forward ./cmd/fwdstack -count=1
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增 2 项 shaper 包级测试、1 项跨包 `forward.Engine.Run` 契约与 1 项
+CLI 数据面契约全部 PASS；2 项 IPv6 fair AQM 拒绝路径基准 5 样本 PASS，B/op
+与 allocs/op 在 5 个样本内稳定为 104/2，中位数与范围见 `docs/benchmarks.md`
+§64；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、目标 4 包
+`-race`、`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。本轮不改
+生产代码，未实现的 `portmap`/`queue/tuncake`/gVisor adapter
+仍为 stub（`conntrack`/`nat` 已由 main §18 落地）。

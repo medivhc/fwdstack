@@ -5850,3 +5850,63 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/conntrack ./internal/nat ./interna
 - 复跑先确认八项均 PASS、conntrack 三项与两项 UDP 改写 0 allocs/op、
   `ApplySNATRelease` 2 allocs/op、`ForwardIngestUDPConntrackNAT` 3 allocs/op，
   且 ns 量级与上表一致（共享机波动 >10% 时按 uptime/负载排查后再看）。
+
+## 64. P67 IPv6 fair 共享/每流 AQM 拒绝路径包级基准（2026-12-20）
+
+> 追加节：接续 main 现有最大节号 §63，不改既有 §1–§63。§4 指出
+> `flow_limit`/`flow_drop_threshold` 与 AQM 在 IPv6 下的交互尚无契约；本轮
+> 补齐契约（`docs/CONTRACT-MATRIX.md` §19）并记录 2 项 `internal/forward`
+> IPv6 fair 拒绝路径包级基准，用于观察 IPv6 解析/FlowHash 标注与共享阈值、
+> 每流阈值两种拒绝分支的量级差；不构成门禁。
+
+### 64.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkForwardFairSharedAQMDropRejectIPv6` | IPv6 双接口双路由（`2001:db8:1::/64` → tun0，`2001:db8:2::/64` → tun1），tun1 挂 fair（`Limit=64`、`Pool(65535)`、`rate=1gbit`、`burst=64kb`、`flows=8`、`quantum=1500`、`drop_threshold=1`）；`ResetTimer` 前用同一 64 B IPv6/UDP 模板预填 1 包（`Enqueue` 返回 `ResultQueued`），计时内每次 `Get` 拷贝 64 B → `Ingest(now=i+1)`；共享阈值检查位于 flow 查找之前，每次命中 `ResultAQMDropped`，不发生 flow 分配与设备写 |
+| `BenchmarkForwardFairPerFlowAQMDropRejectIPv6` | 同 IPv6 拓扑与 fair 基础参数，但共享阈值关闭，改为 `flow_limit=4`、`flow_drop_threshold=1`；预填包按 `ip.Parse` + `flowHash` 写入与循环模板一致的 IPv6 5 元组 `Meta.FlowHash`，每次 `Ingest` 命中既有 flow，先通过 `flow_limit` 硬检查（1<4）再被该 flow 的采样器拒绝为 `ResultAQMDropped` |
+
+两项计时结束后都断言队列 `Packets==1`、`Drops==b.N`、`Reason["aqm_drop"]==b.N`、
+`Reason` 仅 1 项、`ECNMarks==0`、`BacklogPackets==1`、`flow_full/flow_table_full`
+均为 0，因此采样不会误落成 `flow_full`/`flow_table_full` 或漏计，满载 flow
+状态也不会在计时中漂移。
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForwardFair(Shared|PerFlow)AQMDropRejectIPv6$' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19；运行前
+`uptime` 负载约 2.86）上进行，记录 1 轮 × 5 样本。
+
+### 64.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkForwardFairSharedAQMDropRejectIPv6` | **704.8 ns/op** | 652.8–1211 | 104 | 2 |
+| `BenchmarkForwardFairPerFlowAQMDropRejectIPv6` | **662.7 ns/op** | 661.9–683.4 | 104 | 2 |
+
+共享项末样本出现 1211 ns/op 的单点抖动，其余 4 样本为 652.8–833.9 ns/op；
+per-flow 项 5 样本集中在 661.9–683.4 ns/op。两项 5 样本内 B/op 与 allocs/op
+完全一致（104/2，与 §47/§50/§52/§53/§56/§58/§61 同一观测口径）；绝对 ns/op
+仅作同机量级记录，不应据此推断生产排序。
+
+### 64.3 判读与边界
+
+- 两项只覆盖 `forward.Engine.Ingest` 的同步拒绝路径：IPv6 解析/校验、路由、
+  TTL 递减、5 元组 `FlowHash` 标注、`fair.Enqueue` 阈值判定、`aqm_drop` 记账
+  与缓冲归还；不覆盖 `Run` 的 egress owner、`stats.Collector`/`forward.drop`
+  trace、CLI `runDataplane` 设备写与真实令牌重填延迟。这些行为由
+  `docs/CONTRACT-MATRIX.md` §19 的跨包与 CLI 契约测试固定。
+- 不覆盖 `drop_interval`/`flow_drop_interval` 混合丢/放路径（见 §61）、ECN 标记
+  （见 §52/§53）、`flow_limit` 命中 `flow_full` 的拒绝分支或 `queue_full` 硬
+  上限；这些交互由 §19 契约测试断言，基准不重复测量。
+- 计时内包含池取/归还、64 B 拷贝与一次完整 `Ingest`（含模板预构建，模板构造
+  在计时外完成），不包含真实设备写、CLI 进程启动或跨核竞争；跨主机或共享
+  负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、`GOMAXPROCS=1`、
+  `-benchtime=1s` 与 `-count=5`。
+- 本轮不改 `internal/queue/shaper`、`internal/forward`、`internal/config` 生产
+  代码或 `bench/` 性能门禁；复跑先确认 B/op 与 allocs/op 仍为 104/2，两项
+  计时后的 `Drops==b.N`、`Reason` 仅 `aqm_drop`、`BacklogPackets==1`、
+  `ECNMarks==0` 断言均成立。
