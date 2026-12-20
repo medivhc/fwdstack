@@ -141,3 +141,17 @@ P60 为 `shaper`/`prio` 增加可选 raw `drop_threshold`、为 `fair` 增加共
 FIFO/DRR/严格优先级、`NextDeadline`、ECN 标记与关闭排空不变。配置见
 [CONFIG.md](CONFIG.md) §9，设计见 [DESIGN.md](DESIGN.md) 附录 D，契约见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。
+
+## 9. P61 增补
+
+P61 为有界 `fifo` 出口队列增加可选 raw `ecn_threshold` 与 `drop_threshold`
+（整数 `0..limit`，默认 0 关闭），并把 ECN 改写统一到共享 `queue.MarkECN`：
+成功出队时按排队包数（含将出队包）阈值把 ECT(0)/ECT(1) 标为 CE 并计入
+`ECNMarks`；`Enqueue` 在关闭/空包/满队列硬检查后按占用阈值提前丢弃，返回
+`queue.ResultAQMDropped` 并记 `aqm_drop`。阈值等于 `limit` 仍保留
+`queue_full`/`ResultDropped`；默认 0、FIFO 顺序、`NextDeadline` 与 `Close`
+排空回收不变，且 `Close` 丢弃不触发 ECN 标记。`forward` 复用既有
+`DropAQM`/`ErrAQMDropped`/`forward.drop(reason="aqm")` 记账；CLI 打开设备前
+校验非法 raw 并以 `stage=queue` 退出 1。配置见 [CONFIG.md](CONFIG.md) §10，
+设计见 [DESIGN.md](DESIGN.md) 附录 E，契约见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。

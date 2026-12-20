@@ -219,3 +219,15 @@ AQM 丢弃通过新增 `queue.ResultAQMDropped`/`forward.ErrAQMDropped` 与既�
 `forward.DropAQM` 暴露，直连 `Ingest` 仍返回 `VerdictDrop`，`forward.drop`
 trace 原因 `aqm`；本文 §1 的 29 个 CLI 端点与 §10 的 10 个库级端点定义不变。
 详细跨包契约见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。
+
+## 14. P61 数据面补充
+
+P61 起 CLI 对 `kind: fifo` 队列额外接受可选 raw `ecn_threshold` 与
+`drop_threshold`（均为整数 `0..limit`，默认 0 关闭）；合法挂载仍输出
+`queue.attach(kind=fifo,limit=...)` 与 `queues=N`，非法值（负数、非整数、
+空值、超 `limit`、未知/重复/空键）在打开设备前以退出码 1/`stage=queue`
+失败且不产生 `iface.open`/`queue.attach`。FIFO 成功出队按阈值标记 ECN 并
+透出 `ECNMarks`；`ResultAQMDropped` 复用 `forward.ErrAQMDropped` 与既有
+`forward.DropAQM`（`forward.drop` 原因 `aqm`），直连 `Ingest` 仍返回
+`VerdictDrop`；本文 §1 的 29 个 CLI 端点与 §10 的 10 个库级端点定义不变。
+详细跨包契约见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。

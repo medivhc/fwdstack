@@ -83,6 +83,13 @@ queues:
   - iface: 1
     kind: fifo
     limit: 10240
+  # Bounded FIFO queue with optional threshold ECN/AQM (no pacing/timer):
+  # - iface: 1
+  #   kind: fifo
+  #   limit: 2048
+  #   raw:
+  #     ecn_threshold: 16   # mark ECT(0)/ECT(1) CE when queued packets >= 16
+  #     drop_threshold: 64  # early AQM drop when queued packets >= 64
   # Traffic shaping example (token bucket; rate in bits/s, burst in bytes):
   # - iface: 1
   #   kind: shaper

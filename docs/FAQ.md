@@ -424,3 +424,21 @@ P60 起支持按排队包数阈值的尾丢弃：`kind: shaper` 与 `kind: prio`
 `Ingest` 仍返回 `VerdictDrop`；FIFO/DRR/严格优先级、`NextDeadline`、ECN 阈值
 标记和关闭排空不变。非法阈值在打开设备前以 `stage=queue` 失败退出 1。详见
 [CONFIG.md](CONFIG.md) §9 与 [DESIGN.md](DESIGN.md) 附录 D。
+
+## 11. P61 补充
+
+### Q37：`fifo` 支持阈值 ECN 标记和 AQM 早丢弃吗？
+
+P61 起支持。`kind: fifo` 的 `raw` 可设置可选 `ecn_threshold` 与
+`drop_threshold`，均为整数 `0..limit`、默认 0 关闭；未知/重复/空键与非法值
+在构造时返回 `queue.ErrInvalidConfig`，CLI 打开设备前校验并以
+`stage=queue` 退出 1。`Dequeue` 成功时若当前排队包数（含将出队包）达到
+`ecn_threshold`，将 ECT(0)/ECT(1) 标为 CE、同步 `Meta.ECN` 并重算 IPv4
+校验和或改写 IPv6 traffic class ECN 位（DSCP 保持），实际转换计入
+`ECNMarks`；Not-ECT/已 CE/畸形包不改写。`Enqueue` 在关闭/空包/满队列硬检查
+之后，若当前排队包数达到 `drop_threshold`，则消费并归还新包、记 `aqm_drop`
+并返回 `queue.ResultAQMDropped`；阈值等于 `limit` 时仍保留
+`queue_full`/`ResultDropped`。默认阈值 0、FIFO 顺序、`NextDeadline` 与批量
+出队不变，`Close` 直接排空归还池且不触发 ECN 标记。`forward` 复用既有
+`DropAQM`/`ErrAQMDropped` 与 `forward.drop(reason="aqm")` 记账。详见
+[CONFIG.md](CONFIG.md) §10 与 [DESIGN.md](DESIGN.md) 附录 E。

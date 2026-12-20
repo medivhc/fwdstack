@@ -174,3 +174,17 @@ P60 起 CLI 启动校验 `shaper`/`prio` 的 `drop_threshold` 与 `fair` 的
 `reason="queue_full"`/`flow_full` 等既有队列原因对应路径。详见
 [CONFIG.md](CONFIG.md) §9 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾
 P60 续记。
+
+## P61 补充：`fifo` 阈值路径的 trace 与启动边界
+
+P61 起 CLI 启动校验 `kind: fifo` 的可选 raw `ecn_threshold` 与
+`drop_threshold`（整数 `0..limit`）；未知/重复/空键与非法值在打开设备前以
+`dataplane.start.error(stage=queue)`、`dataplane.stop`、`trace.stop` 落盘并
+退出 1，不产生 `iface.open`/`queue.attach`。合法挂载仍写既有
+`queue.attach(kind=fifo,limit=...)` 与启动行 `queues=N`。FIFO 不产生
+`NextDeadline` 定时事件；ECN 阈值在成功出队标记时透出 `forward` 队列快照的
+`ECNMarks`（无独立 trace 事件）。AQM 早丢弃经既有 `forward` 映射记录一条
+`forward.drop`，字段为 `reason="aqm"`、`ifindex` 与 `bytes`，队列
+`Drops`/`Reason["aqm_drop"]` 与 forward 全局/接口 `Drops` 各计一次；默认
+阈值 0 不改变既有 FIFO trace 路径。详见 [CONFIG.md](CONFIG.md) §10 与
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。

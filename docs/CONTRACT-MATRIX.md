@@ -1507,3 +1507,40 @@ git diff --check
 | `TestContractDataplanePrioAQMDropThreshold` | CLI prio `limit=4`/`rate=800`/`burst=35b`/`bands=2`/`dscp=46=0`/`default_band=1`/`drop_threshold=2`：h03/l02 两包命中共享阈值丢弃，tun1 按严格优先级写出 h01/h02/l01（DSCP 46/46/0，真实首延迟 >=180 ms），trace 2 条 `forward.drop(reason=aqm,ifindex=1,bytes=31)` 与 `queue.attach(kind=prio,limit=4)`，退出 0、设备关闭 |
 | CLI 配置 → 队列挂载与非法 raw | `TestRunDataplaneMountsShaperQueue`/`TestRunDataplaneMountsFairQueue`/`TestRunDataplaneMountsPrioQueue` 的合法 raw 分别加入 `drop_threshold`（fair 另加 `flow_drop_threshold`）并验证挂载成功；`TestRunDataplaneShaperInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplaneFairInvalidRawFailsBeforeDeviceOpen`、`TestRunDataplanePrioInvalidRawFailsBeforeDeviceOpen` 覆盖两字段负数、非整数与超 limit，均在打开设备前以退出 1/`stage=queue` 失败且无 `iface.open`/`queue.attach`、刷 `trace.stop` |
 | 文档与边界 | `docs/benchmarks.md` §54 记录本轮无新增基准；docs/CONFIG §9、docs/DESIGN 附录 D、docs/FAQ Q36、docs/DEPLOYMENT §10、docs/RELEASE §10、docs/TRACE P60、docs/api-contract §13、README/docs/README 只追加 P60 小节，`examples/fwdstack.yaml` 只追加注释示例；本文件既有编号与旧 P59 续记保留不变，旧节“仍不做 AQM 丢弃”由本节 P60 边界覆盖 |
+
+---
+
+## 9. P61 续记：`fifo` 阈值 ECN 标记与 AQM 早丢弃（2026-12-20）
+
+分支 `p61-next`，基于 `origin/main@e3c1d66`。本轮为默认有界 FIFO 队列补齐
+与 P59/P60 对齐的可选阈值边界，不新增依赖：
+
+- `internal/queue/ecn.go` 新增共享 `MarkECN`，`internal/queue/shaper/ecn.go`
+  的 `markECN` 委托同一实现；IPv4/IPv6 ECT(0)/ECT(1)→CE 改写、DSCP 保持、
+  `Meta.ECN` 同步、IPv4 校验和重算与 Not-ECT/已 CE/畸形包不改写语义不变。
+- `internal/queue/fifo/fifo.go` 的 `New` 接受可选 raw `ecn_threshold` 与
+  `drop_threshold`（整数 `0..limit`，默认 0 关闭），未知/重复/空键及非法值
+  返回 `queue.ErrInvalidConfig`。`Enqueue` 在 `closed`/`nil_buffer`/
+  `queue_full` 之后按 `count >= drop_threshold` 早丢弃，返回
+  `ResultAQMDropped` 并记 `aqm_drop`；阈值等于 `limit` 仍保留
+  `ResultDropped`/`queue_full`。`Dequeue` 成功时按含出队包的 `count >=
+  ecn_threshold` 标记并计入 `ECNMarks`；`Close` 直接排空归还池，不经过出队
+  标记路径；默认 0、FIFO 顺序、`NextDeadline`、`DequeueBatch` 与池回收不变。
+- `forward` 复用既有 `ResultAQMDropped` → `DropAQM`（`forward.drop` 的
+  `reason="aqm"`）与 `ErrAQMDropped` 映射，不双计队列/forward drop；CLI
+  合法挂载仍写 `queue.attach(kind=fifo,limit=...)` 与 `queues=N`，非法值在
+  打开设备前以 `stage=queue` 退出 1，不产生 `iface.open`/`queue.attach`，
+  仍刷新 `trace.stop`。
+
+| 契约测试 | 固定行为 |
+|---|---|
+| `TestNewFIFOThresholdValidation` | 默认阈值 0/0、合法 `2/4` 与上界 `limit` 解析；负数、超 limit、非整数、空值、未知键、空键、规范化重复键均返回 `ErrInvalidConfig`；`fifo.Register` 注册表透传阈值为 `*FIFO` 并拒绝超限值 |
+| `TestFIFOECNThresholdMarkingIPv4AndIPv6` | `ecn_threshold=3` 下三包入队后首包在 count=3 被标 CE、随后两包在 count=2/1 保持 ECT；`ecn_threshold=1` 覆盖 IPv4 ECT(0)/ECT(1) 改写并重算校验和、Not-ECT/已 CE 不改写、IPv6 traffic class ECN 位与 `Meta.ECN` 更新且仅实际转换计数；默认阈值 0 不标记 |
+| `TestFIFOAQMDropThresholdEarlyDropAndHardLimit` | limit=4/drop_threshold=2 时前两包入队、第三包 `ResultAQMDropped`/`aqm_drop=1`/2 B backlog，出队顺序不变且关闭后池 0；阈值等于 limit 与默认 0 时满队列仍为 `ResultDropped`/`queue_full` |
+| `TestFIFOECNAndAQMInterplay` | `ecn_threshold=2` 与 `drop_threshold=2` 并存：第三包被 AQM 丢弃不进标记；出队两包分别按 count=2/1 标记 ECT(0)→CE 与保持 ECT(1)，`Packets=2/Drops=1/ECNMarks=1/aqm_drop=1`，池 0 |
+| `TestFIFOCloseDrainsWithoutECNMarking` | `ecn_threshold=1` 有一包排队时 `Close` 直接排空归还池，`ECNMarks=0` 且 backlog 0/1 包 accepted，证明关闭排空不经过出队标记 |
+| `TestForwardFIFOAQMAndECNDirectPathAndSend` | `forward.Engine` 挂载 FIFO（`ecn_threshold=2`/`drop_threshold=3`）：预填+`Ingest` 写出两包，预填 head 标 CE、转发包保持 ECT 且 TTL=64/63、校验和/端口/payload 正确；队列/collector/engine 快照 2 包/62 B/1 mark/0 backlog；填至阈值后 `Ingest` 返回 `VerdictDrop`、`Send` 返回 `ErrAQMDropped`（非 `ErrEgressFull`）且无写；三层快照 5 包/155 B/2 drops/3 backlog/`aqm_drop=2`，trace 两条 `forward.drop(reason=aqm,bytes=31)` 按 ifindex 0/1 各 1，关闭池 0 |
+| `TestContractFIFOThresholdForwardRunAndStats` | `config.Parse` fifo `limit=4`/`ecn_threshold=2`/`drop_threshold=3` → `fifo.Register` 注册表构造 `*fifo.FIFO` 且实现 `BatchDequeuer`、超限 raw 拒绝 → `forward.New`/`Ingest`/`Send` + `stats.Collector` + trace：预填后两包立即按 FIFO 写出并仅标首包 CE，三层快照 2 包/62 B/1 mark；预填至 3 后 `Ingest`/`Send` 两次 AQM drop 各记队列 `aqm_drop` 与 forward 全局/接口一次，队列/collector/engine 5 包/155 B/2 drops/3 backlog/`aqm_drop=2`，trace 两条 `reason=aqm` 按 ifindex 0/1 各 1，关闭池 0 |
+| `TestContractDataplaneFIFOECNThreshold` | CLI `runDataplane` + 双 `scriptedDevice`：tun1 挂载 fifo `limit=4`/`ecn_threshold=1`/`drop_threshold=1`；tun0 依次注入 ECT(0) dscp46、ECT(1) dscp10、Not-ECT 三包均立即写出（空队列永不触发 AQM），前两包 CE、第三包保持 0，DSCP/校验和/端口/payload 保持；trace `queue.attach(kind=fifo,limit=4)`、无 `forward.drop`、tun0 无写，SIGTERM 退出 0、stderr 空、两设备关闭 |
+| CLI 配置 → 队列挂载与非法 raw | `TestRunDataplaneMountsConfiguredQueues` 的合法 FIFO raw 加入 `ecn_threshold: 2`/`drop_threshold: 1` 并验证挂载；`TestRunDataplaneFIFOInvalidRawFailsBeforeDeviceOpen` 覆盖两字段负数、非整数、空值、超 limit 与未知 raw 键，均在打开设备前以退出 1/`stage=queue` 失败且无 `iface.open`/`queue.attach`、刷 `trace.stop` |
+| 文档与边界 | `docs/benchmarks.md` §55 记录本轮无新增基准；docs/CONFIG §10、docs/DESIGN 附录 E、docs/FAQ Q37、docs/DEPLOYMENT §11、docs/RELEASE §11、docs/TRACE P61、docs/api-contract §14、README/docs/README 只追加 P61 小节，`examples/fwdstack.yaml` 只追加注释示例；本文件既有编号与旧 P59/P60 续记保留不变 |

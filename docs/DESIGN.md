@@ -2284,3 +2284,36 @@ P60 在既有 `shaper`/`fair`/`prio` 整形与调度队列上增加统一的阈�
   per-flow 阈值仅在 flow 已存在且通过 `flow_limit` 硬上限后生效；`prio` 的
   共享阈值先于 band 分类，对最高优先级包同样提前丢弃；`shaper` 阈值检查位于
   超桶硬丢弃之后。非法阈值在 CLI 打开设备前以 `stage=queue` 失败退出 1。
+
+---
+
+## 附录 E：P61 FIFO 阈值 ECN 标记与 AQM 早丢弃补充（2026-12-20）
+
+P61 把 P59/P60 的阈值 ECN 与 AQM 早丢弃边界扩展到默认有界 FIFO 队列，并
+保持无整形/无定时器的轻量语义：
+
+- 共享 ECN 改写：原 `internal/queue/shaper/ecn.go` 的 `markECN` 实现提取为
+  `internal/queue.MarkECN`（`internal/queue/ecn.go`），`shaper` 的 `markECN`
+  仅委托该函数；`fifo` 直接调用共享实现。仍只把 ECT(0)=2/ECT(1)=1 改为
+  CE=3，同步 `Meta.ECN`，IPv4 更新 TOS 低 2 位并重算首部校验和，IPv6 更新
+  traffic class ECN 位，DSCP 保持；Not-ECT、已 CE 与畸形包不改写并返回
+  false。仅实际转换计入 `ECNMarks`。
+- `internal/queue/fifo` 的 `New` 接受可选 raw `ecn_threshold` 与
+  `drop_threshold`（整数 `0..limit`，默认 0 关闭）；未知/重复/空键与非法
+  阈值返回 `queue.ErrInvalidConfig`，默认配置与既有 FIFO 参数行为不变。
+- `FIFO.Enqueue` 顺序固定为 `closed` → `nil_buffer` → `queue_full` →
+  `dropThreshold > 0 && count >= dropThreshold` → 入队。AQM 命中消费并归还
+  新包、记 `aqm_drop` 并返回 `queue.ResultAQMDropped`；阈值等于 `limit` 时
+  先命中 `queue_full`，仍返回 `ResultDropped`/`queue_full`。accepted 的
+  `Packets`/`Bytes`/backlog 不受丢弃影响。
+- `FIFO.Dequeue` 在 `count > 0` 后、弹出队头前判断
+  `ecnThreshold > 0 && count >= ecnThreshold`（`count` 含将出队包），命中时
+  对 ECT 包标记。`Close` 直接逐项归还缓冲，不经过 `Dequeue`，因此排空丢弃
+  不标记、不增加 `ECNMarks`，并保持幂等与池回收。`NextDeadline` 仍返回
+  `(0, false)`，FIFO 顺序、批量出队与默认 0 阈值行为不变。
+- `forward` 不需要新增映射：既有 `recordQueueDrop` 将 `ResultAQMDropped`
+  映射为 `DropAQM`（trace `forward.drop` 的 `reason="aqm"`），`Ingest` 返回
+  `VerdictDrop`，直连 `Send` 返回 `ErrAQMDropped`（非 `ErrEgressFull`）；
+  队列与 forward 仍按层各计一次 drop。CLI 合法挂载记录既有
+  `queue.attach(kind=fifo,limit=...)`，非法阈值在打开设备前以 `stage=queue`
+  失败退出 1。

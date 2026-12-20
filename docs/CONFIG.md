@@ -484,3 +484,38 @@ forward 全局/接口 drop（`ifindex` 为 owner 的接口 ID；直连 `Ingest` 
 由队列层计一次，forward 全局/接口 `Drops` 由转发层计一次，不双计。详见
 [DESIGN.md](DESIGN.md) 附录 D 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
 末尾 P60 续记。
+
+## 10. P61 补充：`fifo` 阈值 ECN 标记与 AQM 早丢弃
+
+P61 起默认 `kind: fifo` 出口队列的 `raw` 支持可选阈值字段：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `ecn_threshold` | 否 | 排队包数阈值，整数 `0..limit`，默认 0（关闭）；成功出队时若当前队列包数（含即将出队的包）`>=` 阈值，将 ECT(0)/ECT(1) 标为 CE 并同步 `Meta.ECN`、重算 IPv4 首部校验和或改写 IPv6 traffic class ECN 位（DSCP 保持），实际转换计入 `ECNMarks`；Not-ECT/已 CE/畸形包不改写 |
+| `drop_threshold` | 否 | 早丢弃阈值，整数 `0..limit`，默认 0（关闭）；`Enqueue` 在关闭/空包/`queue_full` 硬检查之后，若当前排队包数 `>=` 阈值，则消费并归还新包、记 `aqm_drop` 并返回 `queue.ResultAQMDropped`；阈值等于 `limit` 时满队列仍为 `ResultDropped`/`queue_full` |
+
+示例：
+
+```yaml
+queues:
+  - iface: 1
+    kind: fifo
+    limit: 4
+    raw:
+      ecn_threshold: 2
+      drop_threshold: 3
+```
+
+语义与校验：`New` 严格解析 raw 键（规范化后仅接受 `ecn_threshold` 与
+`drop_threshold`），未知键、重复键、空键、非整数、空值、负数或超过 `limit`
+均返回 `queue.ErrInvalidConfig`，CLI 在打开设备前以 `stage=queue` 退出 1，
+不产生 `iface.open`/`queue.attach`，仍刷新 `trace.stop`。默认阈值 0 保持原
+FIFO 立即转发、满队列丢新与关闭回收行为；`Dequeue` 在成功出队、弹出队头前
+执行 ECN 阈值判断，令牌/定时器不存在故 `NextDeadline` 仍为无定时器；
+`Enqueue` 的硬上限检查先于 AQM 阈值，`Close` 直接释放排队包而不经过出队
+标记路径，因此关闭不会增加 `ECNMarks`。`forward` 复用 P60 的
+`ResultAQMDropped` → `DropAQM`（`forward.drop` 的 `reason="aqm"`）与
+`ErrAQMDropped` 映射，队列 `Drops`/`aqm_drop` 与 forward 全局/接口 `Drops`
+各计一次；`Ingest` 返回 `VerdictDrop`，直连 `Send` 返回 `ErrAQMDropped`。
+详见 [DESIGN.md](DESIGN.md) 附录 E 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
+末尾 P61 续记。

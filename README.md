@@ -865,3 +865,21 @@ docs/                      设计与使用文档
 > `stage=queue` 退出 1。详见 [docs/CONFIG.md](docs/CONFIG.md) §9、
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 D 与
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) 末尾 P60 续记。
+
+## P61 更新：`fifo` 阈值 ECN 标记与 AQM 早丢弃（2026-12-20）
+
+> 本节为追加补充，覆盖前文“FIFO 仍不做 AQM 丢弃/不含 ECN 标记”的旧描述。
+> P61 起 `kind: fifo` 的 `raw` 新增可选 `ecn_threshold` 与 `drop_threshold`
+> （均为整数 `0..limit`，默认 0 关闭），未知/重复/空 raw 键和非法阈值在构造
+> 时以 `queue.ErrInvalidConfig` 拒绝。`Dequeue` 成功出队前若排队包数（含将
+> 出队包）达到 `ecn_threshold`，通过共享 `queue.MarkECN` 把 ECT(0)/ECT(1)
+> 标为 CE、同步 `Meta.ECN` 并重算 IPv4 校验和或改写 IPv6 traffic class ECN
+> 位，DSCP 保持，实际转换计入 `ECNMarks`；Not-ECT/已 CE/畸形包不标记。
+> `Enqueue` 在关闭/空包/满队列硬检查之后，若当前包数达到 `drop_threshold`，
+> 则消费并归还新包、记 `aqm_drop` 并返回 `queue.ResultAQMDropped`；阈值等于
+> `limit` 时保留 `queue_full`/`ResultDropped`。默认阈值 0 保持原 FIFO 立即
+> 转发、丢弃与关闭回收语义；`Close` 排空不经过出队标记路径。`forward` 复用
+> `DropAQM`/`ErrAQMDropped` 与 `forward.drop(reason="aqm")`，CLI 启动前校验
+> 非法值并以 `stage=queue` 退出 1。详见 [docs/CONFIG.md](docs/CONFIG.md) §10、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 E 与
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) 末尾 P61 续记。

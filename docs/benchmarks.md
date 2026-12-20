@@ -5270,3 +5270,18 @@ P60 只新增 `shaper`/`fair`/`prio` `Enqueue` 在既有硬上限与超桶检查
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。后续如为 AQM 早丢弃
 建立性能预算，应沿用 §48/§49/§52 的相同 CPU 亲和性、`GOMAXPROCS=1`、
 `-benchmem -benchtime=2s -count=5` 方法并另起新节，不改本轮及既有节号。
+
+## 55. P61 FIFO 阈值 ECN/AQM 边界（无新增基准）
+
+P61 只新增 `fifo.New` 的 raw 阈值解析、`FIFO.Enqueue` 在既有 `queue_full`
+之后的 `dropThreshold > 0 && count >= dropThreshold` 早丢弃分支、`FIFO.Dequeue`
+在弹出队头前的 `ecnThreshold > 0 && count >= ecnThreshold` 标记判断，以及
+共享 `queue.MarkECN` 提取；未新增或修改基准夹具，也未更改既有 §38/§47/§48/
+§49/§50/§52 的队列基准数字与门禁。默认阈值 0 时两条热路径仅增加零值短路，
+`Close` 直接排空避免经过标记路径；尚未采集独立 FIFO 阈值微基准，行为边界
+由 `internal/queue/fifo/threshold_test.go`、`internal/forward/fifo_threshold_test.go`、
+`internal/contracts/p61_fifo_threshold_contract_test.go` 与
+`cmd/fwdstack/fifo_ecn_contract_test.go` 的单元/跨包/CLI 契约测试固定，见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。后续如为 FIFO 阈值
+建立性能预算，应沿用既有队列基准相同的 CPU 亲和性、`GOMAXPROCS=1`、
+`-benchmem -benchtime=2s -count=5` 方法并另起新节，不改本轮及既有节号。

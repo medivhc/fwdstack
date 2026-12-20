@@ -5,6 +5,28 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P61 FIFO 阈值 ECN/AQM：`internal/queue/fifo` 的 `fifo` 队列支持可选 raw
+  `ecn_threshold` 与 `drop_threshold`（整数 `0..limit`、默认 0 关闭），并将
+  ECN 改写逻辑提取为共享 `queue.MarkECN`（`shaper` 的 `markECN` 委托同一
+  实现）；未知/重复/空 raw 键与非法阈值在构造时返回
+  `queue.ErrInvalidConfig`。`FIFO.Dequeue` 在成功出队时按当前排队包数（含
+  将出队包）`>= ecn_threshold` 标记 ECT(0)/ECT(1)→CE 并更新 `Meta.ECN`、
+  IPv4 校验和或 IPv6 traffic class ECN 位，Not-ECT/已 CE/畸形包不改写，
+  实际转换计入 `ECNMarks`；`FIFO.Enqueue` 在关闭/空包/满队列硬检查之后按
+  `>= drop_threshold` 早丢弃并返回 `ResultAQMDropped`/`aqm_drop`，阈值等于
+  `limit` 仍走 `queue_full`/`ResultDropped`；`Close` 排空不经过出队标记
+  路径。默认阈值 0 保持 FIFO 既有立即转发行为；`forward` 复用既有
+  `DropAQM`/`ErrAQMDropped` 映射与 `forward.drop(reason="aqm")` 记账，CLI
+  打开设备前校验非法参数并在合法挂载时接受两个阈值。新增
+  `internal/queue/fifo/threshold_test.go`、`internal/forward/fifo_threshold_test.go`、
+  `internal/contracts/p61_fifo_threshold_contract_test.go` 与
+  `cmd/fwdstack/fifo_ecn_contract_test.go`，扩充
+  `cmd/fwdstack/queue_wiring_test.go` 合法 FIFO raw 与非法值启动边界；同步
+  CHANGELOG、README、docs/README、CONFIG/DESIGN/CONTRACT-MATRIX（追加 §9
+  P61 续记）/FAQ/DEPLOYMENT/RELEASE/TRACE/api-contract/benchmarks（§55
+  无新增基准）、examples/fwdstack.yaml 注释示例。未新增依赖，docs 仅追加
+  不重写既有编号。
+
 - P60 shaper/fair/prio AQM 早丢弃阈值：`internal/queue` 新增
   `ResultAQMDropped`，`shaper`/`prio` 新增可选 raw `drop_threshold`，`fair`
   新增共享 `drop_threshold` 与既有 flow 的 `flow_drop_threshold`，均为整数

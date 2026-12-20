@@ -387,3 +387,17 @@ CLI 启动前校验这些参数，非法值（负数、非整数、空值或超 
 设备前以退出码 1、`stage=queue` 失败，不写 `iface.open`/`queue.attach`，并
 刷新 `trace.stop`。配置示例与字段说明见 [CONFIG.md](CONFIG.md) §9，契约测试
 见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。
+
+## 11. P61 补充：`fifo` 阈值 ECN/AQM 参数
+
+P61 起部署配置中的 `kind: fifo` 队列可在 `raw` 中追加可选
+`ecn_threshold` 与 `drop_threshold`（整数 `0..limit`，默认 0 关闭）。成功
+出队且排队包数达标时按 `ecn_threshold` 把 ECT(0)/ECT(1) 标为 CE 并计入
+`ECNMarks`；`Enqueue` 在硬上限检查后按 `drop_threshold` 提前丢弃新包并返回
+`queue.ResultAQMDropped`，`forward` 对应记录一次全局/接口 drop 与
+`forward.drop(reason="aqm")`。默认 0 保持 FIFO 立即转发、满队列丢新与关闭
+回收语义，`Close` 排空不标记；阈值等于 `limit` 仍保留 `queue_full`。启动前
+校验 raw 字段：未知/重复/空键、负数、非整数、空值或超 `limit` 在打开 TUN
+设备前以退出码 1、`stage=queue` 失败，不写 `iface.open`/`queue.attach` 并
+刷新 `trace.stop`。配置示例与字段说明见 [CONFIG.md](CONFIG.md) §10，契约
+测试见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。

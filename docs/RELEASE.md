@@ -306,3 +306,18 @@ P60 起 `internal/queue/shaper` 的 `shaper`/`fair`/`prio` 支持可选阈值 AQ
 校验非法阈值并以 `stage=queue` 退出 1。`conntrack`/`nat`/portmap/tun-cake
 stub 边界不变。详见 [CONFIG.md](CONFIG.md) §9 与
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P60 续记。
+
+## 11. P61 队列能力补充
+
+P61 起 `internal/queue/fifo` 的默认有界 `fifo` 队列支持可选 raw
+`ecn_threshold` 与 `drop_threshold`（整数 `0..limit`，默认 0 关闭），并复用
+共享 `queue.MarkECN`：成功出队且排队包数达标时把 ECT(0)/ECT(1) 标为 CE、
+同步 `Meta.ECN` 与 IPv4 校验和/IPv6 ECN 位并计入 `ECNMarks`；`Enqueue` 在
+硬上限检查后按阈值早丢弃、归还池并记 `aqm_drop`/`ResultAQMDropped`；
+`forward` 复用既有 `DropAQM`/`ErrAQMDropped` 与 `forward.drop(reason="aqm")`
+记账。默认 0、FIFO 顺序、`NextDeadline`、批量出队与 `Close` 排空回收不变，
+关闭排空不触发 ECN 标记；CLI 打开设备前校验非法 raw（含未知/重复键）并以
+`stage=queue` 退出 1。`shaper`/`fair`/`prio` 的 P59/P60 能力与
+`conntrack`/`nat`/portmap/tun-cake stub 边界不变。详见
+[CONFIG.md](CONFIG.md) §10 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾
+P61 续记。
