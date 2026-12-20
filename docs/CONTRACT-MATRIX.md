@@ -1613,7 +1613,7 @@ adapter 仍为 stub。
 
 ## 12. P62 续记：FIFO IPv6 阈值 ECN/AQM 跨包契约与包级基准（2026-12-20）
 
-> 追加节：不改既有 §1–§10 与既有 §3.x 编号。分支 `p62-par-contract`，基于
+> 追加节：不改既有 §1–§11 与既有 §3.x 编号。分支 `p62-par-contract`，基于
 > `origin/main@729d3e6`；只新增契约测试、包级基准与文档，不改生产代码。
 > §9 已固定 FIFO 阈值 ECN/AQM 的包级/IPv4 跨包/CLI 契约，§10 补齐了
 > shaper/fair/prio AQM 边界与 shaper IPv6 AQM+ECN 交互；但 FIFO 仍缺少 IPv6
@@ -1639,6 +1639,7 @@ go test ./... -count=1 -p 1
 
 分支 `p62-par-contract` 复验命令与结果：
 
+```sh
 go test ./internal/contracts -run '^TestContractFIFOThreshold' -count=1 -v
 go test ./internal/queue/fifo -run '^$' -bench '^BenchmarkFIFO(AQM|ECN)' -benchmem -benchtime=1s -count=5
 gofmt -l .

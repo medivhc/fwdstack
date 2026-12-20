@@ -5417,6 +5417,7 @@ GOMAXPROCS=1 go test ./internal/queue/fifo -run '^$' -bench BenchmarkFIFOAQMDrop
 - 不覆盖 config/registry 构造、forward/CLI/trace、ECN 标记路径、真实网络负载
   或与 shaper/fair/prio 的横向比较。行为契约见
   `docs/CONTRACT-MATRIX.md` §11 与 `internal/queue/fifo/threshold_test.go`。
+
 ## 58. P62 FIFO 阈值 ECN/AQM 包级基准（2026-12-20）
 
 分支 `p62-par-contract`，基于 `origin/main@729d3e6`（P61 AQM/ECN 契约合并后）。
@@ -5432,7 +5433,7 @@ AQM，§50/§52/§53 只覆盖 prio/fair/shaper ECN），以及 FIFO IPv6 经
 
 | 基准 | 固定口径 |
 |---|---|
-| `BenchmarkFIFOAQMDropThreshold` | `fifo.New` + `Pool(128)`，`Limit=DefaultLimit`、`drop_threshold=1`；`ResetTimer` 前预填 1 个 64 B IPv4/UDP 模板包（DSCP 46/ECT(0)）使共享计数达到阈值；计时内每次 `Get` → 拷贝 64 B → `Enqueue(now=0)` 断言 `ResultAQMDropped`，被拒绝包由 `Enqueue` 归还池；计时后断言 1 包/64 B backlog、`Drops==b.N`、`ECNMarks==0`、仅 `aqm_drop==b.N`，`Close` 后池 0 |
+| `BenchmarkFIFOAQMDropThreshold` | `fifo.New` + `Pool(128)`，`Limit=DefaultLimit`、`drop_threshold=1`；`ResetTimer` 前预填 1 个 64 B 零填充包缓冲（64 B IPv4/UDP 长度，Meta 置 DSCP 46/ECT(0)）使共享计数达到阈值；计时内每次 `Get` → 拷贝 64 B → `Enqueue(now=0)` 断言 `ResultAQMDropped`，被拒绝包由 `Enqueue` 归还池；计时后断言 1 包/64 B backlog、`Drops==b.N`、`ECNMarks==0`、仅 `aqm_drop==b.N`，`Close` 后池 0 |
 | `BenchmarkFIFOECNMarkIPv4` | `Limit=DefaultLimit`、`ecn_threshold=1`；迭代内池取/拷贝 64 B IPv4/UDP 模板（DSCP 46/ECT(0)，`ip.UpdateChecksum`）、入队/出队/归还并断言 `Meta.ECN==3` 且 IPv4 TOS ECN bits 为 CE；计时后断言 `ECNMarks==b.N` |
 | `BenchmarkFIFOECNMarkIPv6` | 同上，但 64 B IPv6 模板（DSCP 46/ECT(1)、无 next header payload）与 `ecn_threshold=1`；出队后断言 `Meta.ECN==3` 且 IPv6 traffic class ECN bits 为 CE |
 | `BenchmarkFIFOECNBelowThreshold` | `ecn_threshold=2`；单个 64 B IPv4/UDP ECT(0) 包入队后 `count=1<2`，出队后断言 ECN 保持 2 且 `ECNMarks==0` |
