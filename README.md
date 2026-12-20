@@ -895,3 +895,19 @@ docs/                      设计与使用文档
 > [docs/CONFIG.md](docs/CONFIG.md) §11、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §11 与
 > [docs/benchmarks.md](docs/benchmarks.md) §57。
+
+## P63 更新：`drop_interval` 采样扩展到 shaper/prio/fair（2026-12-20）
+
+> P63 把 P62 的 FIFO 确定性 AQM 采样推广到三类整形队列：`kind: shaper`、
+> `kind: prio`、`kind: fair` 的 `raw` 均可追加可选 `drop_interval`
+>（整数 `1..65535`，默认 1），`fair` 另有 per-flow 的 `flow_drop_interval`。
+> 对应阈值命中时按候选计数采样：第 1、1+N、1+2N... 个候选丢弃
+>（`ResultAQMDropped`/`aqm_drop`），其余入队并仍可按 `ecn_threshold` 在出队
+> 时标 CE；默认 1 与 P60 硬丢弃完全一致。计数逻辑已提取为共享
+> `queue.DropSampler`，`fifo` 改为委托同一实现且默认行为不变。采样不改变
+> FIFO/DRR/严格优先级调度、令牌桶、`NextDeadline` 与 `Close` 排空回收，硬
+> 检查仍先于采样；非法值在构造时返回 `queue.ErrInvalidConfig`，CLI 打开设备
+> 前 `stage=queue` 退出 1。详见 [docs/CONFIG.md](docs/CONFIG.md) §12、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 G、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §15 与
+> [docs/benchmarks.md](docs/benchmarks.md) §61。

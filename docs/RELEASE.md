@@ -321,3 +321,16 @@ P61 起 `internal/queue/fifo` 的默认有界 `fifo` 队列支持可选 raw
 `conntrack`/`nat`/portmap/tun-cake stub 边界不变。详见
 [CONFIG.md](CONFIG.md) §10 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾
 P61 续记。
+
+## 12. P63 队列能力补充
+
+P63 把 P62 的 FIFO AQM 采样旋钮推广到 `internal/queue/shaper`：
+`shaper`/`prio`/`fair` 均新增可选 raw `drop_interval`，`fair` 另有 per-flow
+`flow_drop_interval`（均 `1..65535`、默认 1）。计数逻辑提取为共享
+`internal/queue` 的 `queue.DropSampler`，`fifo` 改为委托同一实现，默认行为
+与 P62 完全一致。阈值命中后按候选计数确定性丢弃（`aqm_drop`/
+`ResultAQMDropped`）或放行，放行包仍可按 `ecn_threshold` 出队标 CE；采样
+不改变 FIFO/DRR/严格优先级调度、令牌桶、`NextDeadline` 与 `Close` 排空回收，
+硬检查仍先于采样。CLI 打开设备前校验非法 raw 并以 `stage=queue` 退出 1。
+`conntrack`/`nat`/portmap/tun-cake stub 边界不变。详见
+[CONFIG.md](CONFIG.md) §12 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。

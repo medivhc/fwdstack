@@ -442,3 +442,24 @@ P61 起支持。`kind: fifo` 的 `raw` 可设置可选 `ecn_threshold` 与
 出队不变，`Close` 直接排空归还池且不触发 ECN 标记。`forward` 复用既有
 `DropAQM`/`ErrAQMDropped` 与 `forward.drop(reason="aqm")` 记账。详见
 [CONFIG.md](CONFIG.md) §10 与 [DESIGN.md](DESIGN.md) 附录 E。
+
+## 12. P63 补充
+
+### Q38：`shaper`/`prio`/`fair` 也支持 AQM 采样间隔吗？
+
+P63 起支持。三类整形队列的 `raw` 都可设置 `drop_interval`（整数
+`1..65535`，默认 1）；`fair` 另有 per-flow 的 `flow_drop_interval`，作用于
+每个既有 flow 的 `flow_drop_threshold`，每个 flow 独立计数。当对应阈值命中
+时，按候选计数做确定性采样：第 1、1+N、1+2N... 个候选丢弃
+（`ResultAQMDropped`/`aqm_drop`），其余入队，放行包后续仍可按
+`ecn_threshold` 在出队时标 CE。`drop_interval=1`/`flow_drop_interval=1`
+与 P60 硬丢弃完全一致，因此默认配置无行为变化。
+
+采样只影响“是否丢弃这个候选”，不改变 FIFO/DRR/严格优先级调度、令牌桶、
+`NextDeadline` 与 `Close` 排空回收；硬检查（`queue_full`、`exceeds_burst`、
+`flow_full`、`flow_table_full`）仍先于采样。两个字段都走严格 raw 校验，
+非法值（`0`、负数、`>65535`、非整数、空值、未知/重复/空键）在构造时返回
+`queue.ErrInvalidConfig`，CLI 打开设备前以 `stage=queue` 退出 1，不写
+`iface.open`/`queue.attach`。`fifo` 的 `drop_interval` 语义不变（内部改为
+委托共享 `queue.DropSampler`）。详见 [CONFIG.md](CONFIG.md) §12 与
+[DESIGN.md](DESIGN.md) 附录 G。

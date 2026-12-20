@@ -90,6 +90,7 @@ queues:
   #   raw:
   #     ecn_threshold: 16   # mark ECT(0)/ECT(1) CE when queued packets >= 16
   #     drop_threshold: 64  # early AQM drop when queued packets >= 64
+  #     drop_interval: 2    # drop every 2nd AQM candidate (default 1 = drop all)
   # Traffic shaping example (token bucket; rate in bits/s, burst in bytes):
   # - iface: 1
   #   kind: shaper
@@ -98,6 +99,7 @@ queues:
   #     rate: 10mbit
   #     burst: 64kb
   #     drop_threshold: 32      # early AQM drop when queued packets >= 32
+  #     drop_interval: 3        # drop every 3rd AQM candidate (default 1)
   # Flow-fair DRR shaping (shared bucket, per-FlowHash FIFOs, DRR quantum):
   # - iface: 1
   #   kind: fair
@@ -112,6 +114,8 @@ queues:
   #     flow_ecn_threshold: 4   # selected flow backlog >= 4 marks ECT -> CE
   #     drop_threshold: 64      # shared early AQM drop when queued packets >= 64
   #     flow_drop_threshold: 16 # existing flow early AQM drop threshold
+  #     drop_interval: 2        # shared AQM sampling interval (default 1)
+  #     flow_drop_interval: 4   # per-flow AQM sampling interval (default 1)
   # Strict-priority bands by DSCP (band 0 highest, shared token bucket):
   # - iface: 2
   #   kind: prio
@@ -124,6 +128,7 @@ queues:
   #     default_band: 2
   #     ecn_threshold: 4   # mark ECT(0)/ECT(1) CE when shared backlog >= 4
   #     drop_threshold: 32 # early AQM drop for any band when shared backlog >= 32
+  #     drop_interval: 2   # drop every 2nd AQM candidate across bands (default 1)
 
 port_map:
   - id: local-web

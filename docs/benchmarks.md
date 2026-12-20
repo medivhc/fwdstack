@@ -5604,3 +5604,99 @@ allocs/op 在 5 个样本内完全一致（216/4），与 §56/§59 同一观测
 - 计时内包含池取/归还与 64 B 拷贝，但不包含真实设备 I/O、CLI 进程启动或跨核
   竞争；跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
   `GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。
+## 61. P63 `drop_interval` 确定性采样扩展到 shaper/fair/prio 的包级基准（2026-12-20）
+
+> 追加节：接续 main 现有最大节号 §60（rebase 到 `origin/main@8ad52a0`，已含
+> P63 §59 与 P64 §60），不改既有 §1–§60。P62 只给 `fifo` 增加了
+> `drop_interval`（§57 一项微基准）；P63 把同一确定性采样旋钮推广到
+> `shaper`/`prio`/`fair`（含 per-flow `flow_drop_interval`），并把计数逻辑提取
+> 为共享 `queue.DropSampler`。本节记录 4 项混合 drop/admit 路径的包级基准，
+> 用于观察采样分支相对纯丢弃路径（§56）的增量成本；不构成门禁，也不与 §56
+> 的纯 AQM 丢弃基准做生产排序。
+
+### 61.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkShaperSampledAQMDropInterval` | `shaper.New` + `Pool(128)`，`Limit=DefaultLimit`、`rate=1gbit`、`burst=64kb`、`drop_threshold=1`、`drop_interval=2`；`ResetTimer` 前预填 1 个 64 B 包使共享计数恒在阈值上。计时内每次 `Get` → 拷贝 64 B → `Enqueue(now=i×1ms)`；返回 `ResultAQMDropped` 计丢弃，返回 `ResultQueued` 则立即 `Dequeue(now)` 并归还池，使队列占用始终为预填的 1 包。 |
+| `BenchmarkFairSampledAQMDropInterval` | `fair.NewFair`，`flows=8`、`quantum=1500`、`drop_threshold=1`、`drop_interval=2`；其余同 shaper，采样发生在共享阈值、flow 查找之前。 |
+| `BenchmarkFairFlowSampledAQMDropInterval` | 共享阈值关闭、`flow_drop_threshold=1`、`flow_drop_interval=2`、`flow_limit=4`；预填 flow 1 后每次提交 flow 1 包，采样发生在既有 flow 查找之后。 |
+| `BenchmarkPrioSampledAQMDropInterval` | `prio.NewPrio`，`bands=2`、`dscp=46=0`、`default_band=1`、`drop_threshold=1`、`drop_interval=2`；预填低优先级包，每次提交高优先级 DSCP 46 包，采样发生在 band 分类之前。 |
+
+虚拟时钟每迭代推进 1 ms：1 Gbit/s 下 64 B 包仅消耗 512 µs 桶时间，因此令牌
+桶永远充足，放行包一定能立即出队，计时只反映采样分支本身。
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' \
+  -bench '^Benchmark(Shaper|Fair|FairFlow|Prio)SampledAQMDropInterval$' \
+  -benchmem -benchtime=2s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行；B/op
+与 allocs/op 在 5 个样本内完全一致（104/2，与 §47/§50/§52/§53/§56/§58 同一
+观测口径）。
+
+### 61.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkShaperSampledAQMDropInterval` | **129.1 ns/op** | 128.7–135.8 | 104 | 2 |
+| `BenchmarkFairSampledAQMDropInterval` | **137.1 ns/op** | 136.9–138.1 | 104 | 2 |
+| `BenchmarkFairFlowSampledAQMDropInterval` | **141.2 ns/op** | 137.0–143.7 | 104 | 2 |
+| `BenchmarkPrioSampledAQMDropInterval` | **132.6 ns/op** | 128.5–133.5 | 104 | 2 |
+
+混合采样路径与 §56 的纯 AQM 丢弃路径（127.2–129.6 ns/op）处于同一量级：
+shaper 129.1、prio 132.6 ns/op 仅高出约 1.5–4.0 ns，说明计数器取模与“放行后
+立刻出队”的分支没有引入量级变化。fair 共享 137.1 与 per-flow 141.2 ns/op
+分别高出约 5–9 ns，反映 flow 查找/DRR 选中成本；per-flow 采样还要在既有 flow
+上多一次 sampler 判定，因此最高。这些差值仅作同机量级记录，不应据此推断生产
+环境排序。
+
+### 61.3 判读与边界
+
+- 4 项只覆盖 `internal/queue/shaper` 的 `Enqueue` 采样分支（丢/放混合）与放行
+  包的一次 `Dequeue`；不覆盖 `config.Parse` → `queue.Registry` 构造、
+  `forward.Engine` 的 `Ingest`/`Send`/`Run`、`stats.Collector`/`forward.drop`
+  trace、CLI `runDataplane` 设备写与信号退出。这些由
+  `docs/CONTRACT-MATRIX.md` §15 的契约测试固定。
+- 基准不覆盖 `drop_interval=1`（纯丢弃，见 §56）、`drop_interval=65535`
+  （近似“只丢第 1 个”）、`drop_threshold=0` 关闭、`closed`/`nil_buffer`/
+  `queue_full`/`exceeds_burst`/`flow_full`/`flow_table_full` 硬检查优先级、
+  ECN 标记、`DequeueBatch` 或 `ResultClosed`。这些边界由
+  `internal/queue/sampler_test.go`、`internal/queue/shaper/drop_interval*_test.go`
+  与 §15 的契约测试覆盖。
+- 计时内包含池取/归还、64 B 拷贝、一次 `Enqueue` 以及放行时的一次 `Dequeue`，
+  但不包含真实设备写、CLI 进程启动或跨核竞争；跨主机或共享负载下绝对值会
+  变化，回归对比应使用相同 CPU 亲和性、`GOMAXPROCS=1`、`-benchtime=2s` 与
+  `-count=5`。
+- 本轮不改 `internal/forward`、`internal/config` 生产代码或 `bench/` 性能门禁；
+  复跑先确认 B/op 与 allocs/op 仍为 104/2，四项均保持“1 丢/1 放”严格交替、
+  `BacklogPackets==1`、`BacklogBytes==64`、`ECNMarks==0`，且 `Reason` 只含
+  `aqm_drop`（fair 共享项 flow 表仍为 1，prio 项 band 计数保持 0/1 语义）。
+
+### 61.4 rebase 到 `origin/main@8ad52a0` 后的复验（2026-12-20）
+
+> 追加小节：不改 §61.1–§61.3 与既有 §1–§60。rebase 后在本轮开发机（非
+> §61.1 记录的 Intel i7-12700/CPU 19 那台）重跑同一命令，仅记录真实观测值。
+
+```sh
+GOMAXPROCS=1 go test ./internal/queue/shaper -run '^$' \
+  -bench '^Benchmark(Shaper|Fair|FairFlow|Prio)SampledAQMDropInterval$' \
+  -benchmem -benchtime=2s -count=5
+```
+
+本轮机器未绑定 CPU（该机 `taskset -c 19` 不可用，故省略亲和性），负载较高
+（20 核、load average 约 55），因此绝对 ns/op 明显低于 §61.2 的专用机记录，
+不可与 §61.2 直接比较；B/op 与 allocs/op 仍是唯一可跨机比较的量：
+
+| 基准 | 本轮中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkShaperSampledAQMDropInterval` | 77.27 ns/op | 75.96–77.35 | 104 | 2 |
+| `BenchmarkFairSampledAQMDropInterval` | 86.30 ns/op | 82.72–96.76 | 104 | 2 |
+| `BenchmarkFairFlowSampledAQMDropInterval` | 86.82 ns/op | 84.22–89.91 | 104 | 2 |
+| `BenchmarkPrioSampledAQMDropInterval` | 75.64 ns/op | 74.77–76.63 | 104 | 2 |
+
+结论：B/op 与 allocs/op 与 §61.2 完全一致（104/2），四项的量级排序（fair
+两项高于 shaper/prio）也保持一致，说明 rebase 到 P64 合并后的 main 没有改变
+采样路径的分配行为；基准内建的断言（1 丢/1 放严格交替、`BacklogPackets==1`、
+`BacklogBytes==64`、`ECNMarks==0`、`Reason` 仅 `aqm_drop`）在本轮全部通过。

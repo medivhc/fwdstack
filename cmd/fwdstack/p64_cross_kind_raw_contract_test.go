@@ -20,7 +20,8 @@ import (
 // still flush trace.stop. This pins that the per-kind raw allow-lists do not
 // silently accept each other's knobs:
 //
-//	drop_interval          only fifo
+//	drop_interval          fifo/shaper/fair/prio (P63 extended it beyond fifo)
+//	flow_drop_interval     only fair
 //	flow_drop_threshold    only fair
 //	flow_ecn_threshold     only fair
 //	drop_threshold         shaper/fair/prio/fifo but not tuncake
@@ -33,9 +34,9 @@ type crossKindCase struct {
 
 func TestContractDataplaneCrossKindRawParamsFailBeforeDeviceOpen(t *testing.T) {
 	cases := []crossKindCase{
-		{"shaper rejects drop_interval", "shaper", "      rate: 8mbit\n      drop_interval: \"2\"\n", "drop_interval"},
-		{"fair rejects drop_interval", "fair", "      rate: 8mbit\n      drop_interval: \"2\"\n", "drop_interval"},
-		{"prio rejects drop_interval", "prio", "      rate: 8mbit\n      drop_interval: \"2\"\n", "drop_interval"},
+		{"fifo rejects flow_drop_interval", "fifo", "      flow_drop_interval: \"2\"\n", "flow_drop_interval"},
+		{"shaper rejects flow_drop_interval", "shaper", "      rate: 8mbit\n      flow_drop_interval: \"2\"\n", "flow_drop_interval"},
+		{"prio rejects flow_drop_interval", "prio", "      rate: 8mbit\n      flow_drop_interval: \"2\"\n", "flow_drop_interval"},
 		{"fifo rejects flow_drop_threshold", "fifo", "      flow_drop_threshold: \"2\"\n", "flow_drop_threshold"},
 		{"shaper rejects flow_drop_threshold", "shaper", "      rate: 8mbit\n      flow_drop_threshold: \"2\"\n", "flow_drop_threshold"},
 		{"prio rejects flow_drop_threshold", "prio", "      rate: 8mbit\n      flow_drop_threshold: \"2\"\n", "flow_drop_threshold"},
@@ -108,9 +109,9 @@ func TestContractDataplaneAcceptedRawPerKind(t *testing.T) {
 		raw  string
 	}{
 		{"fifo", "fifo", "      ecn_threshold: \"2\"\n      drop_threshold: \"1\"\n      drop_interval: \"3\"\n"},
-		{"shaper", "shaper", "      rate: 8mbit\n      burst: 64kb\n      ecn_threshold: \"2\"\n      drop_threshold: \"1\"\n"},
-		{"fair", "fair", "      rate: 8mbit\n      burst: 64kb\n      flows: \"2\"\n      quantum: \"31\"\n      flow_limit: \"3\"\n      ecn_threshold: \"2\"\n      flow_ecn_threshold: \"1\"\n      drop_threshold: \"2\"\n      flow_drop_threshold: \"1\"\n"},
-		{"prio", "prio", "      rate: 8mbit\n      burst: 64kb\n      bands: \"2\"\n      dscp: \"46=0\"\n      default_band: \"1\"\n      ecn_threshold: \"2\"\n      drop_threshold: \"1\"\n"},
+		{"shaper", "shaper", "      rate: 8mbit\n      burst: 64kb\n      ecn_threshold: \"2\"\n      drop_threshold: \"1\"\n      drop_interval: \"2\"\n"},
+		{"fair", "fair", "      rate: 8mbit\n      burst: 64kb\n      flows: \"2\"\n      quantum: \"31\"\n      flow_limit: \"3\"\n      ecn_threshold: \"2\"\n      flow_ecn_threshold: \"1\"\n      drop_threshold: \"2\"\n      flow_drop_threshold: \"1\"\n      drop_interval: \"2\"\n      flow_drop_interval: \"3\"\n"},
+		{"prio", "prio", "      rate: 8mbit\n      burst: 64kb\n      bands: \"2\"\n      dscp: \"46=0\"\n      default_band: \"1\"\n      ecn_threshold: \"2\"\n      drop_threshold: \"1\"\n      drop_interval: \"2\"\n"},
 	}
 	for _, tc := range cases {
 		tc := tc

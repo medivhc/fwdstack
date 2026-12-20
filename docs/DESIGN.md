@@ -2326,3 +2326,47 @@ P61 的 `aqm_drop`（消费并归还新包，返回 `ResultAQMDropped`），否�
 放行包不改变 FIFO 顺序，且后续 `Dequeue` 仍可按 `ecn_threshold` 执行 ECT→CE
 标记。该设计无随机源、无新依赖，不改变 `queue.Discipline`/forward/CLI 契约；
 `drop_interval=1` 与 P61 完全等价。
+
+## 附录 G：P63 `drop_interval` 采样扩展到 shaper/prio/fair（2026-12-20）
+
+P63 在 P62 FIFO 采样基础上，把确定性 AQM 采样推广到三类整形队列，并把计数
+逻辑提取为 `internal/queue` 的共享实现，避免四份重复代码：
+
+```go
+// internal/queue/sampler.go
+const DefaultDropInterval = 1
+const MaxDropInterval = 65535
+
+type DropSampler struct {
+    interval   uint64
+    candidates uint64
+}
+
+func NewDropSampler(interval int) DropSampler  // <1 钳到 1
+func (s *DropSampler) Drop() bool              // candidates++; 返回 1, 1+N, ...
+```
+
+语义：
+
+1. 调用方只在自身早丢弃阈值已命中时调用 `Drop()`，因此计数只统计真正的 AQM
+   候选，不受低于阈值、硬上限、`closed`/`nil_buffer`、`exceeds_burst`、
+   `flow_full`/`flow_table_full` 等路径影响。
+2. `Drop()` 无随机源，纯计数器 + 取模，同一包序列必然得到同一丢/放模式；这也
+   是它能在跨包契约测试里精确断言的原因。
+3. `interval<=1` 时恒返回 true，等价 P60/P61/P62 的硬丢弃；零值 `DropSampler`
+   因此也可安全用于“未配置即全丢”的默认路径。
+
+各队列接入点：
+
+| 队列 | 字段 | 计数作用域 | 位置 |
+|---|---|---|---|
+| `fifo` | `drop_interval` | 队列 | `Enqueue` 的 `drop_threshold` 判定（P62 语义不变，改为委托） |
+| `shaper` | `drop_interval` | 队列 | `Enqueue` 的 `drop_threshold` 判定，在 `exceeds_burst` 之后 |
+| `prio` | `drop_interval` | 队列（跨 band） | `Enqueue` 的 `drop_threshold` 判定，在 band 分类之前 |
+| `fair` | `drop_interval` | 队列（共享） | `Enqueue` 的共享 `drop_threshold` 判定，在 flow 查找/创建之前 |
+| `fair` | `flow_drop_interval` | 每 flow | 既有 flow 的 `flow_drop_threshold` 判定，在 `flow_limit` 之后；flow 被删除时其 sampler 一并释放 |
+
+不变式：采样只决定“这个候选是否被丢弃”，不改变 FIFO/DRR/严格优先级调度、
+令牌桶、`NextDeadline`、`Close` 排空回收，也不改变 `ResultAQMDropped` →
+`forward.DropAQM`/`ErrAQMDropped` 的既有映射。`drop_interval=1` 与 P60/P62
+逐字节等价，因此默认配置无行为变化。

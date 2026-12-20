@@ -1770,3 +1770,80 @@ forward AQM 基准 1 轮 × 5 样本 PASS（另 1 轮确认量级一致：fair �
 与 `git diff --check` 全绿。本轮不改 `internal/queue/fifo`、`internal/queue/shaper`、
 `internal/forward`、`internal/config` 生产代码；`conntrack`/`nat`/`portmap`/
 `queue/tuncake`/gVisor adapter 仍为 stub。
+## 15. P63 续记：`drop_interval` 确定性采样扩展到 shaper/prio/fair（2026-12-20）
+
+> 追加节：不改既有 §1–§14 与既有 §3.x 编号；§11/§12 的 P62 与 §13/§14 的
+> P63/P64 记录保留不变。分支 `p63-next`，rebase 到 `origin/main@8ad52a0`。P62 只给 `fifo` 增加了
+> `drop_interval`；P63 把同一确定性采样旋钮推广到 `shaper`/`prio`/`fair`，
+> 并把计数逻辑提取为共享 `queue.DropSampler`，`fifo` 改为委托同一实现（默认
+> 行为与 P62 完全一致）。不新增依赖，不改 `queue.Result`/`queue.Discipline`
+> 接口，不改 forward/CLI/trace 语义。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `queue.DropSampler`（`internal/queue/sampler.go`） | 新增 `DefaultDropInterval=1`、`MaxDropInterval=65535`、`NewDropSampler(interval)`、`Interval()`、`Candidates()`、`Drop()`；`Drop()` 只递增候选计数并返回 `interval<=1 || candidates%interval==1`，无随机源，`<1` 被钳到 1，零值等价于“总是丢弃” |
+| `TestDropSamplerDeterministicPattern` / `TestDropSamplerIntervalOneDropsEveryCandidate` / `TestDropSamplerZeroValueIsUsable` / `TestDropSamplerMaxInterval`（`internal/queue/sampler_test.go`） | interval 3 的 9 次调用严格按 丢/放/放 循环且 `Candidates()` 同步；interval `0/-7/1` 全部钳到 1 且每次都丢；零值 sampler 可用且每次都丢；interval 65535 在 4×65535 次调用中恰好丢 4 次 |
+| `TestNewShaperDropIntervalValidation` / `TestShaperDropIntervalDeterministicAQM` / `TestShaperDropIntervalDefaultPreservesP60`（`internal/queue/shaper/drop_interval_test.go`） | `shaper` 接受 `drop_interval` `1..65535`（默认 1、上界 65535），非法值（`0`/`-1`/`65536`/非整数/空串）返回 `ErrInvalidConfig`，注册表透传到 `*Shaper`；`limit=4/drop_threshold=2/drop_interval=2/ecn_threshold=1` 下候选 1/3/5 丢弃、2/4 入队，第 5 个包命中硬上限 `queue_full`，`Packets=4/Drops=3/aqm_drop=2/queue_full=1`，出队按 FIFO 且四个 ECT 包均标 CE，池零泄漏；未配置时每个候选都丢弃，与 P60 一致 |
+| `TestNewPrioDropIntervalValidation` / `TestPrioDropIntervalSamplesAcrossBands`（`internal/queue/shaper/drop_interval_prio_fair_test.go`） | `prio` 的 `drop_interval` 走同一解析与注册表路径；共享 sampler 跨 band 计数：低/高各 1 包入队后候选 1（低）丢、2（高）入队、3（低）丢、4（高）入队填满 limit，第 5 包 `queue_full`，统计 `Packets=4/Drops=3/aqm_drop=2/queue_full=1`，出队仍严格高 band 优先 |
+| `TestFairDropIntervalSharedAndPerFlow` / `TestNewFairDropIntervalValidation` | `fair` 同时接受 `drop_interval` 与 `flow_drop_interval`（均 `1..65535`、默认 1，非法值返回 `ErrInvalidConfig`）；共享 sampler 在两个 flow 间统一计数（候选 1 丢、2 入队，flow 表仍 2）；per-flow sampler 每个 flow 独立计数，新 flow 首包永不受 per-flow 阈值影响，flow 1/flow 2 各自按 1 丢/1 放交替，`Packets=4/Drops=2/aqm_drop=2`，DRR 出队顺序确定且池零泄漏 |
+| `TestContractShaperDropIntervalForwardRunAndStats`（`internal/contracts/p63_drop_interval_contract_test.go`） | `config.Parse` shaper `limit=4`/`rate=800`/`burst=35b`/`drop_threshold=2`/`drop_interval=2` → `shaper.Register` 注册表（并拒绝 `0`/`-1`/`65536`/非整数/空串）→ `forward.New`/`Ingest` + `clock.VirtualClock` + `stats.Collector` + trace：首包立即写出，随后 8 包中候选 1/3 丢、2/4 入队、第 5 个 admitted 包触发 `queue_full`；Run 前三层快照 5 包/155 B/3 drops/4 backlog/`aqm_drop=2`/`queue_full=1`，trace `forward.drop` 恰好 aqm=2 + queue_full=1；精确 270/310/310/310 ms 依次写出 p02/p03/p05/p07（p04/p06 从不写出），三层快照 5 包/155 B/3 drops/0 backlog，关闭池 0 |
+| `TestContractFairFlowDropIntervalForwardAndStats` | `config.Parse` fair `limit=8`/`rate=800`/`burst=35b`/`flows=4`/`flow_drop_threshold=1`/`flow_drop_interval=2` → `shaper.RegisterFair`（并拒绝非法 interval）→ `forward.New`/`Ingest`：首包耗尽初始令牌立即写出，flow A/B 各自 candidate 1 丢、candidate 2 入队、candidate 3 丢；队列/collector/engine 快照 5 包/155 B/3 drops/4 backlog/仅 `aqm_drop=3`，forward 全局与入接口各 3 drop，`Close` 后池 0 |
+| `TestContractDataplaneShaperDropInterval` / `TestContractDataplanePrioDropInterval`（`cmd/fwdstack/drop_interval_contract_test.go`） | CLI `runDataplane` + 双 `scriptedDevice`：shaper 与 prio 各挂 `drop_interval=2`；shaper 首包立即写出，p04/p06 被采样丢弃、p05/p07 入队并在真实令牌重填后按 FIFO 写出（首延迟 >=180 ms）；prio 共享 sampler 跨 band 采样，h03/l03 丢弃、h02/l02 入队并按严格优先级 h02→l01→l02 写出；两者 trace 均恰好 2 条 `forward.drop(reason=aqm,ifindex=1,bytes=31)` 与 `queue.attach(kind=…,limit=4)`，SIGTERM 退出 0、stderr 空、设备关闭 |
+| `TestRunDataplaneDropIntervalInvalidRawFailsBeforeDeviceOpen` / `TestRunDataplaneMountsDropIntervalQueues` | CLI 非法 interval 覆盖 fifo/shaper/prio 的 `drop_interval` 与 fair 的 `flow_drop_interval`（`0`/负数/`65536`/非整数/空值），均在 `OpenDevice` 之前以退出 1/`stage=queue` 失败且无 `iface.open`/`queue.attach`、仍刷 `trace.stop`；合法 interval 的 fifo/shaper/prio/fair 均成功挂载并各写 1 条 `queue.attach(kind=…,limit=8)` |
+| `BenchmarkShaperSampledAQMDropInterval` / `BenchmarkFairSampledAQMDropInterval` / `BenchmarkFairFlowSampledAQMDropInterval` / `BenchmarkPrioSampledAQMDropInterval`（`internal/queue/shaper/drop_interval_bench_test.go`） | 4 项 `drop_interval=2` 混合路径包级基准（`GOMAXPROCS=1 taskset -c 19 -benchtime=2s -count=5`）：1 Gbit/s + 64 KiB 桶、`Limit=DefaultLimit`、`Pool(128)`、64 B 模板；预填 1 包后每次 `Enqueue` 为候选，丢弃计 `aqm_drop`，放行则立即 `Dequeue` 归还池，虚拟时钟每迭代 +1 ms 保证令牌不阻塞；shaper 中位 **129.1 ns/op**（128.7–135.8）、fair 共享 **137.1 ns/op**（136.9–138.1）、fair per-flow **141.2 ns/op**（137.0–143.7）、prio **132.6 ns/op**（128.5–133.5），全部 104 B/op、2 allocs/op，且断言 1 丢/1 放严格交替、backlog 恒为 1、仅 `aqm_drop`；方法与边界见 `docs/benchmarks.md` §61 |
+| 文档与边界 | `docs/CONFIG.md` §12、`docs/DESIGN.md` 附录 G、`docs/FAQ.md` §12、`docs/DEPLOYMENT.md` §12、`docs/RELEASE.md` §12、`docs/TRACE.md` P63、`docs/api-contract.md` §15、README/docs/README 只追加 P63 小节，`examples/fwdstack.yaml` 只追加注释示例；本文件既有编号与旧 P59/P60/P61/P62 续记保留不变 |
+
+复验命令：
+
+```sh
+go test ./internal/queue -run '^TestDropSampler' -count=1 -v
+go test ./internal/queue/shaper -run 'DropInterval' -count=1 -v
+go test ./internal/contracts -run '^TestContract(ShaperDropInterval|FairFlowDropInterval)' -count=1 -v
+go test ./cmd/fwdstack -run 'DropInterval' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/queue/shaper -run '^$' -bench '^Benchmark(Shaper|Fair|FairFlow|Prio)SampledAQMDropInterval$' -benchmem -benchtime=2s -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race ./internal/queue ./internal/queue/shaper ./internal/queue/fifo ./internal/contracts ./cmd/fwdstack ./internal/forward -count=1
+go test ./... -count=1 -p 1
+git diff --check
+```
+
+结果：新增包级/跨包/CLI 契约测试全部 PASS；4 项采样基准 5 样本 PASS，B/op 与
+allocs/op 在各自 5 个样本内均为 104/2，中位数与范围见 `docs/benchmarks.md`
+§61；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、目标 6 包 `-race`、
+`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。`conntrack`/`nat`/
+`portmap`/`queue/tuncake`/gVisor adapter 仍为 stub。
+
+## 16. P63×P64 rebase 收口：跨 kind raw 矩阵随 `drop_interval` 扩展修正（2026-12-20）
+
+> 追加节：不改既有 §1–§15 与既有 §3.x 编号。`p63-next` rebase 到
+> `origin/main@8ad52a0`（已含 P63 §13 与 P64 §14）时发现一处**真实语义冲突**：
+> §14 的 `TestContractDataplaneCrossKindRawParamsFailBeforeDeviceOpen` 把
+> `drop_interval` 列为“仅 `fifo` 支持”，断言 `shaper`/`fair`/`prio` 传该键必须在
+> `stage=queue` 前失败；而 §15 的 P63 代码改动正是把同一旋钮推广到
+> `shaper`/`prio`/`fair`（`shaper.go`/`prio.go`/`fair.go` 的 raw 白名单与
+> `parseRawInt` 解析）。两者不可同时成立，rebase 后该用例 3 个子例真实失败
+> （`OpenDevice calls = 1, want 0`），说明它并非文档编号冲突而是行为契约冲突。
+
+| 处置 | 说明 |
+|---|---|
+| 生产代码 | 保留 P63 全部实现：`shaper`/`prio` 接受 `drop_interval`，`fair` 接受 `drop_interval` 与 `flow_drop_interval`，`fifo` 改为委托共享 `queue.DropSampler`。不因旧契约回退新能力 |
+| `TestContractDataplaneCrossKindRawParamsFailBeforeDeviceOpen` | 删除 `shaper`/`fair`/`prio` 的 3 条 `drop_interval` 负例，改为 3 条 `flow_drop_interval` 负例（`fifo`/`shaper`/`prio` 各 1 条，该键仍为 `fair` 独占）；`flow_drop_threshold`/`flow_ecn_threshold` 六条负例原样保留，合计仍为 9 个子例 |
+| `TestContractDataplaneAcceptedRawPerKind` | 正向对照同步补全：`shaper`/`prio` 增加 `drop_interval`，`fair` 增加 `drop_interval` 与 `flow_drop_interval`，与上一条负例互为对照，避免“一律拒绝”或“一律接受”造成的假绿 |
+| 文档 | §14 该行按历史记录保留（P64 当时的契约事实），其 `drop_interval` 部分自 §15 起由本节取代；§4 末尾“仍未覆盖”清单中的“`drop_interval` 与 `fair`/`prio`/`shaper` 的组合（该旋钮仅 `fifo` 支持）”同样按历史记录保留，自 §15 起已由 `TestNew{Shaper,Prio,Fair}DropInterval*` 与 `TestContract{ShaperDropInterval,FairFlowDropInterval}*` 覆盖；`docs/benchmarks.md` 的 P63 基准节顺延为 §61，不动 §59/§60 |
+
+复验命令与结果（`origin/main@8ad52a0` + 本分支 16 commits）：
+
+```sh
+go test ./cmd/fwdstack -run '^TestContractDataplaneCrossKindRawParamsFailBeforeDeviceOpen$|^TestContractDataplaneAcceptedRawPerKind$' -count=1 -v
+gofmt -l .
+go build ./...
+go vet ./...
+```
+
+结果：9 条负例与 4 条正向子例全部 PASS（负例逐条校验 `OpenDevice` 0 次、
+`iface.open`/`queue.attach` 均 0、`stage=queue`、stderr 同时含 kind 与 raw 键、
+`trace.stop` 落盘；正向子例校验 `queue.attach` 1 次且 kind/limit 正确、无
+`dataplane.start.error`）；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`
+全绿。

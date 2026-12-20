@@ -188,3 +188,16 @@ P61 起 CLI 启动校验 `kind: fifo` 的可选 raw `ecn_threshold` 与
 `Drops`/`Reason["aqm_drop"]` 与 forward 全局/接口 `Drops` 各计一次；默认
 阈值 0 不改变既有 FIFO trace 路径。详见 [CONFIG.md](CONFIG.md) §10 与
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。
+
+## P63 补充：整形队列采样路径的 trace 与启动边界
+
+P63 起 CLI 启动校验 `kind: shaper`/`prio`/`fair` 的可选 raw
+`drop_interval` 与 `fair` 的 `flow_drop_interval`（整数 `1..65535`）；未知/
+重复/空键与非法值在打开设备前以 `dataplane.start.error(stage=queue)`、
+`dataplane.stop`、`trace.stop` 落盘并退出 1，不产生 `iface.open`/
+`queue.attach`。合法挂载仍写既有 `queue.attach(kind=…,limit=…)` 与启动行
+`queues=N`。采样本身不新增 trace 事件：被丢弃候选经既有 `forward` 映射记录
+一条 `forward.drop`（`reason="aqm"`、`ifindex`、`bytes`），放行候选的出队
+ECN 标记只透出队列快照的 `ECNMarks`。采样不改变 `NextDeadline` 定时事件
+语义，因此 shaper/fair/prio 的既有 deadline trace 路径不变。详见
+[CONFIG.md](CONFIG.md) §12 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。

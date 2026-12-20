@@ -25,8 +25,7 @@ type FIFO struct {
 
 	ecnThreshold  int
 	dropThreshold int
-	dropInterval  int
-	dropCounter   uint64
+	sampler       queue.DropSampler
 	backlogBytes  int
 	packets       uint64
 	bytes         uint64
@@ -99,9 +98,9 @@ func New(cfg queue.Config) (*FIFO, error) {
 			return nil, fmt.Errorf("%w: fifo %v", queue.ErrInvalidConfig, err)
 		}
 	}
-	dropInterval := 1
+	dropInterval := queue.DefaultDropInterval
 	if raw, ok := params["drop_interval"]; ok {
-		dropInterval, err = parseRawInt(raw, "drop_interval", 1, 65535)
+		dropInterval, err = parseRawInt(raw, "drop_interval", queue.DefaultDropInterval, queue.MaxDropInterval)
 		if err != nil {
 			return nil, fmt.Errorf("%w: fifo %v", queue.ErrInvalidConfig, err)
 		}
@@ -112,7 +111,7 @@ func New(cfg queue.Config) (*FIFO, error) {
 		ring:          make([]*pkt.Buffer, limit),
 		ecnThreshold:  ecnThreshold,
 		dropThreshold: dropThreshold,
-		dropInterval:  dropInterval,
+		sampler:       queue.NewDropSampler(dropInterval),
 	}, nil
 }
 
@@ -146,15 +145,10 @@ func (f *FIFO) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		f.release(b)
 		return queue.ResultDropped
 	}
-	if f.dropThreshold > 0 && f.count >= f.dropThreshold {
-		f.dropCounter++
-		if f.dropInterval <= 1 || (f.dropCounter%uint64(f.dropInterval)) == 1 {
-			f.recordDrop("aqm_drop")
-			f.release(b)
-			return queue.ResultAQMDropped
-		}
-		// AQM candidate admitted (drop_interval skips this packet); ECN
-		// marking may still apply on dequeue when ecn_threshold is set.
+	if f.dropThreshold > 0 && f.count >= f.dropThreshold && f.sampler.Drop() {
+		f.recordDrop("aqm_drop")
+		f.release(b)
+		return queue.ResultAQMDropped
 	}
 	tail := (f.head + f.count) % f.limit
 	f.ring[tail] = b

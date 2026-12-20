@@ -69,8 +69,8 @@ func TestNewFIFOThresholdValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if q.ecnThreshold != 2 || q.dropThreshold != 4 || q.dropInterval != 1 {
-		t.Fatalf("thresholds = %d/%d interval=%d, want 2/4/1", q.ecnThreshold, q.dropThreshold, q.dropInterval)
+	if q.ecnThreshold != 2 || q.dropThreshold != 4 || q.sampler.Interval() != queue.DefaultDropInterval {
+		t.Fatalf("thresholds = %d/%d interval=%d, want 2/4/1", q.ecnThreshold, q.dropThreshold, q.sampler.Interval())
 	}
 	_ = q.Close()
 
@@ -102,8 +102,8 @@ func TestNewFIFOThresholdValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New with drop_interval: %v", err)
 	}
-	if q.dropThreshold != 2 || q.dropInterval != 3 {
-		t.Fatalf("drop threshold/interval = %d/%d, want 2/3", q.dropThreshold, q.dropInterval)
+	if q.dropThreshold != 2 || q.sampler.Interval() != 3 {
+		t.Fatalf("drop threshold/interval = %d/%d, want 2/3", q.dropThreshold, q.sampler.Interval())
 	}
 	_ = q.Close()
 

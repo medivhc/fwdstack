@@ -231,3 +231,16 @@ P61 起 CLI 对 `kind: fifo` 队列额外接受可选 raw `ecn_threshold` 与
 `forward.DropAQM`（`forward.drop` 原因 `aqm`），直连 `Ingest` 仍返回
 `VerdictDrop`；本文 §1 的 29 个 CLI 端点与 §10 的 10 个库级端点定义不变。
 详细跨包契约见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。
+
+## 15. P63 数据面补充
+
+P63 起 CLI 对 `kind: shaper`/`prio`/`fair` 队列额外接受可选 raw
+`drop_interval`，`fair` 另接受 `flow_drop_interval`（均为整数 `1..65535`、
+默认 1）；合法挂载仍输出 `queue.attach(kind=…,limit=…)` 与 `queues=N`，非法
+值（`0`、负数、`>65535`、非整数、空值、未知/重复/空键）在打开设备前以退出
+码 1/`stage=queue` 失败且不产生 `iface.open`/`queue.attach`。采样丢弃仍复用
+`forward.ErrAQMDropped` 与既有 `forward.DropAQM`（`forward.drop` 原因
+`aqm`），直连 `Ingest` 返回 `VerdictDrop`，`Send`/`SendUDP` 返回
+`ErrAQMDropped`（非 `ErrEgressFull`）；`fifo` 的 `drop_interval` 语义不变。
+本文 §1 的 29 个 CLI 端点与 §10 的 10 个库级端点定义不变。详细跨包契约见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。

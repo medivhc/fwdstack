@@ -547,3 +547,40 @@ queues:
 `iface.open`/`queue.attach`。硬上限 `queue_full` 仍先于 AQM 候选判断；AQM 候选
 计数只在 `drop_threshold` 命中时递增；被 AQM 丢弃的包不入队也不参与 ECN 标记，
 被 AQM 放行的包后续可在 `Dequeue` 按 `ecn_threshold` 标记 CE。
+
+## 12. P63 补充：`shaper`/`prio`/`fair` 的 AQM 采样间隔
+
+P63 把 P62 的 FIFO 采样旋钮推广到三类整形队列，并新增 fair 的 per-flow 间隔：
+
+| 队列 | 字段 | 必填 | 说明 |
+|---|---|---|---|
+| `shaper` | `drop_interval` | 否 | 整数 `1..65535`，默认 1。`drop_threshold` 命中后按候选计数采样：第 1、1+N、1+2N... 个候选丢弃（`aqm_drop`），其余入队。`1` 等于 P60 硬丢弃。 |
+| `prio` | `drop_interval` | 否 | 同上，共享 sampler 跨 band 统一计数，不影响严格优先级出队顺序。 |
+| `fair` | `drop_interval` | 否 | 同上，作用于共享 `drop_threshold`，采样先于 flow 查找/创建。 |
+| `fair` | `flow_drop_interval` | 否 | 整数 `1..65535`，默认 1。作用于每个既有 flow 的 `flow_drop_threshold`，每个 flow 独立计数；新 flow 首包不受 per-flow 阈值影响。 |
+
+示例：
+
+```yaml
+queues:
+  - iface: 1
+    kind: fair
+    limit: 8
+    raw:
+      rate: 8mbit
+      burst: 64kb
+      flows: 8
+      drop_threshold: 4
+      drop_interval: 3
+      flow_drop_threshold: 2
+      flow_drop_interval: 2
+```
+
+语义与校验：两个字段都走严格 raw 解析（未知键、重复键、空键、非整数、空值、
+`<1` 或 `>65535` 均返回 `queue.ErrInvalidConfig`）；CLI 在打开设备前以
+`stage=queue` 退出 1，不产生 `iface.open`/`queue.attach`。硬检查
+（`closed`/`nil_buffer`/`queue_full`/`exceeds_burst`/`flow_full`/
+`flow_table_full`）仍先于采样；采样计数只在对应阈值命中时递增；被采样丢弃的
+包不入队也不参与 ECN 标记，放行的包后续可在 `Dequeue` 按 `ecn_threshold` 标记
+CE。`fifo` 的 `drop_interval`（§11）语义不变，内部已改为委托共享
+`queue.DropSampler`。

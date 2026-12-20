@@ -163,3 +163,14 @@ P62 为 FIFO AQM 增加可选 `drop_interval`（1..65535，默认 1）：`drop_t
 `ecn_threshold` 在出队时标 CE；`drop_interval=1` 保持 P61 硬丢弃。见
 [CONFIG.md](CONFIG.md) §11、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §11、
 [benchmarks.md](benchmarks.md) §57。
+
+## 11. P63 增补
+
+P63 把 P62 的 FIFO AQM 采样旋钮推广到 `shaper`/`prio`/`fair`：三类队列均可
+追加可选 `drop_interval`（1..65535，默认 1），`fair` 另有 per-flow 的
+`flow_drop_interval`；阈值命中时按候选计数确定性采样丢弃（`aqm_drop`）或
+放行入队，放行包仍可按 `ecn_threshold` 出队标 CE，默认 1 保持 P60 硬丢弃。
+计数逻辑提取为共享 `queue.DropSampler`，`fifo` 委托同一实现且默认行为不变。
+见 [CONFIG.md](CONFIG.md) §12、[DESIGN.md](DESIGN.md) 附录 G、
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15、[benchmarks.md](benchmarks.md)
+§61。

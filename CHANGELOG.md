@@ -27,6 +27,27 @@ versioning; dates are UTC.
   无新增基准）、examples/fwdstack.yaml 注释示例。未新增依赖，docs 仅追加
   不重写既有编号。
 
+- P63 整形队列 AQM 采样：`internal/queue` 新增共享确定性采样器
+  `DropSampler`（`DefaultDropInterval=1`、`MaxDropInterval=65535`、
+  `NewDropSampler`/`Interval`/`Candidates`/`Drop`，无随机源，`<1` 钳到 1），
+  `fifo` 的 `drop_interval` 改为委托同一实现且默认行为与 P62 一致。`shaper`
+  与 `prio` 新增可选 raw `drop_interval`，`fair` 新增 `drop_interval` 与
+  per-flow `flow_drop_interval`（均 `1..65535`、默认 1），阈值命中后按候选
+  计数丢弃（`ResultAQMDropped`/`aqm_drop`）或放行，放行包仍可按
+  `ecn_threshold` 出队标 CE；硬检查（`queue_full`/`exceeds_burst`/
+  `flow_full`/`flow_table_full`）仍先于采样，采样不改变 FIFO/DRR/严格优先级
+  调度、令牌桶、`NextDeadline` 与 `Close` 排空回收。新增
+  `internal/queue/sampler.go` 与其单元测试、
+  `internal/queue/shaper/drop_interval*_test.go`、
+  `internal/contracts/p63_drop_interval_contract_test.go`、
+  `cmd/fwdstack/drop_interval_contract_test.go` 与 4 项
+  `Benchmark(Shaper|Fair|FairFlow|Prio)SampledAQMDropInterval`；同步
+  CONFIG §12、DESIGN 附录 G、FAQ §12、DEPLOYMENT §12、RELEASE §12、TRACE
+  P63、api-contract §15、CONTRACT-MATRIX §15、benchmarks §61、README/
+  docs/README 与 examples/fwdstack.yaml 注释示例。未新增依赖，docs 仅追加。
+  （本节原记 CONTRACT-MATRIX §13 / benchmarks §59；rebase 到
+  `origin/main@8ad52a0` 后已含 P63 §13 与 P64 §14/§59/§60，故顺延为 §15/§61。）
+
 - P62 FIFO AQM `drop_interval`：沿 P61 FIFO 阈值 AQM 继续，`internal/queue/fifo`
   新增可选 raw `drop_interval`（整数 `1..65535`，默认 1）。当 `drop_threshold`
   命中时按 AQM 候选计数做确定性采样：第 1、1+N、1+2N... 个候选返回

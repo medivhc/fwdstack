@@ -39,6 +39,7 @@ type Prio struct {
 	defaultBand   int
 	ecnThreshold  int
 	dropThreshold int
+	sampler       queue.DropSampler
 	closed        bool
 
 	count        int
@@ -89,6 +90,11 @@ var (
 //	                the new packet with ResultAQMDropped and the aqm_drop
 //	                reason. A threshold equal to limit leaves the hard
 //	                queue_full drop in effect.
+//	drop_interval - optional AQM drop interval, 1..65535 (default 1). When
+//	                drop_threshold is active, every drop_interval-th candidate
+//	                packet is dropped and the others are admitted (allowing
+//	                ECN marking on dequeue when ecn_threshold is also set).
+//	                1 preserves the P60 hard-drop behavior.
 //
 // Unknown parameters, missing/invalid rate and invalid values are rejected
 // with queue.ErrInvalidConfig.
@@ -110,10 +116,10 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 			return nil, fmt.Errorf("%w: prio duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "bands", "dscp", "default_band", "ecn_threshold", "drop_threshold":
+		case "rate", "burst", "bands", "dscp", "default_band", "ecn_threshold", "drop_threshold", "drop_interval":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: prio unknown raw parameter %q (want rate, burst, bands, dscp, default_band, ecn_threshold or drop_threshold)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: prio unknown raw parameter %q (want rate, burst, bands, dscp, default_band, ecn_threshold, drop_threshold or drop_interval)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -168,6 +174,13 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 			return nil, fmt.Errorf("%w: prio %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	dropInterval := queue.DefaultDropInterval
+	if raw, ok := params["drop_interval"]; ok {
+		dropInterval, err = parseRawInt(raw, "drop_interval", queue.DefaultDropInterval, queue.MaxDropInterval)
+		if err != nil {
+			return nil, fmt.Errorf("%w: prio %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Prio{
 		limit:         limit,
@@ -177,6 +190,7 @@ func NewPrio(cfg queue.Config) (*Prio, error) {
 		defaultBand:   defaultBand,
 		ecnThreshold:  ecnThreshold,
 		dropThreshold: dropThreshold,
+		sampler:       queue.NewDropSampler(dropInterval),
 		rateBits:      rateBits,
 		maxTokens:     maxTokens,
 		tokens:        maxTokens,
@@ -245,7 +259,7 @@ func (s *Prio) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		s.release(b)
 		return queue.ResultDropped
 	}
-	if s.dropThreshold > 0 && s.count >= s.dropThreshold {
+	if s.dropThreshold > 0 && s.count >= s.dropThreshold && s.sampler.Drop() {
 		s.recordDrop("aqm_drop")
 		s.release(b)
 		return queue.ResultAQMDropped

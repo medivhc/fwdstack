@@ -43,6 +43,8 @@ type Fair struct {
 	flowECNThreshold  int
 	dropThreshold     int
 	flowDropThreshold int
+	sampler           queue.DropSampler
+	flowDropInterval  int
 	closed            bool
 	flows             map[uint32]*fairFlow
 	active            *fairFlow
@@ -69,6 +71,7 @@ type fairFlow struct {
 	head      int
 	count     int
 	deficit   int64
+	sampler   queue.DropSampler
 	prev, nxt *fairFlow
 }
 
@@ -104,6 +107,13 @@ var (
 //	                     existing flow already holds at least this many
 //	                     packets, the new packet is dropped with
 //	                     ResultAQMDropped.
+//	drop_interval - optional shared AQM drop interval, 1..65535 (default 1).
+//	                When drop_threshold is active, every drop_interval-th
+//	                shared candidate is dropped and the others are admitted.
+//	                1 preserves the P60 hard-drop behavior.
+//	flow_drop_interval - optional per-flow AQM drop interval, 1..65535
+//	                     (default 1). Applies independently to each flow's
+//	                     flow_drop_threshold candidates.
 //
 // Unknown parameters, missing/invalid rate and out-of-range values are
 // rejected with queue.ErrInvalidConfig.
@@ -125,10 +135,10 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 			return nil, fmt.Errorf("%w: fair duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "rate", "burst", "flows", "quantum", "flow_limit", "ecn_threshold", "flow_ecn_threshold", "drop_threshold", "flow_drop_threshold":
+		case "rate", "burst", "flows", "quantum", "flow_limit", "ecn_threshold", "flow_ecn_threshold", "drop_threshold", "flow_drop_threshold", "drop_interval", "flow_drop_interval":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: fair unknown raw parameter %q (want rate, burst, flows, quantum, flow_limit, ecn_threshold, flow_ecn_threshold, drop_threshold or flow_drop_threshold)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: fair unknown raw parameter %q (want rate, burst, flows, quantum, flow_limit, ecn_threshold, flow_ecn_threshold, drop_threshold, flow_drop_threshold, drop_interval or flow_drop_interval)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	rateRaw, ok := params["rate"]
@@ -195,6 +205,20 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	dropInterval := queue.DefaultDropInterval
+	if raw, ok := params["drop_interval"]; ok {
+		dropInterval, err = parseRawInt(raw, "drop_interval", queue.DefaultDropInterval, queue.MaxDropInterval)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
+		}
+	}
+	flowDropInterval := queue.DefaultDropInterval
+	if raw, ok := params["flow_drop_interval"]; ok {
+		flowDropInterval, err = parseRawInt(raw, "flow_drop_interval", queue.DefaultDropInterval, queue.MaxDropInterval)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fair %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	maxTokens := burstBytes * milliBitsPerByte
 	return &Fair{
 		limit:             limit,
@@ -206,6 +230,8 @@ func NewFair(cfg queue.Config) (*Fair, error) {
 		flowECNThreshold:  flowECNThreshold,
 		dropThreshold:     dropThreshold,
 		flowDropThreshold: flowDropThreshold,
+		sampler:           queue.NewDropSampler(dropInterval),
+		flowDropInterval:  flowDropInterval,
 		flows:             make(map[uint32]*fairFlow),
 		rateBits:          rateBits,
 		maxTokens:         maxTokens,
@@ -236,7 +262,7 @@ func (s *Fair) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		s.release(b)
 		return queue.ResultDropped
 	}
-	if s.dropThreshold > 0 && s.count >= s.dropThreshold {
+	if s.dropThreshold > 0 && s.count >= s.dropThreshold && s.sampler.Drop() {
 		s.recordDrop("aqm_drop")
 		s.release(b)
 		return queue.ResultAQMDropped
@@ -248,14 +274,14 @@ func (s *Fair) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 			s.release(b)
 			return queue.ResultDropped
 		}
-		f = &fairFlow{hash: b.Meta.FlowHash}
+		f = &fairFlow{hash: b.Meta.FlowHash, sampler: queue.NewDropSampler(s.flowDropInterval)}
 		s.flows[f.hash] = f
 		s.linkFlow(f)
 	} else if s.flowLimit > 0 && f.count >= s.flowLimit {
 		s.recordDrop("flow_full")
 		s.release(b)
 		return queue.ResultDropped
-	} else if s.flowDropThreshold > 0 && f.count >= s.flowDropThreshold {
+	} else if s.flowDropThreshold > 0 && f.count >= s.flowDropThreshold && f.sampler.Drop() {
 		s.recordDrop("aqm_drop")
 		s.release(b)
 		return queue.ResultAQMDropped

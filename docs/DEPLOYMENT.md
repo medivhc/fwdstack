@@ -401,3 +401,20 @@ P61 起部署配置中的 `kind: fifo` 队列可在 `raw` 中追加可选
 设备前以退出码 1、`stage=queue` 失败，不写 `iface.open`/`queue.attach` 并
 刷新 `trace.stop`。配置示例与字段说明见 [CONFIG.md](CONFIG.md) §10，契约
 测试见 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。
+
+## 12. P63 补充：整形队列 AQM 采样间隔
+
+P63 起部署配置中的 `kind: shaper`/`prio`/`fair` 队列可在 `raw` 中追加可选
+`drop_interval`（整数 `1..65535`，默认 1），`fair` 还可追加 per-flow 的
+`flow_drop_interval`（同样范围与默认值）。对应阈值命中后按候选计数做确定性
+采样：每第 1、1+N、1+2N... 个候选被丢弃并记 `aqm_drop`，其余入队并可在出队
+时按 `ecn_threshold` 标 CE。默认 1 保持 P60 的“命中即丢”行为，因此不配置
+该字段时运维行为与升级前一致。
+
+启动前校验 raw 字段：未知/重复/空键、`0`、负数、`>65535`、非整数或空值在
+打开 TUN 设备前以退出码 1、`stage=queue` 失败，不写 `iface.open`/
+`queue.attach` 并刷新 `trace.stop`。合法挂载仍写既有
+`queue.attach(kind=…,limit=…)` 与启动行 `queues=N`。采样不影响令牌桶、DRR/
+严格优先级调度与 `NextDeadline` 定时事件，因此既有时延预算不变。配置示例与
+字段说明见 [CONFIG.md](CONFIG.md) §12，契约测试见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §15。
