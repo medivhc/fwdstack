@@ -883,3 +883,15 @@ docs/                      设计与使用文档
 > 非法值并以 `stage=queue` 退出 1。详见 [docs/CONFIG.md](docs/CONFIG.md) §10、
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 E 与
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) 末尾 P61 续记。
+
+## P62 更新：`fifo` AQM `drop_interval` 确定性采样（2026-12-20）
+
+> P62 沿 P61 FIFO AQM 继续：`kind: fifo` 的 `raw` 新增可选 `drop_interval`
+>（整数 `1..65535`，默认 1）。当 `drop_threshold` 命中时，按 AQM 候选计数做
+> 确定性采样：第 1、1+N、1+2N... 个候选按 P61 语义丢弃（`ResultAQMDropped`/
+> `aqm_drop`），其余候选入队，后续可被 `ecn_threshold` 在出队时标记 CE。
+> `drop_interval=1` 保持 P61 硬丢弃行为。非法值在构造时返回
+> `queue.ErrInvalidConfig`，CLI 打开设备前 `stage=queue` 退出 1。详见
+> [docs/CONFIG.md](docs/CONFIG.md) §11、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §11 与
+> [docs/benchmarks.md](docs/benchmarks.md) §57。

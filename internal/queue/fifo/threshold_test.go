@@ -69,8 +69,8 @@ func TestNewFIFOThresholdValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if q.ecnThreshold != 2 || q.dropThreshold != 4 {
-		t.Fatalf("thresholds = %d/%d, want 2/4", q.ecnThreshold, q.dropThreshold)
+	if q.ecnThreshold != 2 || q.dropThreshold != 4 || q.dropInterval != 1 {
+		t.Fatalf("thresholds = %d/%d interval=%d, want 2/4/1", q.ecnThreshold, q.dropThreshold, q.dropInterval)
 	}
 	_ = q.Close()
 
@@ -95,6 +95,18 @@ func TestNewFIFOThresholdValidation(t *testing.T) {
 	}
 	_ = q.Close()
 
+	q, err = New(queue.Config{
+		Limit: 8,
+		Raw:   map[string]string{"drop_threshold": "2", "drop_interval": "3"},
+	})
+	if err != nil {
+		t.Fatalf("New with drop_interval: %v", err)
+	}
+	if q.dropThreshold != 2 || q.dropInterval != 3 {
+		t.Fatalf("drop threshold/interval = %d/%d, want 2/3", q.dropThreshold, q.dropInterval)
+	}
+	_ = q.Close()
+
 	for _, tc := range []struct {
 		name string
 		raw  map[string]string
@@ -107,6 +119,11 @@ func TestNewFIFOThresholdValidation(t *testing.T) {
 		{"drop above limit", map[string]string{"drop_threshold": "9"}},
 		{"drop non-int", map[string]string{"drop_threshold": "half"}},
 		{"drop empty", map[string]string{"drop_threshold": ""}},
+		{"drop_interval zero", map[string]string{"drop_threshold": "2", "drop_interval": "0"}},
+		{"drop_interval negative", map[string]string{"drop_threshold": "2", "drop_interval": "-1"}},
+		{"drop_interval above max", map[string]string{"drop_threshold": "2", "drop_interval": "65536"}},
+		{"drop_interval non-int", map[string]string{"drop_threshold": "2", "drop_interval": "x"}},
+		{"drop_interval empty", map[string]string{"drop_threshold": "2", "drop_interval": ""}},
 		{"unknown key", map[string]string{"rate": "1000"}},
 		{"empty key", map[string]string{"": "1"}},
 		{"duplicate normalized", map[string]string{"Drop_Threshold": "1", "drop_threshold": "2"}},
@@ -397,4 +414,177 @@ func TestFIFOCloseDrainsWithoutECNMarking(t *testing.T) {
 	if pool.Outstanding() != 0 {
 		t.Fatalf("pool outstanding after Close = %d, want 0", pool.Outstanding())
 	}
+}
+
+func TestFIFODropIntervalDeterministicAQM(t *testing.T) {
+	// P62: drop_interval samples AQM candidates deterministically.
+	// limit=4, drop_threshold=2, drop_interval=2, ecn_threshold=1.
+	// Candidates (count>=2 before enqueue) are dropped on counter 1,3,... and
+	// admitted on 2,4,... so 1-in-2 are dropped while admitted ones can still
+	// be ECN-marked on dequeue.
+	pool := pkt.NewPool(256)
+	q, err := New(queue.Config{
+		Limit: 4,
+		Pool:  pool,
+		Raw: map[string]string{
+			"ecn_threshold":  "1",
+			"drop_threshold": "2",
+			"drop_interval":  "2",
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	mk := func(name string, dscp, ecn uint8) *pkt.Buffer {
+		b := fifoThresholdIPv4(t, pool, dscp, ecn, name)
+		b.Meta.FlowHash = uint32(len(name))
+		return b
+	}
+
+	p1 := mk("p1", 46, 1) // ECT(1)
+	p2 := mk("p2", 10, 2) // ECT(0)
+	p3 := mk("p3", 34, 1) // AQM candidate -> drop (1st)
+	p4 := mk("p4", 46, 2) // AQM candidate -> admit (2nd)
+	p5 := mk("p5", 8, 1)  // AQM candidate -> drop (3rd)
+	p6 := mk("p6", 10, 2) // AQM candidate -> admit (4th)
+	p7 := mk("p7", 0, 1)  // hard limit (queue_full)
+
+	for i, tc := range []struct {
+		name string
+		buf  *pkt.Buffer
+		want queue.Result
+	}{
+		{"p1 queued", p1, queue.ResultQueued},
+		{"p2 queued fills to threshold", p2, queue.ResultQueued},
+		{"p3 dropped by interval", p3, queue.ResultAQMDropped},
+		{"p4 admitted by interval", p4, queue.ResultQueued},
+		{"p5 dropped by interval", p5, queue.ResultAQMDropped},
+		{"p6 admitted by interval", p6, queue.ResultQueued},
+		{"p7 hard full", p7, queue.ResultDropped},
+	} {
+		if got := q.Enqueue(tc.buf, 0); got != tc.want {
+			t.Fatalf("step %d %s: Enqueue = %v, want %v", i, tc.name, got, tc.want)
+		}
+	}
+
+	st := q.Stats()
+	if st.Packets != 4 || st.Drops != 3 || st.BacklogPackets != 4 || st.BacklogBytes != p1.Len+p2.Len+p4.Len+p6.Len {
+		t.Fatalf("stats after enqueues = %+v", st)
+	}
+	if st.Reason["aqm_drop"] != 2 || st.Reason["queue_full"] != 1 || len(st.Reason) != 2 {
+		t.Fatalf("drop reasons = %#v, want aqm_drop=2 queue_full=1", st.Reason)
+	}
+	if st.ECNMarks != 0 {
+		t.Fatalf("ECNMarks before dequeue = %d, want 0", st.ECNMarks)
+	}
+
+	// Dequeue order is FIFO: p1,p2,p4,p6. All are ECT and ecn_threshold=1 so
+	// each should be marked CE at dequeue (count>=1 at dequeue time).
+	wants := []struct {
+		name string
+		dscp uint8
+		ecn  uint8
+	}{
+		{"p1", 46, 3},
+		{"p2", 10, 3},
+		{"p4", 46, 3},
+		{"p6", 10, 3},
+	}
+	for i, w := range wants {
+		got := q.Dequeue(0)
+		if got == nil {
+			t.Fatalf("dequeue %d got nil", i)
+		}
+		if got.Meta.FlowHash != uint32(len(w.name)) {
+			t.Fatalf("dequeue %d flowhash = %d, want %d (%s)", i, got.Meta.FlowHash, len(w.name), w.name)
+		}
+		assertFIFOECN(t, got, w.dscp, w.ecn)
+		pool.Put(got)
+	}
+	if got := q.Dequeue(0); got != nil {
+		t.Fatalf("expected empty queue, got %+v", got)
+	}
+	st = q.Stats()
+	if st.ECNMarks != 4 || st.BacklogPackets != 0 || st.BacklogBytes != 0 || st.Drops != 3 {
+		t.Fatalf("final stats = %+v", st)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if pool.Outstanding() != 0 {
+		t.Fatalf("pool outstanding = %d, want 0", pool.Outstanding())
+	}
+}
+
+func TestFIFODropIntervalDefaultPreservesP61(t *testing.T) {
+	// drop_interval default (1) keeps P61 hard-drop behavior.
+	pool := pkt.NewPool(64)
+	q, err := New(queue.Config{Limit: 3, Pool: pool, Raw: map[string]string{"drop_threshold": "1"}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	p1 := fifoThresholdIPv4(t, pool, 0, 2, "p1")
+	p2 := fifoThresholdIPv4(t, pool, 0, 2, "p2")
+	p3 := fifoThresholdIPv4(t, pool, 0, 2, "p3")
+	if got := q.Enqueue(p1, 0); got != queue.ResultQueued {
+		t.Fatalf("p1: %v", got)
+	}
+	if got := q.Enqueue(p2, 0); got != queue.ResultAQMDropped {
+		t.Fatalf("p2: %v want aqm_drop", got)
+	}
+	if got := q.Enqueue(p3, 0); got != queue.ResultAQMDropped {
+		t.Fatalf("p3: %v want aqm_drop", got)
+	}
+	st := q.Stats()
+	if st.Packets != 1 || st.Drops != 2 || st.Reason["aqm_drop"] != 2 {
+		t.Fatalf("stats=%+v", st)
+	}
+	_ = q.Close()
+	if pool.Outstanding() != 0 {
+		t.Fatalf("outstanding=%d", pool.Outstanding())
+	}
+}
+
+func BenchmarkFIFOAQMDropInterval(b *testing.B) {
+	pool := pkt.NewPool(256)
+	q, err := New(queue.Config{
+		Limit: 1024,
+		Pool:  pool,
+		Raw: map[string]string{
+			"drop_threshold": "512",
+			"drop_interval":  "4",
+		},
+	})
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	// Pre-fill to threshold.
+	for i := 0; i < 512; i++ {
+		buf := pool.Get()
+		buf.Len = 64
+		if got := q.Enqueue(buf, 0); got != queue.ResultQueued {
+			b.Fatalf("prefill %d: %v", i, got)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buf := pool.Get()
+		buf.Len = 64
+		r := q.Enqueue(buf, 0)
+		if r != queue.ResultAQMDropped && r != queue.ResultQueued {
+			b.Fatalf("enqueue result=%v", r)
+		}
+		// keep occupancy stable: dequeue one when we admitted
+		if r == queue.ResultQueued {
+			out := q.Dequeue(0)
+			if out == nil {
+				b.Fatal("dequeue nil")
+			}
+			pool.Put(out)
+		}
+	}
+	b.StopTimer()
+	_ = q.Close()
 }

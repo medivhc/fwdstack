@@ -155,3 +155,11 @@ P61 为有界 `fifo` 出口队列增加可选 raw `ecn_threshold` 与 `drop_thre
 校验非法 raw 并以 `stage=queue` 退出 1。配置见 [CONFIG.md](CONFIG.md) §10，
 设计见 [DESIGN.md](DESIGN.md) 附录 E，契约见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) 末尾 P61 续记。
+
+## 10. P62 增补
+
+P62 为 FIFO AQM 增加可选 `drop_interval`（1..65535，默认 1）：`drop_threshold`
+命中时按候选计数确定性采样丢弃（`aqm_drop`）或放行入队，放行包仍可按
+`ecn_threshold` 在出队时标 CE；`drop_interval=1` 保持 P61 硬丢弃。见
+[CONFIG.md](CONFIG.md) §11、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §11、
+[benchmarks.md](benchmarks.md) §57。

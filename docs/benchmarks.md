@@ -5383,3 +5383,37 @@ fair 共享 128.0、fair 既有 flow 129.2、prio 127.2 ns/op。fair 每个既�
   保持 `ResultAQMDropped`、`Drops==b.N`、`Reason["aqm_drop"]==b.N`、
   `Packets==1`、`BacklogPackets==1`、`ECNMarks==0`，fair 共享项 flow 表仍为 1，
   prio 项 band 计数仍为 0/1。
+
+## 57. P62 FIFO AQM `drop_interval` 确定性采样微基准（2026-12-20）
+
+> 追加节：接续现有最大节号 §56，不改既有 §1–§56。P62 在 FIFO（P61）上增加
+> `drop_interval`（默认 1 保持 P61 硬丢弃）。本节仅补一项包级微基准，观察阈值
+> 命中后“采样丢弃/采样放行”混合路径的量级；不构成门禁，不与 §56 的 3×5 AQM
+> 基准做生产排序。
+
+### 57.1 方法
+
+| 基准 | 固定数据 |
+|---|---|
+| `BenchmarkFIFOAQMDropInterval` | `fifo.New`（`Limit=1024`、`Pool(256)`、`drop_threshold=512`、`drop_interval=4`）；`ResetTimer` 前预填 512 个 64 B 包使队列处于阈值命中态。每次迭代：`pool.Get` + `Len=64` + `Enqueue`；若结果为 `ResultAQMDropped` 则仅计丢弃路径，若为 `ResultQueued`（按间隔放行）则立即 `Dequeue` 并归还池，使队列占用保持在阈值附近。计时覆盖 AQM 候选计数/模运算、入队或丢弃分支、以及放行时的一次出队+归还。 |
+
+命令（单次，`-benchtime=200ms`）：
+
+```sh
+GOMAXPROCS=1 go test ./internal/queue/fifo -run '^$' -bench BenchmarkFIFOAQMDropInterval -benchmem -benchtime=200ms -count=1
+```
+
+### 57.2 结果
+
+| 基准 | 样本 | ns/op | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkFIFOAQMDropInterval-20`（i7-12700, go1.23.1 linux/amd64） | 1（3,442,828 iters） | 67.10 | 104 | 2 |
+
+### 57.3 判读与边界
+
+- 该数字仅说明 FIFO 在阈值命中时执行确定性采样（含候选计数与 1/4 放行时的
+  dequeue/回收）处于亚百纳秒量级；单次运行、共享开发机，无 `taskset` 固定、
+  无 3×5 中位数。
+- 不覆盖 config/registry 构造、forward/CLI/trace、ECN 标记路径、真实网络负载
+  或与 shaper/fair/prio 的横向比较。行为契约见
+  `docs/CONTRACT-MATRIX.md` §11 与 `internal/queue/fifo/threshold_test.go`。

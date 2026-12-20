@@ -1595,3 +1595,27 @@ git diff --check
 `go vet ./...`、目标 4 包 `-race`、`go test ./... -count=1 -p 1` 与
 `git diff --check` 全绿。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor
 adapter 仍为 stub。
+
+## 11. P62 续记：FIFO AQM `drop_interval` 确定性采样（2026-12-20）
+
+> 追加节：不改既有 §1–§10 与既有 §3.x 编号；§10 的 P61 记录保留不变。分支
+> `p62-next`，基于 `origin/main@729d3e6`（已含 P61 §10/§56）。P61 为 `fifo`
+> 增加了硬阈值 `drop_threshold`（命中即 `ResultAQMDropped`/`aqm_drop`）与
+> `ecn_threshold`。P62 仅沿该 FIFO AQM 线补一个确定性采样旋钮，不改变 shaper/
+> fair/prio 与现有 P61 默认行为。
+
+| 契约测试/文档 | 固定行为 |
+|---|---|
+| `TestNewFIFOThresholdValidation`（`internal/queue/fifo/threshold_test.go`） | `drop_interval` 默认 1；显式 `drop_interval=3` + `drop_threshold=2` 可被接受；非法值（`0`、`-1`、`65536`、非整数、空串）返回 `ErrInvalidConfig`；既有 `ecn_threshold`/`drop_threshold`/未知键/重复键/空键校验不回归 |
+| `TestFIFODropIntervalDeterministicAQM` | `limit=4, drop_threshold=2, drop_interval=2, ecn_threshold=1`：前两包低于阈值入队；后续阈值命中候选按计数 1-based 采样，奇数候选丢弃（`ResultAQMDropped`/`aqm_drop`）、偶数候选入队；硬满队列仍返回 `ResultDropped`/`queue_full`（优先于 AQM）；被放行的候选参与 FIFO 顺序与出队 ECN 标记（ECT→CE，`ECNMarks` 只计实际转换）；`Drops/Reason/Backlog/ECNMarks` 与池回收一致 |
+| `TestFIFODropIntervalDefaultPreservesP61` | `drop_interval` 未配置时（默认 1）在 `drop_threshold` 命中后每个候选都丢弃，与 P61 行为一致 |
+| 代码/文档边界 | 仅 `internal/queue/fifo` 实现与其测试/文档变更；不改 `queue.Result`/`queue.Discipline` 接口、不改 forward/CLI/trace 语义（`ResultAQMDropped` → `DropAQM`/`ErrAQMDropped` 映射沿用 P60/P61）；`drop_interval` 无随机源，计数器为每个 AQM 候选递增的确定性状态 |
+
+复验命令：
+
+```sh
+go test ./internal/queue/fifo -run 'TestNewFIFOThresholdValidation|TestFIFODropInterval' -count=1 -v
+go build ./...
+go vet ./...
+go test ./... -count=1 -p 1
+```

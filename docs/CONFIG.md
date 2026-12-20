@@ -519,3 +519,31 @@ FIFO 立即转发、满队列丢新与关闭回收行为；`Dequeue` 在成功�
 各计一次；`Ingest` 返回 `VerdictDrop`，直连 `Send` 返回 `ErrAQMDropped`。
 详见 [DESIGN.md](DESIGN.md) 附录 E 与 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md)
 末尾 P61 续记。
+
+## 11. P62 补充：`fifo` AQM `drop_interval`
+
+P62 在 P61 的 `fifo` 阈值基础上增加可选 AQM 采样间隔：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `drop_interval` | 否 | AQM 丢弃间隔，整数 `1..65535`，默认 1。仅当 `drop_threshold > 0` 且入队前队列包数 `>= drop_threshold` 时生效：按候选包计数对每第 1、1+N、1+2N... 个候选执行 P61 的 `aqm_drop`（`ResultAQMDropped`，消费并归还新包）；其余候选包照常入队，因此可与 `ecn_threshold` 配合在队列压力下“部分丢弃、部分入队后 ECN 标记”。`drop_interval=1` 完全保持 P61 行为。 |
+
+示例：
+
+```yaml
+queues:
+  - iface: 1
+    kind: fifo
+    limit: 8
+    raw:
+      ecn_threshold: 2
+      drop_threshold: 2
+      drop_interval: 2
+```
+
+语义与校验：`drop_interval` 与 `ecn_threshold`/`drop_threshold` 一样走严格 raw
+解析（未知键、重复键、空键、非整数、空值、`<1` 或 `>65535` 均返回
+`queue.ErrInvalidConfig`）；CLI 在打开设备前以 `stage=queue` 退出 1，不产生
+`iface.open`/`queue.attach`。硬上限 `queue_full` 仍先于 AQM 候选判断；AQM 候选
+计数只在 `drop_threshold` 命中时递增；被 AQM 丢弃的包不入队也不参与 ECN 标记，
+被 AQM 放行的包后续可在 `Dequeue` 按 `ecn_threshold` 标记 CE。

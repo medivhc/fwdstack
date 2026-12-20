@@ -2317,3 +2317,12 @@ P61 把 P59/P60 的阈值 ECN 与 AQM 早丢弃边界扩展到默认有界 FIFO 
   队列与 forward 仍按层各计一次 drop。CLI 合法挂载记录既有
   `queue.attach(kind=fifo,limit=...)`，非法阈值在打开设备前以 `stage=queue`
   失败退出 1。
+
+## 附录 F：P62 FIFO AQM `drop_interval` 确定性采样补充（2026-12-20）
+
+P62 在 P61 FIFO 阈值 AQM 上增加 `drop_interval`（默认 1）。语义：仅当
+`drop_threshold` 命中时，每个 AQM 候选包递增计数器；计数命中采样点时执行
+P61 的 `aqm_drop`（消费并归还新包，返回 `ResultAQMDropped`），否则放行入队。
+放行包不改变 FIFO 顺序，且后续 `Dequeue` 仍可按 `ecn_threshold` 执行 ECT→CE
+标记。该设计无随机源、无新依赖，不改变 `queue.Discipline`/forward/CLI 契约；
+`drop_interval=1` 与 P61 完全等价。

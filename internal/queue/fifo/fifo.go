@@ -25,6 +25,8 @@ type FIFO struct {
 
 	ecnThreshold  int
 	dropThreshold int
+	dropInterval  int
+	dropCounter   uint64
 	backlogBytes  int
 	packets       uint64
 	bytes         uint64
@@ -47,9 +49,14 @@ var (
 //	                 ECT(1) packets are marked CE.
 //	drop_threshold - optional early-drop threshold, 0..limit (default 0,
 //	                 disabled). When > 0 and the queue already holds at least
-//	                 this many packets, Enqueue drops the new packet with
+//	                 this many packets, Enqueue may drop the new packet with
 //	                 ResultAQMDropped and the aqm_drop reason. A threshold
 //	                 equal to limit leaves the hard queue_full drop in effect.
+//	drop_interval  - optional AQM drop interval, 1..65535 (default 1). When
+//	                 drop_threshold is active, every drop_interval-th candidate
+//	                 packet is dropped and the others are admitted (allowing
+//	                 ECN marking on dequeue when ecn_threshold is also set).
+//	                 1 preserves the P61 hard-drop behavior.
 //
 // Unknown parameters, duplicate normalized keys, empty parameter names and
 // invalid threshold values are rejected with queue.ErrInvalidConfig.
@@ -71,10 +78,10 @@ func New(cfg queue.Config) (*FIFO, error) {
 			return nil, fmt.Errorf("%w: fifo duplicate raw parameter %q", queue.ErrInvalidConfig, key)
 		}
 		switch key {
-		case "ecn_threshold", "drop_threshold":
+		case "ecn_threshold", "drop_threshold", "drop_interval":
 			params[key] = rawVal
 		default:
-			return nil, fmt.Errorf("%w: fifo unknown raw parameter %q (want ecn_threshold or drop_threshold)", queue.ErrInvalidConfig, rawKey)
+			return nil, fmt.Errorf("%w: fifo unknown raw parameter %q (want ecn_threshold, drop_threshold or drop_interval)", queue.ErrInvalidConfig, rawKey)
 		}
 	}
 	ecnThreshold := 0
@@ -92,12 +99,20 @@ func New(cfg queue.Config) (*FIFO, error) {
 			return nil, fmt.Errorf("%w: fifo %v", queue.ErrInvalidConfig, err)
 		}
 	}
+	dropInterval := 1
+	if raw, ok := params["drop_interval"]; ok {
+		dropInterval, err = parseRawInt(raw, "drop_interval", 1, 65535)
+		if err != nil {
+			return nil, fmt.Errorf("%w: fifo %v", queue.ErrInvalidConfig, err)
+		}
+	}
 	return &FIFO{
 		limit:         limit,
 		pool:          cfg.Pool,
 		ring:          make([]*pkt.Buffer, limit),
 		ecnThreshold:  ecnThreshold,
 		dropThreshold: dropThreshold,
+		dropInterval:  dropInterval,
 	}, nil
 }
 
@@ -132,9 +147,14 @@ func (f *FIFO) Enqueue(b *pkt.Buffer, now int64) queue.Result {
 		return queue.ResultDropped
 	}
 	if f.dropThreshold > 0 && f.count >= f.dropThreshold {
-		f.recordDrop("aqm_drop")
-		f.release(b)
-		return queue.ResultAQMDropped
+		f.dropCounter++
+		if f.dropInterval <= 1 || (f.dropCounter%uint64(f.dropInterval)) == 1 {
+			f.recordDrop("aqm_drop")
+			f.release(b)
+			return queue.ResultAQMDropped
+		}
+		// AQM candidate admitted (drop_interval skips this packet); ECN
+		// marking may still apply on dequeue when ecn_threshold is set.
 	}
 	tail := (f.head + f.count) % f.limit
 	f.ring[tail] = b

@@ -27,6 +27,16 @@ versioning; dates are UTC.
   无新增基准）、examples/fwdstack.yaml 注释示例。未新增依赖，docs 仅追加
   不重写既有编号。
 
+- P62 FIFO AQM `drop_interval`：沿 P61 FIFO 阈值 AQM 继续，`internal/queue/fifo`
+  新增可选 raw `drop_interval`（整数 `1..65535`，默认 1）。当 `drop_threshold`
+  命中时按 AQM 候选计数做确定性采样：第 1、1+N、1+2N... 个候选返回
+  `ResultAQMDropped`/`aqm_drop`，其余候选照常入队并可在 `Dequeue` 按
+  `ecn_threshold` 标记 ECT→CE；`drop_interval=1` 保持 P61 硬丢弃行为不变。
+  硬上限 `queue_full` 仍优先于 AQM 候选判断；仅 `drop_threshold` 命中时递增
+  候选计数。新增 `internal/queue/fifo/threshold_test.go` 中的校验/行为/默认兼容
+  测试与 `BenchmarkFIFOAQMDropInterval`；同步 CONFIG/CONTRACT-MATRIX（§11）/
+  benchmarks（§57）/README/docs README。未改 queue/forward/CLI 接口语义。
+
 - P60 shaper/fair/prio AQM 早丢弃阈值：`internal/queue` 新增
   `ResultAQMDropped`，`shaper`/`prio` 新增可选 raw `drop_threshold`，`fair`
   新增共享 `drop_threshold` 与既有 flow 的 `flow_drop_threshold`，均为整数
