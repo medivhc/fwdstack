@@ -2663,3 +2663,63 @@ Prometheus 名统一加 `fwdstack_` 前缀，counter 以 `_total` 结尾，gauge
 - 3 项微基准（`BenchmarkPrometheusText`、`BenchmarkSnapshotJSON`、
   `BenchmarkFwdStatsHandler`）只覆盖操作者触发的快照序列化/handler 成本，
   不进入逐包转发基准；数据见 `docs/benchmarks.md` §67。
+
+## 附录 L：P70 `port_map` SIGHUP 运行时重载（2026-12-21）
+
+> 追加附录：不改正文 §7/§8 与附录 A–K 的历史设计/边界。P68 的
+> `portmap.Manager.Apply` 已支持声明式 reconcile，但 CLI 只在启动时调用一次；
+> P70 把“再次调用”接到运行时配置重载上，让端口映射可以随配置变更在线收敛。
+
+### L.1 信号与重载入口
+
+- `internal/platform` 新增 `ReloadSignals()`：Unix/Android 返回 `SIGHUP`，Windows
+  返回空切片；`ShutdownSignals()` 与 `platform-info` 输出不变。
+- `cmd/fwdstack/main.go` 把 `-config` 路径经 `daemonOptions.ConfigPath` 传入
+  `runDataplane`。生产启动时信号通道监听 `ShutdownSignals + ReloadSignals`；
+  测试仍可注入 `daemonOptions.Signals`。事件循环对关闭信号/`ctx`/`-run-for`/
+  `engine.Run` 返回保持原有停止原因；仅当 `ConfigPath` 非空且信号匹配
+  `ReloadSignals` 时进入重载分支并继续等待。
+- 重载失败不退出进程：stderr 输出 `fwdstack: config reload: ...`，trace 写
+  `config.reload.error(path, error)`；成功写 `config.reload(path, port_map)` 并向
+  stdout 追加 `fwdstack: configuration reloaded (port_map=N)`。正常启动/停止行、
+  `-stats-json` 输出与退出码路径不变。
+
+### L.2 校验、reconcile 与 hostpath 同步
+
+- `reloadDataplaneConfig` 每次重新 `config.Load(path)`，因此未知字段、多文档、
+  默认值归一化与聚合校验与启动完全一致；随后把当前配置与新配置的 `PortMap`
+  置空后 `reflect.DeepEqual`，任一不可变字段变化即拒绝重载。本重载只允许
+  `port_map:` 变化，接口/路由/conntrack/NAT/TCP/队列/ICMP/log/trace 均需重启。
+- 通过不可变检查后调用既有 `portMapSpecsFromConfig`，非法形状（空/重复 id、
+  重复 bind、非法 bind/端口/方向/协议/target、负 idle/max）在 `Apply` 前失败，
+  不触碰现有 listener；启用的 `direction: R` 仍因本构建无 nexus
+  `RemoteTransport` 被拒绝。
+- 启动时仅当存在启用的 `L` 映射才构造 native TCP 栈、共享 `hostpath.Table` 与
+  `portmap.Manager` 并注入 `forward.Engine`。该一次性的依赖注入决定了重载
+  边界：已有管理器时可增删/禁用/重绑/原地更新任意 `L` 映射并复用
+  `Manager.Apply` 的 reconcile；无管理器时不能把首个启用的 `L` 映射凭空接入
+  引擎（重载明确报错，需重启），仅禁用条目或无本地映射的配置变更可被接受为
+  配置副本更新。
+- `syncHostListeners` 以 `Manager.Status()` 中 `Listening && Direction == L` 的
+  `Spec.Bind` 为期望集合，对旧活跃集合先 `RemoveListener` 消失项、再
+  `AddListener` 新出现的项并维护活跃集合；因此换 port/换地址的本地映射不会在
+  `hostpath` 留下旧监听，远程条目与未监听/禁用条目不会被注册。`Apply` 失败时
+  也按管理器实际状态同步，避免 `hostpath` 与 listener 漂移。
+- `Manager.Apply` 的既有语义直接继承：同 `direction`+`bind` 的 target/参数更新
+  原地 `Publish` 后生效、不重建 listener/不断已有连接；换 bind/方向先启动新
+  listener 成功后再停旧；删除/禁用 `Unpublish` 后关闭 listener 与连接；失败
+  保留 `Status.LastError`。热重载不改变 `forward` 数据面热路径、队列、
+  conntrack/NAT 或本地 TCP 终结顺序。
+
+### L.3 测试与边界
+
+- `cmd/fwdstack/p70_hot_reload_daemon_test.go` 固定不可变字段拒绝、畸形 YAML、
+  首 `-L` 启动边界、启用 `R` 拒绝、仅禁用条目接受；`syncHostListeners` 只注册
+  监听的本地 bind 且换绑时删旧加新；真实 daemon 经 `SIGHUP` 添加新映射并移除
+  旧映射（旧映射不再回 SYN-ACK、新映射完成真实 native 握手）、不可变字段重载
+  失败后当前映射继续工作、trace 恰有 1 次 `config.reload` 与 1 次
+  `config.reload.error`、SIGTERM 正常退出。
+- `internal/platform/reload_signals_test.go` 固定 Unix `SIGHUP` / Windows 空信号
+  的平台契约。未新增配置字段、CLI flag、第三方依赖或独立基准（`docs/benchmarks.md`
+  §68）；`port_map` 的 `Status`/`Stats` 进入统计 JSON/指标端点、`-R` 的 nexus
+  适配器、`tun-cake`/gVisor 与 IPv6 NAT66 仍不在本轮范围内。

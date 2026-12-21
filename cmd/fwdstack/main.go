@@ -130,7 +130,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	default:
-		return runDataplane(context.Background(), cfg, runFor, stdout, stderr, daemonOptions{StatsJSON: statsJSON})
+		return runDataplane(context.Background(), cfg, runFor, stdout, stderr, daemonOptions{StatsJSON: statsJSON, ConfigPath: configPath})
 	}
 }
 

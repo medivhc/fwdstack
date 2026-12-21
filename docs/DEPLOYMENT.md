@@ -615,3 +615,42 @@ curl -fsS http://127.0.0.1:9100/metrics | grep '^fwdstack_'
 - 与既有观测手段并用：`-stats-json` 仍是退出时向 stdout 输出一行 JSON，适合
   一次性诊断/脚本；常驻端点用于运行中采样。本阶段不提供 `fwdstack stats`
   子命令，`log_level` 落地与磁盘满/背压降级仍待后续轮次。
+
+## 17. P70 部署补充：用 `SIGHUP` 在线更新 `-L` 端口映射
+
+P70 起 CLI 支持在进程运行中重载 `port_map:`，无需重启 fwdstack。启动时仍使用
+`fwdstack -config /etc/fwdstack/fwdstack.yaml`；在同一路径修改文件后发送
+`SIGHUP`（Unix/Android 有效，Windows 无重载信号）：
+
+```sh
+fwdstack -config /etc/fwdstack/fwdstack.yaml -check-config
+kill -HUP "$(pidof fwdstack)"
+# stdout 应出现：fwdstack: configuration reloaded (port_map=N)
+```
+
+systemd 单元可追加：
+
+```ini
+ExecReload=/bin/kill -HUP $MAINPID
+```
+
+操作要点与边界：
+
+- 只能修改 `port_map:`；接口、路由、`conntrack`、`nat`、`tcp`、`queues`、
+  `icmp`、`log_level`、`trace` 等任何字段变化都会被拒绝并保留当前配置，需
+  重启。建议每次发送 `SIGHUP` 前先跑 `-check-config`。
+- 重载失败不会退出进程或关闭现有映射：stderr 输出
+  `fwdstack: config reload: ...`，trace 写 `config.reload.error`；修复配置后
+  再发一次 `SIGHUP` 即可。成功时 stdout 追加
+  `fwdstack: configuration reloaded (port_map=N)`，trace 写 `config.reload`。
+- 启动时至少需要一个启用的 `direction: L` 映射，才会构造 native TCP 栈与
+  `portmap.Manager`；若启动时没有启用的 `L`，运行中添加“第一个”本地映射会以
+  `restart to add the first -L mapping` 失败，需要重启。启动时已有启用的 `L`
+  后，可在线新增/删除/禁用/重绑其他 `L` 映射；改 target 或参数但保持
+  `direction`+`bind` 不变时已有连接不中断。
+- 启用 `direction: R` 仍因本构建无 nexus `RemoteTransport` 被拒绝（与启动边界
+  一致）；`-stats-json` 字段、启动/停止行（除成功重载的追加行外）与退出码契约
+  不变，`portmap` 自身 `Status`/`Stats` 仍未进入 JSON 或指标端点。
+- 观测与验收：用 `trace: true` 时可查 `config.reload(path, port_map)` 与
+  `config.reload.error(path, error)`，前者成功、后者失败；重载/失败都不写
+  `dataplane.stop`，SIGTERM/SIGINT 仍按既有顺序关闭设备、映射、引擎与栈。

@@ -813,3 +813,43 @@ HTTP 端点（仅 `GET` 与 `HEAD`）：
 仍输出完整 `HELP`/`TYPE` 与全局零值 gauge（接口/队列/原因样本数为 0）。
 本阶段没有新增 `fwdstack stats` 子命令，也没有改变 `-stats-json` 的退出时
 单次输出；运行中请直接抓取上述 HTTP 端点。
+
+## 17. P70 补充：`port_map` 的 SIGHUP 运行时重载
+
+> 追加节：接续 §16，不改既有 §1–§16。P70 不新增配置字段，也不改变
+> `port_map` 条目格式/默认值；只是让 CLI 在收到重载信号时重新读取 `-config`
+> 指向的同一文件，并对其中的 `port_map` 做声明式 reconcile。
+
+- 触发方式：Unix/Android 为 `SIGHUP`（Windows 无重载信号，只能重启）。只有
+  通过 CLI `-config FILE` 启动且 `daemonOptions.ConfigPath` 非空的进程处理
+  该信号；库级直接调用 `runDataplane` 且未提供配置路径时，`SIGHUP` 不是
+  重载请求。
+- 重载流程：收到 `SIGHUP` 后重新调用 `config.Load(path)`（严格解析、未知字段/
+  多文档/校验失败均拒绝），再比较除 `port_map` 外的全部字段；若接口、路由、
+  `conntrack`、`nat`、`tcp`、`queues`、`icmp`、`log_level`、`trace`/`trace_path`
+  等任一不可变字段发生变化，拒绝重载并保留当前配置。校验通过后用既有
+  `portMapSpecsFromConfig` 形状校验并调用 `portmap.Manager.Apply`：
+  新增/删除/禁用映射、同 `direction`+`bind` 的 target/参数原地更新（不重建
+  listener）、换 bind 先建新后关旧；`hostpath.Table` 只增删实际在监听的本地
+  (`L`) bind，远程/未监听条目不注册。
+- 成功反馈：stdout 追加一行
+  `fwdstack: configuration reloaded (port_map=N)`（N 为当前配置 `port_map` 条目
+  总数，含禁用项）；trace 写 `config.reload(path=..., port_map=N)`，不产生新的
+  `dataplane.start`/`dataplane.stop` 或启动行。既有 `port_map` 映射在重载期间
+  已有连接不中断。
+- 失败反馈：配置解析/校验失败、修改不可变字段、非法 `port_map`、启用
+  `direction: R`（本构建仍无 nexus `RemoteTransport`）或 `Apply` 失败时，stderr
+  输出 `fwdstack: config reload: ...`，trace 写
+  `config.reload.error(path=..., error=...)`，进程继续运行且不退出；不再接受
+  该次文件中的变更（`Apply` 部分失败时以管理器实际状态同步 hostpath，错误
+  保留原配置的 `port_map` 记录）。
+- 启动边界：`portmap.Manager` 仅在启动时存在启用的 `L` 映射才会创建。若启动
+  时没有任何启用的 `L` 映射，重载无法添加“第一个”本地映射（native TCP 栈与
+  `hostpath.Table` 已一次性注入 `forward.Engine`），此类重载会以
+  `config reload: local port mappings were not enabled at startup; restart to add
+  the first -L mapping` 失败；启动时已有至少一个启用的 `L` 后，可在运行中新增/
+  删除/禁用/重绑其他 `L` 映射，也可先全部禁用再重新启用。
+- 限制不变：只允许 `port_map` 热更新；`direction: R` 仍需未来 nexus 适配器，
+  `portmap.Status`/`Stats` 仍未进入 `-stats-json` 或指标端点；不新增配置字段、
+  CLI flag 或依赖。重载先 `fwdstack -config <file> -check-config` 是推荐的运维前
+  置检查。

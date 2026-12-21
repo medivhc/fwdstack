@@ -464,3 +464,20 @@ P69 新增可选的常驻 HTTP 观测端点，把运行时计数器从“停止�
 详见 [CONFIG.md](CONFIG.md) §16、[api-contract.md](api-contract.md) §19、
 [DESIGN.md](DESIGN.md) 附录 K、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §22
 与 [benchmarks.md](benchmarks.md) §67。
+
+## 17. P70 `port_map` 热重载能力补充
+
+P70 为 CLI 增加 `SIGHUP` 运行时重载：重新 `config.Load` 同一 `-config` 文件，
+要求除 `port_map` 外的配置节保持不变，再经既有 `portMapSpecsFromConfig` 与
+`portmap.Manager.Apply` 对本地映射做声明式 reconcile，并同步
+`hostpath.Table` 中实际监听的本地 bind（新增/删除/禁用/换 bind；同 bind 改
+target/参数原地更新且不重建 listener）。成功时 stdout 追加
+`fwdstack: configuration reloaded (port_map=N)` 并写 trace `config.reload`；失败
+（畸形/校验错误、不可变字段变化、非法 `port_map`、启用 `R`、`Apply` 失败）打印
+`fwdstack: config reload: ...`、写 `config.reload.error` 且进程与现有映射继续
+运行。`platform.ReloadSignals()` 在 Unix/Android 返回 `SIGHUP`，Windows 为空。
+启动时没有启用的 `L` 映射则无法运行中添加首个本地映射，需重启；`-R` 的 nexus
+适配器、portmap 统计进入 JSON/指标、gVisor/tun-cake 与 IPv6 NAT66 仍未落地。
+详见 [CONFIG.md](CONFIG.md) §17、[api-contract.md](api-contract.md) §20、
+[DESIGN.md](DESIGN.md) 附录 L、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §23 与
+[benchmarks.md](benchmarks.md) §68。

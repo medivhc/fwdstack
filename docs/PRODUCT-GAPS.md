@@ -187,3 +187,37 @@ stub，一次性实现会同时改动多个高风险包，无法在本阶段给�
   磁盘满/背压降级策略。
 - `internal/queue/tuncake` 与 `internal/tcpterm/gvisor` adapter 在本支线仍为
   stub；IPv6 不做 NAT66，NAT 端口块持久化/重启保留与 ALG 仍未实现。
+
+## 10. P70 回填：端口映射配置热重载缺口状态（2026-12-21）
+
+§8 结尾把“没有配置热重载入口；库级 `Apply` 支持 reconcile，但 CLI 只在启动时
+调用一次”列为仍未回填。本节只追加现状，不改写 §1–§8 的历史结论。
+
+已回填：
+
+- CLI 现在消费 `SIGHUP`（Unix/Android；`platform.ReloadSignals()`，Windows 为空）
+  重新加载 `-config` 同一文件：只允许 `port_map` 变化，其余配置节任何差异都拒绝
+  并保留当前配置；新文件经 `config.Load` 严格解析/归一化/聚合校验后再经
+  `portMapSpecsFromConfig` 校验形状，最后调用 `portmap.Manager.Apply` 做声明式
+  reconcile（新增/删除/禁用/换 bind，同 bind 改 target/参数原地更新）。
+- `hostpath.Table` 的本地 listener 注册随 `Manager.Status()` 中实际
+  `Listening && direction == L` 的 bind 增删同步；远程/未监听条目不注册。成功
+  时 stdout 追加 `fwdstack: configuration reloaded (port_map=N)`、trace 写
+  `config.reload(path, port_map)`；失败时 stderr 打印 `fwdstack: config reload: ...`、
+  trace 写 `config.reload.error(path, error)` 且进程/现有映射继续运行。启动时
+  无启用 `L` 映射的进程不能运行中添加首个本地映射，明确报错要求重启；启用
+  `R` 仍在无一 nexus `RemoteTransport` 时被拒绝。
+- 新增 `cmd/fwdstack/p70_hot_reload_daemon_test.go`（校验/不可变字段/首映射
+  边界/`hostpath` 同步/真实 `SIGHUP` 增删映射与 trace 断言）与
+  `internal/platform/reload_signals_test.go`；无新增配置字段、flag、依赖或
+  独立基准（`docs/benchmarks.md` §68）。
+
+仍未回填：
+
+- `portmap.Status`/`Stats` 仍未进入 `-stats-json` 或常驻 HTTP 指标端点；没有
+  `fwdstack stats` 子命令。
+- CLI `direction: R` 与 nexus `RemoteTransport`/ACL、`target` 的 `unix:`/nexus
+  服务名与 UDP 映射仍未实现；配置热重载只覆盖 `port_map`，其他配置节与 `log_level`
+  落地、磁盘满/背压降级仍需重启或后续轮次。
+- `internal/queue/tuncake` 与 `internal/tcpterm/gvisor` adapter 仍为显式 stub；
+  IPv6 不做 NAT66，NAT 端口块持久化与 ALG 仍未实现。

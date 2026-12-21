@@ -55,6 +55,11 @@ func Current() Info {
 // Unix/Android add SIGTERM.
 func ShutdownSignals() []os.Signal { return shutdownSignals() }
 
+// ReloadSignals returns the signals a service should treat as a configuration
+// reload request on this platform. Unix/Android deliver SIGHUP; Windows returns
+// an empty slice.
+func ReloadSignals() []os.Signal { return reloadSignals() }
+
 // ConfigDir returns the per-user configuration directory for app. An explicit
 // FWDSTACK_CONFIG_DIR override wins on every platform.
 func ConfigDir(app string) (string, error) {

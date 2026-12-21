@@ -1005,3 +1005,27 @@ metrics:
 [docs/DESIGN.md](docs/DESIGN.md) 附录 K、
 [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §22 与
 [docs/benchmarks.md](docs/benchmarks.md) §67。
+
+## P70 更新：`port_map` SIGHUP 热重载（2026-12-21）
+
+> P70 让 CLI 在不重启进程的情况下更新端口映射。Unix/Android 收到 `SIGHUP`
+> 时重新 `config.Load` `-config` 同一文件；只允许 `port_map` 变化（其余配置节
+> 任何差异都拒绝并保留当前配置），新条目先经既有 `portMapSpecsFromConfig`
+> 形状校验，再用 `portmap.Manager.Apply` 做声明式 reconcile（新增/删除/禁用/
+> 换 bind，同 bind 改 target/参数原地更新不断已有连接），并同步
+> `hostpath.Table` 中实际监听的本地 bind。成功时 stdout 追加
+> `fwdstack: configuration reloaded (port_map=N)`、trace 写 `config.reload`；
+> 失败时 stderr 输出 `fwdstack: config reload: ...`、trace 写
+> `config.reload.error`，进程与现有映射继续运行。`platform.ReloadSignals()` 在
+> Unix/Android 返回 `SIGHUP`、Windows 为空。启动时没有启用的 `direction: L`
+> 映射则无法运行中添加首个本地映射（需重启）；启用的 `direction: R` 仍需未来
+> nexus `RemoteTransport`，`portmap` 的 `Status`/`Stats` 仍未进入 `-stats-json`
+> 或指标端点；`gVisor` 与 `tun-cake` 仍为 stub。新增
+> `cmd/fwdstack/p70_hot_reload_daemon_test.go` 与
+> `internal/platform/reload_signals_test.go`，无新增配置字段/flag/依赖/独立
+> 基准（`docs/benchmarks.md` §68）。详见
+> [docs/CONFIG.md](docs/CONFIG.md) §17、
+> [docs/api-contract.md](docs/api-contract.md) §20、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 L、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §23 与
+> [docs/benchmarks.md](docs/benchmarks.md) §68。

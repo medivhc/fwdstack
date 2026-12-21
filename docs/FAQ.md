@@ -642,3 +642,43 @@ NUL）；格式合法但运行期端口占用或无权限时，守护进程会�
 **它现在能替代 `fwdstack stats` 子命令吗？**
 本阶段没有新增 `fwdstack stats` 子命令；运行中观测由上述 HTTP 端点提供。
 `log_level` 落地与磁盘满/背压降级策略仍属于未回填缺口。
+
+## 17. P70 补充：`port_map` 热重载（SIGHUP）与排障
+
+**如何不重启进程更新 `-L` 端口映射？**
+编辑 `-config` 指向的同一份 YAML，只修改 `port_map:`，先可用
+`fwdstack -config <file> -check-config` 校验，然后向运行中的进程发送 `SIGHUP`
+（例如 `kill -HUP "$(pidof fwdstack)"`，systemd 可配 `ExecReload=/bin/kill -HUP $MAINPID`）。
+成功时 stdout 会出现 `fwdstack: configuration reloaded (port_map=N)`，trace 写
+`config.reload`；已有同 `bind` 映射只改 target/参数时已有连接继续，新增/删除/
+禁用/换 bind 按声明式 reconcile 生效，旧 bind 不再回 SYN-ACK。
+
+**哪些配置能热重载，哪些必须重启？**
+只有 `port_map:`。接口、路由、`conntrack`、`nat`、`tcp`、`queues`、`icmp`、
+`log_level`、`trace`/`trace_path` 中任何字段改动都会让本次重载失败并保留当前
+运行配置；改这些请安排重启。Windows 没有 `SIGHUP`，同样需要重启。重载不会
+改变 `-stats-json` 字段集合，也不新增 CLI flag。
+
+**重载失败会打断现有映射或让进程退出吗？**
+不会。文件语法/校验错误、未知字段、非法 `port_map`、启用 `direction: R`，或
+尝试修改不可变字段时，进程保持运行：stderr 输出 `fwdstack: config reload: ...`，
+trace 写 `config.reload.error(path=..., error=...)`，当前已经监听的映射与活跃连接
+保持；修复文件后再次 `SIGHUP` 即可。`Apply` 部分失败时会按管理器实际状态同步
+`hostpath`，并把错误打印出来。
+
+**为什么启动时没有启用 `-L` 映射，热重载新增第一个 `-L` 会失败？**
+native TCP 栈、共享 `hostpath.Table` 与 `portmap.Manager` 只在启动时存在启用的
+`L` 映射才构造并一次性注入 `forward.Engine`，运行中无法凭空接入新的协议栈依赖。
+此时重载返回 `local port mappings were not enabled at startup; restart to add the
+first -L mapping`，请重启一次；启动时已有至少一个启用的 `L` 后，之后就可以在线
+增删/禁用/重绑全部 `L` 映射（包括先全部禁用再重新启用）。`R` 映射仍因缺少
+nexus `RemoteTransport` 被拒绝。
+
+**热重载会打印什么、怎么用 trace 验证？**
+正常启动行与停止行不变；成功重载只在 stdout 追加一行
+`fwdstack: configuration reloaded (port_map=N)`（`N` 含禁用条目），trace 写
+`config.reload(path=..., port_map=N)`；失败只写 stderr 与 trace
+`config.reload.error(path=..., error=...)`，不写 `config.reload`，也不产生
+`dataplane.stop`。`SIGHUP` 不写 `dataplane.signal`；只有真正关机信号才走停止
+路径。重载期间不新增/删除 trace 文件，不涉及数据面热路径，因此没有新增逐包
+基准（`docs/benchmarks.md` §68）。

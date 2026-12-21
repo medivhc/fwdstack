@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,6 +77,12 @@ type daemonOptions struct {
 	// metrics address once the listener is open, before the serve goroutine
 	// starts. It lets callers discover an ephemeral port without racing.
 	OnMetricsAddr func(net.Addr)
+	// ConfigPath, when non-empty, enables SIGHUP reload of the port_map section:
+	// the daemon re-reads and validates the file, rejects changes to immutable
+	// sections, and reconciles the mapping manager in place. Empty disables
+	// reload handling (used by embedders and tests that construct Config
+	// directly).
+	ConfigPath string
 }
 
 type daemonUDPTx struct {
@@ -204,6 +211,10 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		metricsLn     net.Listener
 		metricsWG     sync.WaitGroup
 		metricsAddr   string
+		// activeListeners mirrors the local (-L) listener binds currently
+		// registered with hostTable so a SIGHUP reconcile can add/remove only
+		// the changed endpoints.
+		activeListeners = make(map[netip.AddrPort]struct{})
 	)
 	// One collector aggregates interface counters, queue snapshots and (when
 	// configured) conntrack/NAT/tcpterm. It is created before the engine so a
@@ -562,13 +573,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		if aerr := portMgr.Apply(ctx, portSpecs); aerr != nil {
 			return fail("portmap", fmt.Errorf("apply port mappings: %w", aerr))
 		}
-		if hostTable != nil {
-			for _, spec := range portSpecs {
-				if spec.Enabled && spec.Direction == portmap.LocalForward {
-					hostTable.AddListener(spec.Bind)
-				}
-			}
-		}
+		syncHostListeners(hostTable, activeListeners, portMgr.Status())
 	}
 	for _, addr := range opts.BindUDP {
 		ep, berr := udpMux.Bind(addr)
@@ -597,7 +602,11 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	signalCh := opts.Signals
 	if signalCh == nil {
 		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, platform.ShutdownSignals()...)
+		watched := append([]os.Signal(nil), platform.ShutdownSignals()...)
+		if opts.ConfigPath != "" {
+			watched = append(watched, platform.ReloadSignals()...)
+		}
+		signal.Notify(ch, watched...)
 		defer signal.Stop(ch)
 		signalCh = ch
 	}
@@ -610,26 +619,158 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 
 	reason := "context_done"
 	level := trace.LevelInfo
-	select {
-	case <-ctx.Done():
-	case <-timer:
-		reason = "run_for_elapsed"
-	case sig := <-signalCh:
-		reason = "signal:" + sig.String()
-		emit(trace.LevelInfo, "dataplane.signal", trace.Str("signal", sig.String()))
-	case err := <-runErr:
-		// The engine only returns when its context is cancelled or its
-		// lifecycle is closed. Treat an unexpected return as a stop cause
-		// rather than hanging forever.
-		if err != nil {
-			emit(trace.LevelWarn, "dataplane.engine.error", trace.Str("error", err.Error()))
-			reason = "engine_error"
-		} else {
-			reason = "engine_stopped"
+wait:
+	for {
+		select {
+		case <-ctx.Done():
+			reason = "context_done"
+			break wait
+		case <-timer:
+			reason = "run_for_elapsed"
+			break wait
+		case sig := <-signalCh:
+			if sig == nil {
+				reason = "signal_channel_closed"
+				break wait
+			}
+			if opts.ConfigPath != "" && isReloadSignal(sig) {
+				updated, rerr := reloadDataplaneConfig(ctx, opts.ConfigPath, cfg, portMgr, hostTable, activeListeners)
+				if rerr != nil {
+					emit(trace.LevelError, "config.reload.error",
+						trace.Str("path", opts.ConfigPath),
+						trace.Str("error", rerr.Error()),
+					)
+					printError(stderr, rerr)
+					continue wait
+				}
+				cfg = updated
+				emit(trace.LevelInfo, "config.reload",
+					trace.Str("path", opts.ConfigPath),
+					trace.Int("port_map", int64(len(cfg.PortMap))),
+				)
+				fmt.Fprintf(stdout, "fwdstack: configuration reloaded (port_map=%d)\n", len(cfg.PortMap))
+				continue wait
+			}
+			reason = "signal:" + sig.String()
+			emit(trace.LevelInfo, "dataplane.signal", trace.Str("signal", sig.String()))
+			break wait
+		case err := <-runErr:
+			// The engine only returns when its context is cancelled or its
+			// lifecycle is closed. Treat an unexpected return as a stop cause
+			// rather than hanging forever.
+			if err != nil {
+				emit(trace.LevelWarn, "dataplane.engine.error", trace.Str("error", err.Error()))
+				reason = "engine_error"
+			} else {
+				reason = "engine_stopped"
+			}
+			break wait
 		}
 	}
 
 	return stop(reason, level)
+}
+
+// isReloadSignal reports whether sig requests a configuration reload on this
+// platform.
+func isReloadSignal(sig os.Signal) bool {
+	if sig == nil {
+		return false
+	}
+	for _, candidate := range platform.ReloadSignals() {
+		if candidate == sig {
+			return true
+		}
+	}
+	return false
+}
+
+// reloadDataplaneConfig implements the SIGHUP contract: only port_map entries
+// may change at runtime; every other section must match the running
+// configuration. The new file is loaded and validated before Apply touches any
+// existing listener. A nil manager (startup had no enabled -L mapping) cannot
+// add a first local mapping because the native TCP stack and hostpath table are
+// wired into the engine once at startup.
+func reloadDataplaneConfig(ctx context.Context, path string, current config.Config, mgr portmap.Manager, hostTable hostpath.Table, active map[netip.AddrPort]struct{}) (config.Config, error) {
+	if strings.TrimSpace(path) == "" {
+		return current, errors.New("config reload: no configuration path was provided")
+	}
+	next, err := config.Load(path)
+	if err != nil {
+		return current, fmt.Errorf("config reload: %w", err)
+	}
+	oldImmutable := current
+	nextImmutable := next
+	oldImmutable.PortMap = nil
+	nextImmutable.PortMap = nil
+	if !reflect.DeepEqual(oldImmutable, nextImmutable) {
+		return current, errors.New("config reload: only port_map may be changed at runtime; restart for other sections")
+	}
+	specs, err := portMapSpecsFromConfig(next)
+	if err != nil {
+		return current, fmt.Errorf("config reload: %w", err)
+	}
+	hasLocal, hasRemote := false, false
+	for _, spec := range specs {
+		if !spec.Enabled {
+			continue
+		}
+		switch spec.Direction {
+		case portmap.LocalForward:
+			hasLocal = true
+		case portmap.RemoteForward:
+			hasRemote = true
+		}
+	}
+	if hasRemote {
+		return current, errors.New("portmap: remote (-R) mappings require a nexus RemoteTransport, which is not available in this build")
+	}
+	if mgr == nil {
+		if hasLocal {
+			return current, errors.New("config reload: local port mappings were not enabled at startup; restart to add the first -L mapping")
+		}
+		updated := current
+		updated.PortMap = next.PortMap
+		return updated, nil
+	}
+	if err := mgr.Apply(ctx, specs); err != nil {
+		syncHostListeners(hostTable, active, mgr.Status())
+		return current, fmt.Errorf("config reload: apply port mappings: %w", err)
+	}
+	syncHostListeners(hostTable, active, mgr.Status())
+	updated := current
+	updated.PortMap = next.PortMap
+	return updated, nil
+}
+
+// syncHostListeners updates hostTable from the manager's listening local
+// mappings, removing binds that disappeared and adding new ones.
+func syncHostListeners(hostTable hostpath.Table, active map[netip.AddrPort]struct{}, statuses []portmap.Status) {
+	if hostTable == nil || active == nil {
+		return
+	}
+	next := make(map[netip.AddrPort]struct{}, len(statuses))
+	for _, status := range statuses {
+		if status.Listening && status.Spec.Direction == portmap.LocalForward {
+			next[status.Spec.Bind] = struct{}{}
+		}
+	}
+	for bind := range active {
+		if _, ok := next[bind]; !ok {
+			hostTable.RemoveListener(bind)
+		}
+	}
+	for bind := range next {
+		if _, ok := active[bind]; !ok {
+			hostTable.AddListener(bind)
+		}
+		active[bind] = struct{}{}
+	}
+	for bind := range active {
+		if _, ok := next[bind]; !ok {
+			delete(active, bind)
+		}
+	}
 }
 
 // portMapSpecsFromConfig converts validated port_map entries into portmap

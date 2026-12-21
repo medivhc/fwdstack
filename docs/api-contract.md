@@ -414,3 +414,41 @@ CLI：
   路径契约同 H04/H05；指标与 JSON 数值同源（见
   [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §22 与
   [benchmarks.md](benchmarks.md) §67）。
+
+## 20. P70 数据面补充：`SIGHUP` 重载 `port_map` 的 CLI 边界
+
+> 追加节：不改 §1–§19 的端点/flag/退出码/输出流向契约。P70 不新增 CLI flag、
+> 不改变 `-stats-json` 字段集合，也不改变正常启动/停止行；只在收到重载信号时
+> 追加固定输出与 trace 事件。
+
+- 信号契约：`platform.ReloadSignals()` 在 Unix/Android 返回 `[]os.Signal{SIGHUP}`，
+  Windows 返回空切片；`platform.ShutdownSignals()` 不变。生产启动且提供
+  `-config` 路径（`daemonOptions.ConfigPath` 非空）时，信号通道同时监听关闭
+  信号与重载信号；关闭信号仍走既有 `dataplane.signal` + `dataplane.stop` 路径，
+  重载信号不触发停止，也不写 `dataplane.signal`。
+- 重载仅允许修改 `port_map`：`config.Load` 必须成功且规范化后的其余配置节与
+  当前运行配置逐字段相等，否则 stderr 打印 `fwdstack: config reload: ...` 并继续
+  运行。非法/未知字段、多文档、校验错误、`port_map` 形状错误、启用的
+  `direction: R` 均使该次重载失败且不中断已有映射。
+- 成功时 stdout 追加一行 `fwdstack: configuration reloaded (port_map=N)\n`，
+  trace 写 `config.reload(path=..., port_map=N)`；`N` 为配置中 `port_map` 条目
+  总数（含 `enabled: false`）。失败时 trace 写
+  `config.reload.error(path=..., error=...)`，不写 `config.reload`。两类事件都是
+  既有 root trace 上的普通事件，不新增 trace 文件或 span。
+- reconcile 复用 `portmap.Manager.Apply`：同 `direction`+`bind` 的 target/参数
+  变化原地更新且不断已有连接，新增/删除/禁用/换 bind 按 P68 §18 的声明式
+  语义执行；本地监听的 `hostpath` 注册表随实际 `Listening` 的 `L` 条目增删，
+  `R` 条目或未监听的禁用项不进入 `hostpath`。
+- 启动时没有任何启用的 `L` 映射时不创建管理器，因此运行中不能添加首个 `L`
+  映射（重载返回明确错误，需重启）；启动时已有一个启用的 `L` 后，可在运行中
+  增删/禁用/重绑其它 `L`。`-stats-json` 的 JSON 投影、退出码 0/1/2 与 stdout
+  行数（除成功重载的追加行外）保持既有契约。
+- 测试固定：`cmd/fwdstack/p70_hot_reload_daemon_test.go` 的
+  `TestReloadDataplaneConfigGuardsAndValidation`（不可变字段拒绝、畸形 YAML、
+  首映射启动边界、启用 `R` 拒绝、仅禁用条目可接受）、
+  `TestSyncHostListenersTracksListeningLocalBindsOnly`（hostpath 只跟踪监听的
+  `L` bind 并在移动时先删旧再加新）、
+  `TestRunDataplaneHotReloadPortMapReconcilesListeners`（真实 `SIGHUP` 增删映射、
+  stdout 重载行、旧映射不再回 SYN-ACK、不可变字段失败后映射仍存活、SIGTERM
+  正常停止与 trace 事件计数）；`internal/platform/reload_signals_test.go` 固定
+  `ReloadSignals` 平台差异。

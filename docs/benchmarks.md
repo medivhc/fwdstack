@@ -6097,3 +6097,23 @@ HTTP 抓取请求发生时执行，不进入 `forward.Engine.Ingest`/`Run` 逐�
   性能特征（除 `config` 新增字段默认值/校验的控制面成本）；复跑应先确认三项
   B/op 与 allocs/op 与上表一致（41,352/42、3,299/21、5,374/34），再看 ns/op
   中位数；共享负载下允许单样本抖动，不应据此推断生产延迟。
+
+## 68. P70 `port_map` 热重载：控制面路径，无新增独立基准（2026-12-21）
+
+P70 只增加进程收到 `SIGHUP` 时重新读取配置并对 `port_map` 执行
+`portmap.Manager.Apply` reconcile 的控制面路径：
+
+- 重载不在逐包转发、排队、TCP 终结或 TUN 读写热路径上；它复用既有
+  `config.Load`、`portMapSpecsFromConfig`、`portmap.Manager.Apply` 与
+  `hostpath.AddListener`/`RemoveListener`，不新增包处理算法、数据结构或依赖。
+- 因此本轮**不新增、不提交伪造的基准数字**，也不把既有 native/forward/queue/
+  conntrack 的数字改标为 P70。热重载的正确性由确定性测试固定：
+  `cmd/fwdstack/p70_hot_reload_daemon_test.go` 覆盖不可变字段拒绝、畸形 YAML、
+  启动首映射边界、启用 `R` 拒绝、仅禁用条目接受、`hostpath` 监听集合同步，以及
+  真实 daemon `SIGHUP` 添加新映射（native 握手成功）与移除旧映射（不再回
+  SYN-ACK）、失败重载后现有映射继续工作与 trace 事件计数；
+  `internal/platform/reload_signals_test.go` 覆盖 Unix `SIGHUP`/Windows 空信号。
+- 性能边界提醒：`portmap.Manager.Apply` 的 reconcile 成本与映射数量线性相关，
+  原 P68 §65 已说明未对 reconcile 或 `-L` relay 单独计时；本轮同样不提供吞吐/
+  延迟承诺。既有基准入口不变：`docs/benchmarks.md` §54（native TCP）、
+  §56/§62（forward 出口/批量）与 §63（conntrack/NAT44）仍是当前性能参考。

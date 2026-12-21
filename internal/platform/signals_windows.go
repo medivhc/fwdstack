@@ -9,3 +9,9 @@ import "os"
 func shutdownSignals() []os.Signal {
 	return []os.Signal{os.Interrupt}
 }
+
+// reloadSignals returns no reload signal on Windows; configuration changes
+// require a restart.
+func reloadSignals() []os.Signal {
+	return nil
+}

@@ -295,3 +295,24 @@ HTTP 抓取本身不写 trace：`GET/HEAD /debug/fwdstats` 与 `/metrics` 只读
 响应与 `-stats-json` 同形（`docs/api-contract.md` §16/§19）；Prometheus 文本
 由同一快照投影，延迟/运行时长单位为秒。`-stats-json` 仍在 `dataplane.stop`
 之前向 stdout 输出一行，二者可同时使用。
+
+## P70 补充：`port_map` 热重载的 trace 与信号边界
+
+P70 在既有 root trace 上新增两个事件名，不改变任何既有事件名/字段：
+
+| 事件 | 级别 | 字段 | 触发条件 |
+|---|---|---|---|
+| `config.reload` | info | `path`、`port_map`（当前配置 `port_map` 条目总数，含禁用项） | 收到 `SIGHUP` 且配置文件解析/校验成功、不可变配置节未变、`portmap.Manager.Apply` 成功（无管理器时仅禁用条目/无本地映射变更也算成功） |
+| `config.reload.error` | error | `path`、`error` | 收到 `SIGHUP` 但读取/解析/校验失败、修改了不可变配置节、`port_map` 形状非法、启用 `direction: R`、启动时无管理器却新增首个 `L` 映射或 `Apply` 失败 |
+
+- 生产启动时仅当 `daemonOptions.ConfigPath` 非空才在信号通知里加入
+  `platform.ReloadSignals()`（Unix/Android 为 `SIGHUP`，Windows 无）；关闭信号仍
+  写 `dataplane.signal(signal=...)` 并进入 `dataplane.stop`。重载信号不写
+  `dataplane.signal`、不停止进程、不产生新的 `dataplane.start`/`dataplane.stop`。
+- 成功重载后 stdout 追加 `fwdstack: configuration reloaded (port_map=N)`，失败
+  在 stderr 打印 `fwdstack: config reload: ...`；两者都不改变 `-stats-json` 的
+  输出位置与字段，也不新增 trace 文件/span。
+- `portmap.Manager.Apply` 内部的 listener 错误仍只记录到 `Status.LastError` 与
+  返回错误（由 `config.reload.error.error` 携带汇总文本），不新增 portmap 事件；
+  native 栈的既有 `tcp.*` 事件继续按既定规则产生。重载失败的现有映射不关闭，
+  修好文件再次 `SIGHUP` 会再产生一次 `config.reload` 或 `config.reload.error`。

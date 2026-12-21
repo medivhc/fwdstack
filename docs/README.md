@@ -233,3 +233,16 @@ P69 新增可选常驻运行时观测端点：配置顶层 `metrics.enabled`/`me
 [CONFIG.md](CONFIG.md) §16、[api-contract.md](api-contract.md) §19、
 [DESIGN.md](DESIGN.md) 附录 K、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §22、
 [benchmarks.md](benchmarks.md) §67。
+
+## 17. P70 增补
+
+P70 为 CLI 增加 `port_map` 的 `SIGHUP` 热重载：同一 `-config` 文件经
+`config.Load` 严格校验且只允许 `port_map` 变化，随后经 `portmap.Manager.Apply`
+声明式 reconcile 本地映射并同步 `hostpath` 监听集合；成功 stdout 追加
+`fwdstack: configuration reloaded (port_map=N)`、trace `config.reload`，失败
+stderr `fwdstack: config reload: ...`、trace `config.reload.error` 且现有映射继续
+运行。Unix/Android 有效，Windows 无重载信号；启动时无启用 `L` 映射不能运行中
+添加首个本地映射，`R` 仍受限于 nexus `RemoteTransport`。见
+[CONFIG.md](CONFIG.md) §17、[api-contract.md](api-contract.md) §20、
+[DESIGN.md](DESIGN.md) 附录 L、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §23、
+[benchmarks.md](benchmarks.md) §68。

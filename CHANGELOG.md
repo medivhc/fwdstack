@@ -34,6 +34,24 @@ versioning; dates are UTC.
   追加不重写既有编号；`tuncake`/gVisor、`log_level` 与磁盘背压策略
   仍未回填，未新增 `fwdstack stats` 子命令。
 
+- P70 `port_map` SIGHUP 热重载：CLI 生产启动把 `-config` 路径传入
+  `daemonOptions.ConfigPath`，Unix/Android 额外监听 `SIGHUP`（`platform.ReloadSignals()`；
+  Windows 为空），收到后重新 `config.Load` 同一文件并要求除 `port_map` 外配置节
+  保持不变；新 `port_map` 经既有 `portMapSpecsFromConfig` 校验后用
+  `portmap.Manager.Apply` 声明式 reconcile（新增/删除/禁用/换 bind，同 bind 改
+  target/参数原地更新不重建 listener），并同步 `hostpath.Table` 中实际监听的
+  本地 bind。成功 stdout 追加 `fwdstack: configuration reloaded (port_map=N)`、
+  trace 写 `config.reload(path, port_map=N)`；失败 stderr 输出
+  `fwdstack: config reload: ...`、trace 写 `config.reload.error(path, error)`，
+  进程与现有映射继续运行。启动时无启用 `L` 映射不能运行中添加首个本地映射
+  （明确要求重启），启用 `R` 仍因缺少 nexus `RemoteTransport` 被拒绝。新增
+  `cmd/fwdstack/p70_hot_reload_daemon_test.go`（不可变字段/畸形 YAML/首映射
+  边界/启用 R/仅禁用条目、hostpath 同步、真实 SIGHUP 增删映射与 trace）与
+  `internal/platform/reload_signals_test.go`；无新增配置字段/flag/依赖/独立
+  基准（`docs/benchmarks.md` §68）。同步 CHANGELOG、README、docs/README §17、
+  CONFIG §17、api-contract §20、DESIGN 附录 L、CONTRACT-MATRIX §23、FAQ §17、
+  DEPLOYMENT §17、RELEASE §17、TRACE P70、PRODUCT-GAPS §10；docs 仅追加不重写
+  既有编号。
 
 - P68 端口映射 `-L/-R` 落地并接入 CLI `-L`：`internal/portmap` 实现真实
   `Manager`（`Apply` 声明式 reconcile、归一化/重复校验、同 bind 原地更新、

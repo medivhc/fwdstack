@@ -2168,3 +2168,21 @@ B/op 与 allocs/op 在 5 样本内一致（41,352/42、3,299/21、5,374/34）。
 `gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、`go test ./... -count=1`
 与 `git diff --check` 全绿；未实现的 `queue/tuncake`/gVisor adapter、
 `log_level` 落地与磁盘背压策略仍保持原状。
+
+## 23. P70 续记：`port_map` 的 SIGHUP 统一配置重载契约（2026-12-21）
+
+> 追加节：不改既有 §1–§22 的编号或历史条目。分支 `p70-next`，基于 main
+> `8731f96`（P68 portmap 落地）。本轮只新增 CLI 运行时重载 `port_map` 的控制面
+> 能力：不新增配置字段/CLI flag/依赖，不改 `internal/config` 的字段与默认值，
+> 不改 `forward`/`portmap`/`tcpterm` 数据面热路径；`portmap.Manager` 仍按 P68
+> 契约实现 `Apply`/`Status`/`Stats`/`Close`，CLI `-R`、gVisor、`tun-cake`、
+> `port_map` 统计进入 JSON/指标与 IPv6 NAT66 边界不变。
+
+| 契约项 | 位置 | 不变式与断言 |
+|---|---|---|
+| 平台重载信号 | `internal/platform/platform.go`、`signals_unix.go`、`signals_windows.go` | `ReloadSignals()` 在 Unix/Android 返回 `[]os.Signal{SIGHUP}`，Windows 返回空切片；`ShutdownSignals()` 与 `platform-info` 输出不变。测试 `TestReloadSignalsMatchPlatform`（`internal/platform/reload_signals_test.go`）固定平台差异 |
+| 重载校验与不可变边界 | `cmd/fwdstack/daemon.go` 的 `reloadDataplaneConfig`、`cmd/fwdstack/main.go` | `-config` 路径经 `daemonOptions.ConfigPath` 传入；重载重新 `config.Load` 同一路径，除 `port_map` 外任一配置节变化返回含 `only port_map` 的错误；畸形/校验失败返回 `config reload:` 错误；`port_map` 形状经既有 `portMapSpecsFromConfig`，启用 `R` 仍返回 `RemoteTransport` 错误；启动无启用 `L`（无 Manager）时新增首个 `L` 返回 `not enabled at startup`，仅禁用条目/无本地映射变更可成功更新配置副本。测试 `TestReloadDataplaneConfigGuardsAndValidation` |
+| hostpath 监听集合同步 | `cmd/fwdstack/daemon.go` 的 `syncHostListeners` | 仅 `Manager.Status()` 中 `Listening && Direction == LocalForward` 的 `Spec.Bind` 进入 `hostpath.Table`，远程或未监听条目被排除；期望集合变化时先 `RemoveListener` 消失项再 `AddListener` 新项并维护活跃 map；`Apply` 失败也按实际状态同步。测试 `TestSyncHostListenersTracksListeningLocalBindsOnly` |
+| SIGHUP 端到端 reconcile 与输出 | `cmd/fwdstack/daemon.go`、`cmd/fwdstack/p70_hot_reload_daemon_test.go` | 生产信号通知在启用路径时追加 `ReloadSignals`，重载信号不写 `dataplane.signal`/不触发停止；成功 stdout 追加 `fwdstack: configuration reloaded (port_map=N)` 并写 trace `config.reload(path, port_map=N)`，失败 stderr `fwdstack: config reload: ...`、trace `config.reload.error(path, error)` 且进程/当前映射继续运行；真实 daemon 测试固定初始 `L` 握手、`SIGHUP` 后新增映射 SYN-ACK、旧映射不再回 SYN-ACK、不可变字段失败后当前映射仍响应、trace 恰为 1 次 `config.reload` + 1 次 `config.reload.error`、SIGTERM 退出码 0 与停止行 |
+| 既有契约保持 | `cmd/fwdstack/daemon.go`、`internal/config`、`internal/forward`、`internal/portmap` | 不新增配置字段/flag；正常启动行与停止行、`-stats-json` 字段集合与退出码 0/1/2 不变（仅成功重载追加一行 stdout）；重载复用 `Manager.Apply` 的 P68 语义，不改变数据面热路径与丢弃/队列/conntrack/NAT/tcpterm 行为；无新增第三方依赖 |
+| 文档与基准边界 | `docs/CONFIG.md` §17、`docs/api-contract.md` §20、`docs/DESIGN.md` 附录 L、`docs/FAQ.md` §17、`docs/DEPLOYMENT.md` §17、`docs/RELEASE.md` §17、`docs/TRACE.md` P70、`docs/PRODUCT-GAPS.md` §10、`docs/benchmarks.md` §68、`docs/README.md` §17、CHANGELOG、README | 只追加 P70 小节，保留既有 §1–§22 与历史编号/描述不变；不存在可独立计时的逐包热路径变更，§68 明确不新增伪造基准数字，既有性能参考仍为 §54/§56/§62/§63 |
