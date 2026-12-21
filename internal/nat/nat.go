@@ -25,6 +25,12 @@ const (
 	MappingEndpointIndependent
 )
 
+// AnyInterface is the wildcard interface index for SNAT/DNAT rules. A rule
+// with OutIf or InIf set to AnyInterface matches every interface; concrete
+// interface rules are tried before wildcard rules so an explicit override
+// wins regardless of declaration order.
+const AnyInterface = -1
+
 // SNATRule maps an internal source prefix to an external address.
 type SNATRule struct {
 	OutIf   int
@@ -188,29 +194,35 @@ func (n *NAT) ApplyDNAT(e *conntrack.Entry, inIf int) bool {
 	if !orig.Src.Is4() || !orig.Dst.Is4() {
 		return false
 	}
-	for _, rule := range n.cfg.DNAT {
-		if !rule.Enabled || rule.Proto != orig.Proto {
-			continue
+	// Prefer a rule bound to this exact interface; fall back to a wildcard
+	// (AnyInterface) rule if no concrete rule matches. Hairpin keeps its
+	// existing meaning for concrete rules: the ingress interface is ignored.
+	for pass := 0; pass < 2; pass++ {
+		wantWildcard := pass == 1
+		for _, rule := range n.cfg.DNAT {
+			if !rule.Enabled || rule.Proto != orig.Proto {
+				continue
+			}
+			if (rule.InIf == AnyInterface) != wantWildcard {
+				continue
+			}
+			if !wantWildcard && rule.InIf != inIf && !n.cfg.Hairpin {
+				continue
+			}
+			if rule.Dest.Addr().Unmap() != orig.Dst.Unmap() || rule.Dest.Port() != orig.DPort {
+				continue
+			}
+			if !rule.To.Addr().Is4() || rule.To.Port() == 0 {
+				n.dnatFailures.Add(1)
+				return false
+			}
+			e.NAT.DstXlate = rule.To
+			e.NAT.DstSet = true
+			e.Status |= conntrack.StatusDstNAT
+			updateKeys(e)
+			n.dnatAllocs.Add(1)
+			return true
 		}
-		// Normal DNAT rules are bound to their ingress interface. Hairpin
-		// mode lets an internal client reach a published address arriving on
-		// another interface; SNAT is still driven by the egress rule below.
-		if rule.InIf != inIf && !n.cfg.Hairpin {
-			continue
-		}
-		if rule.Dest.Addr().Unmap() != orig.Dst.Unmap() || rule.Dest.Port() != orig.DPort {
-			continue
-		}
-		if !rule.To.Addr().Is4() || rule.To.Port() == 0 {
-			n.dnatFailures.Add(1)
-			return false
-		}
-		e.NAT.DstXlate = rule.To
-		e.NAT.DstSet = true
-		e.Status |= conntrack.StatusDstNAT
-		updateKeys(e)
-		n.dnatAllocs.Add(1)
-		return true
 	}
 	return false
 }
@@ -229,16 +241,24 @@ func (n *NAT) ApplySNAT(e *conntrack.Entry, outIf int) error {
 		return nil
 	}
 	var rule *SNATRule
-	for i := range n.cfg.SNAT {
-		r := &n.cfg.SNAT[i]
-		if r.OutIf != outIf {
-			continue
+	// Exact egress-interface rules take precedence over AnyInterface wildcard
+	// rules; within each group declaration order decides.
+	for pass := 0; pass < 2 && rule == nil; pass++ {
+		wantWildcard := pass == 1
+		for i := range n.cfg.SNAT {
+			r := &n.cfg.SNAT[i]
+			if (r.OutIf == AnyInterface) != wantWildcard {
+				continue
+			}
+			if !wantWildcard && r.OutIf != outIf {
+				continue
+			}
+			if !r.Source.IsValid() || !r.Source.Contains(orig.Src) {
+				continue
+			}
+			rule = r
+			break
 		}
-		if !r.Source.IsValid() || !r.Source.Contains(orig.Src) {
-			continue
-		}
-		rule = r
-		break
 	}
 	if rule == nil {
 		return nil

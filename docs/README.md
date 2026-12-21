@@ -246,3 +246,14 @@ stderr `fwdstack: config reload: ...`、trace `config.reload.error` 且现有映
 [CONFIG.md](CONFIG.md) §17、[api-contract.md](api-contract.md) §20、
 [DESIGN.md](DESIGN.md) 附录 L、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §23、
 [benchmarks.md](benchmarks.md) §68。
+
+## 18. P71 增补
+
+P71 修复省略 NAT `iface` 静默绑定接口 0 的 P1：`internal/nat` 新增
+`AnyInterface = -1` 通配哨兵，SNAT/DNAT 省略 `iface` 时匹配任意接口，具体接口
+规则优先于通配规则；`natConfigFromConfig` 对显式未知接口报错。`config.Validate`
+收紧 NAT 0 端口/未指定地址与 `port_map` v4-mapped 等价重复 bind；CLI
+`-check-config` 新增 `preflightConfig`，用真实队列工厂预检 `raw` 语义并聚合
+错误，拒绝本构建不可用的启用 `R` 与 `tuncake`。见 [CONFIG.md](CONFIG.md) §18、
+[api-contract.md](api-contract.md) §21、[DESIGN.md](DESIGN.md) 附录 M、
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §24、[benchmarks.md](benchmarks.md) §69。

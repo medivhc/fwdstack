@@ -121,6 +121,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case checkConfig:
+		if err := preflightConfig(cfg); err != nil {
+			printError(stderr, err)
+			return 1
+		}
 		fmt.Fprintf(stdout, "fwdstack: configuration OK (%s)\n", configPath)
 		return 0
 	case printConfig:

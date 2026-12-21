@@ -1029,3 +1029,23 @@ metrics:
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 L、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §23 与
 > [docs/benchmarks.md](docs/benchmarks.md) §68。
+
+## P71 更新：NAT 任意接口通配与 CLI 运行前预检（2026-12-21）
+
+> P71 修复省略可选 NAT `iface` 被静默绑定到接口索引 0 的 P1 问题：
+> `nat.snat[].iface` / `nat.dnat[].iface` 留空现在表示任意接口
+> （`nat.AnyInterface = -1`），具体接口规则优先于通配规则，显式但未知的接口
+> 名会在启动前报错。`config.Validate` 新增拒绝 DNAT 0 端口、DNAT/SNAT 的
+> `0.0.0.0` 地址以及 `port_map` v4-mapped 等价重复 `bind`；`-check-config`
+> 新增运行前预检 `preflightConfig`，复用真实 `fifo`/`shaper`/`fair`/`prio`
+> 工厂校验队列 `raw`（多错聚合），并拒绝本 CLI 构建不可用的启用
+> `direction: R`（无 nexus `RemoteTransport`）与 `tuncake`（stub）。库级
+> `config.Validate` 仍不拒绝 `R`/`tuncake`，默认启动路径的阶段/trace 边界与
+> `-stats-json` 投影不变。新增 `internal/nat/wildcard_test.go`、
+> `internal/config/p71_validate_test.go` 与
+> `cmd/fwdstack/p71_preflight_test.go`（含双接口真实 SNAT 转发/回包），未新增
+> 独立基准。详见 [docs/CONFIG.md](docs/CONFIG.md) §18、
+> [docs/api-contract.md](docs/api-contract.md) §21、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 M、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §24 与
+> [docs/benchmarks.md](docs/benchmarks.md) §69。

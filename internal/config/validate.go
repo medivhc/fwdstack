@@ -168,6 +168,8 @@ func (c Config) Validate() error {
 			to, ok := parseAddr(field+".to", rule.To)
 			if ok && !to.Is4() {
 				problem("%s.to: NAT44 requires an IPv4 address", field)
+			} else if ok && to.IsUnspecified() {
+				problem("%s.to: must not be the unspecified address 0.0.0.0 (leave empty to use the egress interface address)", field)
 			}
 		}
 		checkIfaceRef(problem, ifaceNames, field+".iface", rule.Iface)
@@ -185,10 +187,24 @@ func (c Config) Validate() error {
 		dest, destOK := parseAddrPort(field+".dest", rule.Dest)
 		if destOK && !dest.Addr().Is4() {
 			problem("%s.dest: NAT44 requires an IPv4 address", field)
+		} else if destOK {
+			if dest.Addr().IsUnspecified() {
+				problem("%s.dest: must not be the unspecified address 0.0.0.0", field)
+			}
+			if dest.Port() == 0 {
+				problem("%s.dest: port must not be 0", field)
+			}
 		}
 		to, toOK := parseAddrPort(field+".to", rule.To)
 		if toOK && !to.Addr().Is4() {
 			problem("%s.to: NAT44 requires an IPv4 address", field)
+		} else if toOK {
+			if to.Addr().IsUnspecified() {
+				problem("%s.to: must not be the unspecified address 0.0.0.0", field)
+			}
+			if to.Port() == 0 {
+				problem("%s.to: port must not be 0", field)
+			}
 		}
 		checkIfaceRef(problem, ifaceNames, field+".iface", rule.Iface)
 		if destOK && toOK {
@@ -304,6 +320,10 @@ func (c Config) Validate() error {
 			if bind.Port() == 0 {
 				problem("%s.bind: port must not be 0", field)
 			}
+			// Match the runtime normalization: IPv4-mapped IPv6 addresses are
+			// unmapped before duplicate detection so equivalent binds fail
+			// preflight instead of only at startup.
+			bind = netip.AddrPortFrom(bind.Addr().Unmap(), bind.Port())
 			key := dir + "/" + bind.String()
 			if prev, ok := portBinds[key]; ok {
 				problem("%s.bind: duplicate bind %s (also port_map[%d])", field, bind, prev)

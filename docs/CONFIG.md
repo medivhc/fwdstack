@@ -853,3 +853,50 @@ HTTP 端点（仅 `GET` 与 `HEAD`）：
   `portmap.Status`/`Stats` 仍未进入 `-stats-json` 或指标端点；不新增配置字段、
   CLI flag 或依赖。重载先 `fwdstack -config <file> -check-config` 是推荐的运维前
   置检查。
+
+## 18. P71 补充：NAT 省略 `iface` 通配与 `-check-config` 运行前预检
+
+> 追加节：不改写 §4.4/§4.7/§4.8 与 §1–§17 的历史描述，本节记录 P71 的
+> 实际语义和预检边界。
+
+### 18.1 NAT 的 `iface` 省略语义
+
+- `nat.snat[].iface` / `nat.dnat[].iface` 留空表示**任意接口**（`nat.AnyInterface`），
+  不再落到接口索引 0。显式写出的接口名仍须在 `ifaces` 中存在；否则启动前
+  `natConfigFromConfig` 返回带字段路径的错误。
+- 同时存在具体接口规则与通配规则时，具体接口规则优先，组内按声明顺序匹配。
+  SNAT 按出接口匹配，DNAT 按入接口匹配；`hairpin: true` 对具体接口 DNAT 规则
+  的既有语义不变。
+- 新增校验：DNAT `dest`/`to` 端口必须为 `1..65535`；DNAT `dest`/`to` 与显式
+  SNAT `to` 不得为 `0.0.0.0`；SNAT `to` 留空继续表示使用出接口 IPv4 地址。
+
+### 18.2 `-check-config` 现在执行运行前预检
+
+`-check-config` 在 `config.Load` 的字段校验之后调用 `preflightConfig`，不打开
+设备也不产生监听，复用运行时同一套逻辑报告所有问题（退出码 1，stderr 以
+`fwdstack: runtime preflight failed:` 开头）：
+
+- `port_map[]` 形状与重复检测（v4-mapped 地址先 `Unmap`，因此
+  `10.0.0.1:8080` 与 `[::ffff:10.0.0.1]:8080` 视为重复）；启用
+  `direction: R` 在本 CLI 构建因无 nexus `RemoteTransport` 被拒绝，禁用 `R`
+  不报错。
+- `queues[]` 与 `ifaces[].queue` 回退使用真实注册的 `fifo`/`shaper`/`fair`/
+  `prio` 工厂构造校验，未知 `raw` 键、越界阈值、`shaper`/`fair`/`prio` 缺
+  `rate` 等均提前失败，并一次聚合多个队列错误。
+- `kind: tuncake` 在配置层仍是已知名字，但本构建运行时未注册该工厂，
+  `-check-config` 会明确以 `unknown kind: "tuncake"` 拒绝；默认启动路径仍在
+  打开设备前以 `stage=queue` 失败。
+
+示例：
+
+```sh
+fwdstack -config bad-portmap.yaml -check-config
+# fwdstack: runtime preflight failed:
+#   - port_map[0] (reverse): enabled direction R requires a nexus RemoteTransport, which is not available in this build
+```
+
+库级 `config.Parse`/`Validate` 仍不拒绝启用 `R` 或 `tuncake`（供嵌入方注入
+`RemoteTransport`/工厂），队列 `raw` 语义仍由工厂负责；`-print-config` 与默认
+启动路径的输出/阶段边界不变。`port_map[].idle_timeout: 0` 仍采用 portmap
+固定默认 5 分钟，不继承 `tcp.idle_timeout`（与 §4.8 旧描述不一致，见
+P70 验收记录，后续单独收口）。

@@ -53,6 +53,27 @@ versioning; dates are UTC.
   DEPLOYMENT §17、RELEASE §17、TRACE P70、PRODUCT-GAPS §10；docs 仅追加不重写
   既有编号。
 
+- P71 NAT 任意接口通配与 CLI 运行前预检：修复省略 `nat.snat[]/dnat[]`
+  `iface` 被静默绑定到接口索引 0 的 P1。`internal/nat` 新增
+  `AnyInterface = -1`，`ApplySNAT`/`ApplyDNAT` 对通配规则匹配任意接口，具体
+  接口规则优先（组内按声明顺序，hairpin 语义不变）；`natConfigFromConfig`
+  将省略 `iface` 映射为通配、显式未知接口返回字段路径错误。
+  `config.Validate` 拒绝 DNAT `dest`/`to` 端口 0、DNAT `dest`/`to` 与显式
+  SNAT `to` 为 `0.0.0.0`，并在 `Unmap` 后比较 `port_map[].bind` 重复
+  （v4-mapped 等价地址预检即报错）。`cmd/fwdstack -check-config` 新增
+  `preflightConfig`：不打开设备/不修改配置，复用 `portMapSpecsFromConfig`
+  与真实 `fifo`/`shaper`/`fair`/`prio` 工厂校验队列 `raw`/`ifaces[].queue`
+  回退并聚合多错，拒绝本构建不可用的启用 `direction: R`（无 nexus
+  `RemoteTransport`）与 `tuncake`（`unknown kind`）；库级 `config.Validate`
+  仍保留 `R`/`tuncake` 给嵌入方注入能力，默认启动路径的阶段/trace 边界与
+  `-stats-json` 不变。新增 `internal/nat/wildcard_test.go`、
+  `internal/config/p71_validate_test.go` 与
+  `cmd/fwdstack/p71_preflight_test.go`（含双接口真实 SNAT 转发/回包与
+  `-check-config` 预检矩阵），同步契约测试 `natConfigFromConfig` 助手；
+  未新增依赖或独立基准（`docs/benchmarks.md` §69）。同步 CONFIG §18、
+  api-contract §21、DESIGN 附录 M、CONTRACT-MATRIX §24、FAQ §18、
+  DEPLOYMENT §18、RELEASE §18、TRACE P71、PRODUCT-GAPS §11、docs/README §18
+  与 README P71。
 - P68 端口映射 `-L/-R` 落地并接入 CLI `-L`：`internal/portmap` 实现真实
   `Manager`（`Apply` 声明式 reconcile、归一化/重复校验、同 bind 原地更新、
   先建新后关旧、`Publish` 最多尝试 3 次/失败回滚与 `LastError`、`Status` 排序、

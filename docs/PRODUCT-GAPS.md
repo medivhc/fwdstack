@@ -221,3 +221,33 @@ stub，一次性实现会同时改动多个高风险包，无法在本阶段给�
   落地、磁盘满/背压降级仍需重启或后续轮次。
 - `internal/queue/tuncake` 与 `internal/tcpterm/gvisor` adapter 仍为显式 stub；
   IPv6 不做 NAT66，NAT 端口块持久化与 ALG 仍未实现。
+
+## 11. P71 回填：配置预检与 NAT 任意接口缺口状态（2026-12-21）
+
+P69/P70 验收报告记录 1 项 P1（省略 NAT `iface` 静默绑定接口 0）以及若干 P2
+预检漏报；本节只追加 P71 的回填现状，不改写 §1–§10 的历史结论。
+
+已回填：
+
+- P1：`internal/nat.AnyInterface = -1` 通配哨兵；`natConfigFromConfig` 把
+  省略的 `snat[].iface`/`dnat[].iface` 映射为任意接口，具体接口规则优先于
+  通配规则；显式接口名不存在时启动前报错。双接口真实 SNAT 转发/回包与映射
+  单元测试固定该行为。
+- 预检漏报（P70-02/P70-03/P70-04/P70-05 对应项）：`-check-config` 现在通过
+  `preflightConfig` 复用 `portMapSpecsFromConfig` 与真实 `fifo`/`shaper`/
+  `fair`/`prio` 工厂，拒绝启用 `R`、`tuncake`（本构建未注册）、非法队列
+  `raw`（多错聚合）与 v4-mapped 等价重复 bind；`config.Validate` 拒绝 DNAT
+  0 端口与未指定地址 `0.0.0.0`。`port_map[].idle_timeout`/入口文档历史表述/
+  trace 降级提示等其余 P70 验收条目仍未在本轮回填。
+
+仍未回填（延续 §6–§10 与 P69/P70 验收记录）：
+
+- 没有 nexus `RemoteTransport` 适配器与 CLI `direction: R` 运行路径；启用
+  `R` 现在在 `-check-config` 预检阶段即明确失败，运行时仍以 `stage=portmap`
+  失败；禁用 `R` 不影响启动。
+- `portmap` 的 `Status`/`Stats` 尚未进入 `-stats-json` 或常驻 HTTP 指标端点，
+  也没有 `fwdstack stats` 子命令；`internal/queue/tuncake` 与
+  `internal/tcpterm/gvisor` 仍为 stub。
+- 没有常驻日志级别管线（`log_level` 仅校验/回显），也没有新的 `-L` relay
+  独立基准；`port_map[].idle_timeout: 0` 仍为 portmap 固定默认 5 分钟而非
+  继承 `tcp.idle_timeout`（仅文档与代码语义仍待统一）。

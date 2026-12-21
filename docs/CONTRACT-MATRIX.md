@@ -2186,3 +2186,19 @@ B/op 与 allocs/op 在 5 样本内一致（41,352/42、3,299/21、5,374/34）。
 | SIGHUP 端到端 reconcile 与输出 | `cmd/fwdstack/daemon.go`、`cmd/fwdstack/p70_hot_reload_daemon_test.go` | 生产信号通知在启用路径时追加 `ReloadSignals`，重载信号不写 `dataplane.signal`/不触发停止；成功 stdout 追加 `fwdstack: configuration reloaded (port_map=N)` 并写 trace `config.reload(path, port_map=N)`，失败 stderr `fwdstack: config reload: ...`、trace `config.reload.error(path, error)` 且进程/当前映射继续运行；真实 daemon 测试固定初始 `L` 握手、`SIGHUP` 后新增映射 SYN-ACK、旧映射不再回 SYN-ACK、不可变字段失败后当前映射仍响应、trace 恰为 1 次 `config.reload` + 1 次 `config.reload.error`、SIGTERM 退出码 0 与停止行 |
 | 既有契约保持 | `cmd/fwdstack/daemon.go`、`internal/config`、`internal/forward`、`internal/portmap` | 不新增配置字段/flag；正常启动行与停止行、`-stats-json` 字段集合与退出码 0/1/2 不变（仅成功重载追加一行 stdout）；重载复用 `Manager.Apply` 的 P68 语义，不改变数据面热路径与丢弃/队列/conntrack/NAT/tcpterm 行为；无新增第三方依赖 |
 | 文档与基准边界 | `docs/CONFIG.md` §17、`docs/api-contract.md` §20、`docs/DESIGN.md` 附录 L、`docs/FAQ.md` §17、`docs/DEPLOYMENT.md` §17、`docs/RELEASE.md` §17、`docs/TRACE.md` P70、`docs/PRODUCT-GAPS.md` §10、`docs/benchmarks.md` §68、`docs/README.md` §17、CHANGELOG、README | 只追加 P70 小节，保留既有 §1–§22 与历史编号/描述不变；不存在可独立计时的逐包热路径变更，§68 明确不新增伪造基准数字，既有性能参考仍为 §54/§56/§62/§63 |
+
+## 24. P71 续记：NAT 任意接口通配、配置校验收紧与 CLI 运行前预检（2026-12-21）
+
+> 追加节：不改写既有 §1–§23 与 §3.x 编号。P71 修复 P69/P70 验收的 P1
+> “省略 NAT `iface` 静默绑定接口 0”，并补齐同类的配置预检漏报；本记录基于
+> `origin/main@4ca9306`。gVisor 与 `queue/tuncake` 仍为 stub，CLI 无 nexus
+> `RemoteTransport`。
+
+| 契约测试/文档 | 固定行为 |
+|---|---|
+| `TestSNATWildcardInterfaceMatchesEveryEgress` / `TestDNATWildcardInterfaceMatchesEveryIngress` / `TestNATConcreteInterfaceRuleOverridesWildcard`（`internal/nat/wildcard_test.go`） | `nat.AnyInterface = -1` 规则对出/入接口 0/1/2 均生效并累计分配计数；同时存在具体接口与通配规则时具体接口先命中（即使通配规则声明在前），其他接口回退通配规则 |
+| `TestP71NATConfigFromConfigWildcardAndUnknownInterface` / `TestP71RunDataplaneWildcardSNATForwardAndReply`（`cmd/fwdstack/p71_preflight_test.go`） | `natConfigFromConfig` 将省略 `iface` 的 SNAT/DNAT 映射为 `nat.AnyInterface`、显式接口映射为索引、未知显式接口返回 `nat.snat[i].iface`/`nat.dnat[i].iface` 错误；CLI `runDataplane` 配双 TUN 与省略 `iface` 的 SNAT 时，tun0 入站 UDP 经 tun1 以外部地址发出且校验和/载荷正确，回包反向还原到内网地址并干净退出 |
+| `TestP71NATRuleAddressPortAndUnspecifiedValidation` / `TestP71PortMapV4MappedDuplicateBindRejected`（`internal/config/p71_validate_test.go`） | `config.Validate` 拒绝 DNAT `dest`/`to` 端口 0、DNAT `dest`/`to` 或显式 SNAT `to` 为 `0.0.0.0`，仍接受省略 `iface`；`config.Parse` 对 `10.0.0.1:8080` 与 `[::ffff:10.0.0.1]:8080` 报 `duplicate bind 10.0.0.1:8080` |
+| `TestP71CheckConfigRuntimePreflight`（`cmd/fwdstack/p71_preflight_test.go`） | `-check-config`：合法 FIFO raw 与禁用 `R` 通过；启用 `R` 退出 1 并提示 `RemoteTransport`；两个队列的未知 raw 键与越界阈值一次性聚合；`shaper` 缺 `rate`、`ifaces[0].queue: fair` 缺 `rate`、`tuncake`（`unknown kind`）、DNAT 0 端口、v4-mapped 重复 bind 均退出 1 且 stdout 为空 |
+| `internal/contracts/runtime_adapters_contract_test.go` | 测试助手 `natConfigFromConfig` 同步空 `iface` → `nat.AnyInterface`，`TestContractConfigConntrackNATBoundary` 继续通过 |
+| 文档与边界 | `docs/CONFIG.md` §18、`docs/DESIGN.md` 附录 M、`docs/api-contract.md` §21、`docs/PRODUCT-GAPS.md` §11、`docs/benchmarks.md` §69、`docs/FAQ.md` §18、`docs/DEPLOYMENT.md` §18、`docs/RELEASE.md` §18、`docs/TRACE.md` P71、`docs/README.md` §18、README P71、CHANGELOG 只追加/补充本轮说明；库级 `config.Validate` 仍不拒绝启用 `R`/`tuncake`，默认启动路径的阶段/trace 边界与 `-stats-json` 投影不变 |

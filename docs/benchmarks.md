@@ -6117,3 +6117,20 @@ P70 只增加进程收到 `SIGHUP` 时重新读取配置并对 `port_map` 执行
   原 P68 §65 已说明未对 reconcile 或 `-L` relay 单独计时；本轮同样不提供吞吐/
   延迟承诺。既有基准入口不变：`docs/benchmarks.md` §54（native TCP）、
   §56/§62（forward 出口/批量）与 §63（conntrack/NAT44）仍是当前性能参考。
+
+## 69. P71 NAT 通配与预检：无新增独立基准（2026-12-21）
+
+P71 只改新建流的规则选择（具体接口组优先于 `AnyInterface` 通配组）、
+`config.Validate`/`-check-config` 预检与 `natConfigFromConfig` 映射，不改变
+`forward.Engine` 的包流水线、conntrack 查找/更新、NAT 端口分配或校验和改写
+算法，因此不新增独立基准，也不把既有数字改标为 P71。
+
+- 通配规则的匹配在 `ApplyDNAT`/`ApplySNAT` 的新流决策路径上完成，每组规则
+  仍按配置顺序线性扫描；不引入每包堆分配，包热路径仍是 P67 的 conntrack
+  `Lookup/Update` 与 `RewriteForward/RewriteReply`。
+- 既有基线继续适用：`docs/benchmarks.md` §63（conntrack 查表/更新/建删、NAT
+  SNAT/改写/新流决策、forward conntrack+SNAT 整包）与 §62/§66 等转发/队列
+  基准；`-check-config` 的队列预检只在 CLI 启动前运行，不在数据面热路径，
+  也不作为性能基线。
+- 本轮 `go build ./...`、`go vet ./...` 与 `go test ./... -count=1` 已验证通过；
+  未运行新的性能采样，不声称新的 ns/op 数字。

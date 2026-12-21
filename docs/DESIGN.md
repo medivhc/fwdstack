@@ -2723,3 +2723,54 @@ Prometheus 名统一加 `fwdstack_` 前缀，counter 以 `_total` 结尾，gauge
   的平台契约。未新增配置字段、CLI flag、第三方依赖或独立基准（`docs/benchmarks.md`
   §68）；`port_map` 的 `Status`/`Stats` 进入统计 JSON/指标端点、`-R` 的 nexus
   适配器、`tun-cake`/gVisor 与 IPv6 NAT66 仍不在本轮范围内。
+
+## 附录 M：P71 NAT 任意接口通配与 CLI 运行前预检（2026-12-21）
+
+> 追加附录：不改写正文 §4/§5 与附录 A–L 的历史语义，本附录记录 P71 对
+> 省略 `nat.*[].iface` 语义、配置校验边界和 `-check-config` 预检的落地结果。
+
+### M.1 NAT 任意接口通配
+
+- `internal/nat.AnyInterface = -1` 是 SNAT/DNAT 规则的通配接口哨兵。
+  `SNATRule.OutIf`/`DNATRule.InIf` 取该值时匹配任意接口；具体接口规则优先于
+  通配规则（两组内部各自保持配置声明顺序），因此显式接口覆盖不会因通配规则
+  写在前面而失效。Hairpin DNAT 对具体接口规则的既有“忽略入接口”语义保持不变，
+  通配规则在任意入接口上均可命中。
+- `cmd/fwdstack/daemon.go` 的 `natConfigFromConfig` 把配置中留空的
+  `snat[].iface`/`dnat[].iface` 映射为 `nat.AnyInterface`，不再经过 Go map
+  空键查找落到索引 0；显式写出但找不到的接口名返回带字段路径的错误
+  （`nat.snat[i].iface: unknown interface ...` / `nat.dnat[i].iface: ...`）。
+- NAT 包级测试 `internal/nat/wildcard_test.go` 固定：通配 SNAT 在多个出接口
+  分配同一外部地址、通配 DNAT 在多个入接口命中、具体接口规则优先于通配规则；
+  `cmd/fwdstack/p71_preflight_test.go` 固定配置映射与双接口真实转发/回包。
+
+### M.2 配置校验与 CLI 运行前预检
+
+- `config.Validate` 收紧 NAT 地址/端口：DNAT `dest`/`to` 端口不得为 0，
+  DNAT `dest`/`to` 与显式 SNAT `to` 不得是未指定地址 `0.0.0.0`；SNAT `to`
+  留空仍表示使用出接口 IPv4 地址。省略 NAT `iface` 仍合法，表示任意接口。
+- `port_map[]` 重复 `bind` 校验先做 `netip.AddrPort.Addr().Unmap()` 再比较，
+  与 `portMapSpecsFromConfig` 运行时规范化一致；`10.0.0.1:8080` 与
+  `[::ffff:10.0.0.1]:8080` 在预检阶段即报重复。
+- `cmd/fwdstack/preflight.go` 的 `preflightConfig` 仅由 `-check-config` 调用：
+  不打开设备、不修改配置，复用 `portMapSpecsFromConfig` 与真实队列工厂校验
+  `queues[].raw`/`ifaces[].queue` 语义（`fifo`/`shaper`/`fair`/`prio`），并
+  检查本 CLI 构建无法运行的启用 `direction: R` 与 `tuncake` 队列；所有独立
+  问题一次性聚合为 `runtime preflight failed:` 多行错误并退出 1。
+- 库级 `config.Validate` 不拒绝启用 `R` 或 `tuncake`（保留嵌入方注入
+  `RemoteTransport`/工厂的能力）；默认启动路径仍按既有 `stage=queue`/
+  `stage=portmap` 边界失败，trace 事件与事件名不变。未被 P71 改动的边界：
+  nexus `RemoteTransport` 适配器与 CLI `-R`、portmap 统计进入 `-stats-json`、
+  `idle_timeout`/入口文档历史表述/Trace 降级告警等 P69/P70 验收其余条目。
+
+### M.3 测试与边界
+
+- 新增 `internal/config/p71_validate_test.go` 固定 NAT 0 端口/未指定地址与
+  v4-mapped 重复 bind；`cmd/fwdstack/p71_preflight_test.go` 固定通配映射、
+  真实双接口 SNAT 转发/回包，以及 `-check-config` 对启用 `R`、队列 `raw`
+  语义（多错聚合）、`shaper` 缺 `rate`、`ifaces[].queue` 回退、`tuncake`、
+  DNAT 0 端口和 v4-mapped 重复 bind 的退出码与错误内容。
+- 同步 `internal/contracts/runtime_adapters_contract_test.go` 的
+  `natConfigFromConfig` 测试助手把空 `iface` 映射为 `nat.AnyInterface`。
+- 本轮未新增独立基准（`docs/benchmarks.md` §69）；热路径只在新建流匹配规则时
+  选择具体/通配两组，未新增每包分配或依赖。

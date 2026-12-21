@@ -60,12 +60,18 @@ func natConfigFromConfig(t *testing.T, cfg config.Config) nat.Config {
 		PortMax: cfg.NAT.PortMax,
 		Hairpin: cfg.NAT.Hairpin,
 	}
+	ifaceIndex := func(name string) int {
+		if name == "" {
+			return nat.AnyInterface
+		}
+		return idx[name]
+	}
 	for i, rule := range cfg.NAT.SNAT {
 		src, err := netip.ParsePrefix(rule.Source)
 		if err != nil {
 			t.Fatalf("nat.snat[%d].source %q: %v", i, rule.Source, err)
 		}
-		outRule := nat.SNATRule{OutIf: idx[rule.Iface], Source: src}
+		outRule := nat.SNATRule{OutIf: ifaceIndex(rule.Iface), Source: src}
 		if rule.To != "" {
 			to, err := netip.ParseAddr(rule.To)
 			if err != nil {
@@ -93,7 +99,7 @@ func natConfigFromConfig(t *testing.T, cfg config.Config) nat.Config {
 			t.Fatalf("nat.dnat[%d].to %q: %v", i, rule.To, err)
 		}
 		out.DNAT = append(out.DNAT, nat.DNATRule{
-			InIf:    idx[rule.Iface],
+			InIf:    ifaceIndex(rule.Iface),
 			Proto:   proto,
 			Dest:    dest,
 			To:      to,

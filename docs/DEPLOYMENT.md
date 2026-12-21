@@ -654,3 +654,25 @@ ExecReload=/bin/kill -HUP $MAINPID
 - 观测与验收：用 `trace: true` 时可查 `config.reload(path, port_map)` 与
   `config.reload.error(path, error)`，前者成功、后者失败；重载/失败都不写
   `dataplane.stop`，SIGTERM/SIGINT 仍按既有顺序关闭设备、映射、引擎与栈。
+
+## 18. P71 部署补充：NAT 任意接口规则与 `-check-config` 门禁
+
+> 追加节：不改写 §1–§17。P71 修复 P69/P70 验收的 P1：省略可选 NAT `iface`
+> 静默只匹配接口索引 0。
+
+- **NAT 接口规则**：`nat.snat[].iface` / `nat.dnat[].iface` 省略表示所有
+  接口（`nat.AnyInterface`）。多出口/多入口拓扑若只想让 NAT 作用在 `wan`，
+  请显式写 `iface: wan`；省略时会在所有接口生效。具体接口规则优先于通配
+  规则（组内按声明顺序）。显式写出的接口名必须存在于 `ifaces`，否则启动前
+  报字段路径错误。
+- **预检门禁**：`fwdstack -config <file> -check-config` 现在在字段校验后做
+  运行前预检：启用 `direction: R`（本构建无 nexus `RemoteTransport`）、
+  `queues[]`/`ifaces[].queue` 的 `raw` 语义错误（未知键、越界阈值、缺 `rate`）、
+  `kind: tuncake`（本构建未注册）、NAT 0 端口/未指定地址、v4-mapped 等价重复
+  `port_map` bind 都会退出 1，stderr 以 `fwdstack: runtime preflight failed:`
+  列出全部问题且 stdout 为空。CI/部署脚本可以继续把退出码 0 作为本 CLI 构建
+  可装配队列与端口映射的前置条件。
+- **不受影响**：禁用 `R`/禁用 `port_map` 条目、普通 `L` 映射、`-stats-json`
+  投影、默认启动路径的阶段错误（`stage=queue`/`stage=portmap`/`stage=nat`）与
+  数据面 trace 事件名不变；`port_map[].idle_timeout: 0` 仍取固定 5 分钟，不
+  继承 `tcp.idle_timeout`。NAT 规则仍只在启动时构建，修改后需重启。

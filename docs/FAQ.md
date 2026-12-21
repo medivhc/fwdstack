@@ -682,3 +682,31 @@ nexus `RemoteTransport` 被拒绝。
 `dataplane.stop`。`SIGHUP` 不写 `dataplane.signal`；只有真正关机信号才走停止
 路径。重载期间不新增/删除 trace 文件，不涉及数据面热路径，因此没有新增逐包
 基准（`docs/benchmarks.md` §68）。
+
+## 18. P71 补充：NAT 省略 iface 与 `-check-config` 预检排障
+
+**NAT 规则省略 `iface` 后到底匹配哪个接口？**
+P71 起匹配**任意接口**（内部映射为 `nat.AnyInterface = -1`）；此前会被 Go
+map 的空键查找静默绑定到接口索引 0。若同时写了具体接口规则和省略 `iface` 的
+通配规则，具体接口规则优先，其他接口才回退通配规则。显式写出的接口名若不在
+`ifaces` 中，会在启动/构建 NAT 时直接报 `nat.snat[i].iface: unknown interface`
+或 `nat.dnat[i].iface: unknown interface`，不再猜测索引。
+
+**`-check-config` 现在为什么拒绝我的配置，而以前能通过？**
+P71 给 `-check-config` 增加了与运行时一致的预检：
+- 启用 `direction: R` 需要 nexus `RemoteTransport`，本 CLI 构建没有，故预检
+  失败；不需要的 `R` 条目保留 `enabled: false` 即可。
+- `queues[]`/`ifaces[].queue` 会用真实 `fifo`/`shaper`/`fair`/`prio` 工厂
+  解析 `raw`：拼错键名、阈值越界、`shaper`/`fair`/`prio` 缺 `rate` 等会一次
+  性列出；`kind: tuncake` 仍是 stub，会在预检报 `unknown kind: "tuncake"`。
+- `nat.dnat[].dest`/`to` 端口为 0、DNAT `dest`/`to` 或显式 SNAT `to` 写成
+  `0.0.0.0`、`port_map[]` 的 `10.0.0.1:8080` 与
+  `[::ffff:10.0.0.1]:8080` 等价重复，都会在 `config.Validate` 阶段被拒绝。
+预检失败时 stderr 形如 `fwdstack: runtime preflight failed:` 加多条
+`  - ...`，退出码 1；库级 `config.Parse` 仍不拒绝启用 `R`/`tuncake`，供嵌入
+方自行注入传输/工厂。
+
+**改了 `nat.snat[].iface` 后需要重启吗？**
+进程启动时由 `natConfigFromConfig` 构建规则后不再重新加载；要生效需重启
+（配置热重载属于后续工作）。“省略 `iface` 通配”也不是动态匹配所有名称，
+而是匹配所有运行时接口索引。

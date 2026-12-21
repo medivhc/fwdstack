@@ -882,12 +882,29 @@ func natConfigFromConfig(cfg config.Config, idx map[string]int) (nat.Config, err
 		Hairpin:        cfg.NAT.Hairpin,
 		InterfaceAddrs: make(map[int]netip.Addr, len(cfg.Ifaces)),
 	}
+	// An omitted iface is documented as "matches every interface". Map it to
+	// nat.AnyInterface instead of Go's zero-value lookup, which silently bound
+	// the rule to interface index 0.
+	resolveIface := func(field, name string) (int, error) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nat.AnyInterface, nil
+		}
+		if v, ok := idx[name]; ok {
+			return v, nil
+		}
+		return 0, fmt.Errorf("%s: unknown interface %q", field, name)
+	}
 	for i, rule := range cfg.NAT.SNAT {
 		src, err := netip.ParsePrefix(strings.TrimSpace(rule.Source))
 		if err != nil {
 			return nat.Config{}, fmt.Errorf("nat.snat[%d].source %q: %w", i, rule.Source, err)
 		}
-		r := nat.SNATRule{OutIf: idx[rule.Iface], Source: src}
+		outIf, err := resolveIface(fmt.Sprintf("nat.snat[%d].iface", i), rule.Iface)
+		if err != nil {
+			return nat.Config{}, err
+		}
+		r := nat.SNATRule{OutIf: outIf, Source: src}
 		if strings.TrimSpace(rule.To) != "" {
 			to, err := netip.ParseAddr(strings.TrimSpace(rule.To))
 			if err != nil {
@@ -919,8 +936,12 @@ func natConfigFromConfig(cfg config.Config, idx map[string]int) (nat.Config, err
 		if err != nil {
 			return nat.Config{}, fmt.Errorf("nat.dnat[%d].to %q: %w", i, rule.To, err)
 		}
+		inIf, err := resolveIface(fmt.Sprintf("nat.dnat[%d].iface", i), rule.Iface)
+		if err != nil {
+			return nat.Config{}, err
+		}
 		out.DNAT = append(out.DNAT, nat.DNATRule{
-			InIf:    idx[rule.Iface],
+			InIf:    inIf,
 			Proto:   proto,
 			Dest:    dest,
 			To:      to,

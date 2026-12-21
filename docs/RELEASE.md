@@ -481,3 +481,28 @@ target/参数原地更新且不重建 listener）。成功时 stdout 追加
 详见 [CONFIG.md](CONFIG.md) §17、[api-contract.md](api-contract.md) §20、
 [DESIGN.md](DESIGN.md) 附录 L、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §23 与
 [benchmarks.md](benchmarks.md) §68。
+
+## 18. P71 NAT 任意接口通配与运行前预检
+
+P71 修复 P69/P70 验收发现的 P1 配置语义问题并收紧预检：
+
+- `internal/nat` 新增 `AnyInterface = -1` 通配接口哨兵，SNAT/DNAT 规则匹配
+  任意接口；具体接口规则优先于通配规则（各自保持声明顺序）。CLI
+  `natConfigFromConfig` 把省略的 `iface` 映射为 `AnyInterface`，显式但未知
+  的接口名返回字段路径错误，不再静默落到接口 0。
+- `internal/config` 校验新增：DNAT `dest`/`to` 端口不得为 0、DNAT
+  `dest`/`to` 与显式 SNAT `to` 不得为 `0.0.0.0`；`port_map[]` 重复 bind 在
+  `Unmap` 后比较，v4-mapped 与 IPv4 等价地址提前拒绝。
+- `cmd/fwdstack -check-config` 新增 `preflightConfig`：用真实队列工厂预检
+  `queues[]`/`ifaces[].queue` 的 `raw` 语义并聚合错误，拒绝本构建无法运行的
+  启用 `direction: R` 与 `tuncake` 队列；不打开设备、不改变库级
+  `config.Validate` 对嵌入方注入能力的保留。
+- 新增 `internal/nat/wildcard_test.go`、`internal/config/p71_validate_test.go`
+  与 `cmd/fwdstack/p71_preflight_test.go`（含双接口真实 SNAT 转发/回包与
+  `-check-config` 预检矩阵），并同步契约测试助手；未新增独立基准
+  （`docs/benchmarks.md` §69）。
+
+边界：CLI `-R`/nexus `RemoteTransport`、portmap 统计进入 `-stats-json`、
+`port_map.idle_timeout` 文档语义、trace 降级提示与入口文档历史表述不在本轮
+范围。详见 [CONFIG.md](CONFIG.md) §18、[api-contract.md](api-contract.md) §21、
+[DESIGN.md](DESIGN.md) 附录 M、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §24。

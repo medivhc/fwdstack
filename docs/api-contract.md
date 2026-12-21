@@ -452,3 +452,28 @@ CLI：
   stdout 重载行、旧映射不再回 SYN-ACK、不可变字段失败后映射仍存活、SIGTERM
   正常停止与 trace 事件计数）；`internal/platform/reload_signals_test.go` 固定
   `ReloadSignals` 平台差异。
+
+## 21. P71 数据面补充：NAT 通配语义与 `-check-config` 预检契约
+
+- **NAT 规则接口通配**：`nat.SNATRule.OutIf` / `nat.DNATRule.InIf` 可使用
+  新增常量 `nat.AnyInterface`（`-1`）匹配任意接口。CLI 配置中省略
+  `snat[].iface`/`dnat[].iface` 即映射为该哨兵；显式接口名仍解析为配置索引，
+  找不到时启动前返回带字段路径的错误。匹配时具体接口规则优先于通配规则，
+  两组内按声明顺序；不改变 SNAT/DNAT 的其他规则条件、hairpin、端口分配与
+  校验和行为。
+- **配置校验**：`config.Validate` 新增拒绝 DNAT `dest`/`to` 端口 `0`、DNAT
+  `dest`/`to` 与显式 SNAT `to` 为未指定地址 `0.0.0.0`；`port_map[]` 重复
+  `bind` 在 `Unmap` 后比较（v4-mapped IPv6 与等价 IPv4 视为重复）。省略
+  NAT `iface` 仍合法。库级校验继续不拒绝启用 `direction: R` 或 `tuncake`。
+- **CLI `-check-config`**：在字段校验成功后执行运行时形状预检；合法时输出
+  不变的单行 `fwdstack: configuration OK (<path>)`、退出 0。预检失败时 stdout
+  为空，stderr 为 `fwdstack: runtime preflight failed:` 后接
+  `  - ` 分隔的问题列表、退出 1，覆盖：`port_map[]` 形状/重复与启用 `R`
+  （需要 nexus `RemoteTransport`，本构建不提供）、真实队列工厂对 `queues[]`
+  及 `ifaces[].queue` 回退的 `raw` 语义校验（多队列错误聚合），以及
+  `tuncake`（本构建未注册工厂，`unknown kind`）。预检不打开设备、不监听、
+  不改变配置。
+- **默认启动路径**：`runDataplane` 的 `stage=queue`/`stage=portmap`/
+  `stage=nat` 失败边界、trace 事件名、stdout 启动/停止行、`-stats-json`
+  投影与 §16/§17/§18 完全一致；`-print-config` 仍只做 load/normalize/
+  validate 后回显，不运行 `-check-config` 预检。

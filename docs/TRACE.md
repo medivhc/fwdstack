@@ -316,3 +316,19 @@ P70 在既有 root trace 上新增两个事件名，不改变任何既有事件�
   返回错误（由 `config.reload.error.error` 携带汇总文本），不新增 portmap 事件；
   native 栈的既有 `tcp.*` 事件继续按既定规则产生。重载失败的现有映射不关闭，
   修好文件再次 `SIGHUP` 会再产生一次 `config.reload` 或 `config.reload.error`。
+
+## P71 补充：NAT 通配匹配与 `-check-config` 预检的 trace 边界
+
+P71 不新增、不改名任何 trace 事件，也不增加字段。数据面中 `nat.AnyInterface`
+只改变新建流在 `ApplyDNAT`/`ApplySNAT` 时的规则选择，`forward.drop` 仍沿用
+既有 `ct_invalid`/`ttl`/`no_route`/`nat_exhausted`/`malformed`/`ct_limit`
+等原因，SNAT/DNAT 分配与改写仍只通过 `-stats-json` 的 `nat` 段观测。
+
+`-check-config` 的 `preflightConfig` 在 `runDataplane` 之前运行，不创建 Tracer，
+因此预检失败不会产生 `dataplane.start`/`dataplane.start.error` 或 trace 文件；
+它只在 stdout 为空、stderr 输出 `fwdstack: runtime preflight failed:` 列表并
+退出 1。默认启动路径（未带 `-check-config`）仍按既有阶段在 trace 中写
+`dataplane.start.error(stage=queue|portmap|nat, error=...)` 与
+`dataplane.stop(reason=startup_error)`，行为与 P67/P68 相同。NAT 省略 `iface`
+生效后不再出现“规则只在接口 0 命中而其他接口无 NAT 改写”的隐性差异，但 trace
+事件本身不记录规则接口匹配明细。
