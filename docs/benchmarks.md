@@ -5933,3 +5933,116 @@ P68 把 `internal/portmap` 从 stub 落地并接入 CLI `-L` 数据面，但没�
   同机同负载条件下记录样本。
 - 既有基准入口不变：`docs/benchmarks.md` §54（native TCP）、§56/§62（forward
   出口/批量）与 §63（conntrack/NAT44）仍是当前可用的性能参考。
+
+## 66. P65 fair/prio AQM 早丢弃经 `forward.Engine` 的 IPv6 拒绝路径基准（2026-12-20）
+
+> 追加节：接续现有最大节号 §65，不改既有 §1–§65 编号或引用。P65（分支
+> `p65-par-bench`，基于 `origin/main@928e1bf`）只新增契约测试、基准与文档，
+> 不改生产代码。§60 已为 fair/prio 的共享 `drop_threshold` 命中后的
+> `forward.Engine.Ingest` 拒绝路径记录 5 样本（IPv4 64 B，约 816/824 ns/op），
+> §59 为 FIFO `drop_interval` 记录 IPv4 拒绝/采样放行基准，但都没有 IPv6 头
+> 下的同类数字：IPv6 无首部校验和、固定 40 B 头、ECN 走 traffic class 位，
+> 引擎前置路径（`ip.Parse`/校验和分支/统计/路由/TTL 递减）与 IPv4 不同。
+> 本节补 2 项 `internal/forward` 包级 IPv6 基准，只观察“共享阈值已命中、每包
+> 必被 AQM 拒绝”这一条路径的量级；不构成门禁。
+
+### 66.1 方法
+
+| 基准 | 固定口径 |
+|---|---|
+| `BenchmarkForwardFairAQMDropRejectIPv6` | `shaper.RegisterFair` → 注册表构造 `*shaper.Fair`（`Limit=64`、`Pool(65535)`、`rate=1gbit`、`burst=64kb`、`flows=8`、`quantum=1500`、`drop_threshold=1`）挂到 `forward.Engine` 接口 1（`benchSinkDevice`，无真实 I/O 阻塞）；IPv6 拓扑 `2001:db8:1::/64` → `2001:db8:2::/64`。`ResetTimer` 前预填 1 个 51 B IPv6/UDP 包（DSCP 46/ECT(0)）使共享计数命中阈值。计时内每次 `Ingest` 一个新构造的 51 B 池化包（`now=i+1`），断言返回 `VerdictDrop`；覆盖 `ip.Parse`（IPv6 固定 40 B 头，跳过 IPv4 校验和验证）、入站统计、路由查找、TTL 递减、`Fair.Enqueue` 的 `closed`/`nil_buffer`/`queue_full`/`exceeds_burst` 硬检查与共享 `drop_threshold` 判断（位于 flow 查找/创建之前，因此 flow 表恒为 1）、`aqm_drop` 记账与池归还，无设备写。计时后断言 `Packets==1`、`Bytes==51`、`Drops==Reason["aqm_drop"]==b.N`、`ECNMarks==0`、`BacklogPackets==1`、`BacklogBytes==51`、`len(Reason)==1` |
+| `BenchmarkForwardPrioAQMDropRejectIPv6` | 同构造，但为 `shaper.RegisterPrio` → `*shaper.Prio`（`Limit=64`、`rate=1gbit`、`burst=64kb`、`bands=2`、`dscp=46=0`、`default_band=1`、`drop_threshold=1`）。计时内每次 `Ingest` 一个 51 B 池化包并断言 `VerdictDrop`；覆盖同一引擎前置路径加上 `Prio.Enqueue` 的共享 `drop_threshold` 判断（位于 DSCP→band 分类之前，因此 band 计数保持 0/1 不被扰动）与 `aqm_drop` 记账。计时后断言与 fair 项相同 |
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForward(Fair|Prio)AQMDropRejectIPv6$' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集在共享开发机（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19）上进行，基准与
+重负载测试分开执行；本节记录 1 轮 × 5 样本。B/op 与 allocs/op 在 5 个样本内
+完全一致（176/4），与 §56/§59/§60 同一观测口径。
+
+### 66.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkForwardFairAQMDropRejectIPv6` | **891.2 ns/op** | 875.1–923.7 | 176 | 4 |
+| `BenchmarkForwardPrioAQMDropRejectIPv6` | **958.2 ns/op** | 917.8–971.6 | 176 | 4 |
+
+fair 中位数为 **891.2 ns/op**，prio 为 **958.2 ns/op**（高约 7.5%）。与 §60 的
+IPv4 同类（816.1/823.6 ns/op）相比，本节两项都略高，B/op 为 176（§60 为 216）：
+IPv4 项额外包含首部校验和验证并预填 64 B 包，IPv6 项跳过该校验和、模板为 51 B，
+两节的构造与包长都不同，因此两节数字只宜各自纵向比较，不宜直接横比。这些差值
+仅作同机量级记录，不应据此推断生产环境排序。
+
+### 66.3 判读与边界
+
+- 2 项只覆盖 `forward.Engine` 同步（未 `Run`）路径上的 fair/prio IPv6 AQM
+  拒绝；不覆盖 `Run` 的 egress owner 协程、`clock.VirtualClock` 定时器、
+  `stats.Collector` 快照、`forward.drop` trace 内容与 CLI `runDataplane` 设备写/
+  信号退出。这些由 `docs/CONTRACT-MATRIX.md` §8/§10/§14/§21 的契约测试固定。
+- 基准只覆盖“共享阈值已命中、必被拒绝”的路径；不覆盖 per-flow
+  `flow_drop_threshold`、`drop_threshold=0`（关闭 AQM）、阈值等于 `limit`
+  （硬 `queue_full` 优先）、`closed`/`nil_buffer`/`exceeds_burst` 优先级、
+  放行+DRR/严格优先级排空、`DequeueBatch`、IPv6 扩展头/分片或 AQM 与阈值 ECN
+  标记的组合；这些由 `internal/queue/shaper` 包级测试、`internal/contracts`
+  的 P65 契约与 `docs/CONTRACT-MATRIX.md` §8/§10/§14/§21 覆盖。
+- 计时内包含池取/归还与 51 B 拷贝，但不包含真实设备 I/O、CLI 进程启动或跨核
+  竞争；跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
+  `GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。
+
+### 66.4 rebase 到 `origin/main@35bf5f7` 后的复验（2026-12-21）
+
+> 追加小节：不改 §66.1–§66.3 与既有 §1–§65。rebase 后重跑同一命令，仅记录
+> 真实观测值。
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForward(Fair|Prio)AQMDropRejectIPv6$' -benchmem -benchtime=1s -count=5
+```
+
+本轮与 §66.1 同为 Intel i7-12700、绑定 CPU 19 及同一命令，但为共享开发机
+高负载环境，因此绝对 ns/op 只作量级记录，不可与 §66.2 直接比较；B/op 与
+allocs/op 仍是唯一可跨机比较的量：
+
+| 基准 | 本轮中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkForwardFairAQMDropRejectIPv6` | 881.3 ns/op | 864.8–903.2 | 176 | 4 |
+| `BenchmarkForwardPrioAQMDropRejectIPv6` | 869.8 ns/op | 855.3–880.3 | 176 | 4 |
+
+结论：B/op 与 allocs/op 与 §66.2 完全一致（176/4），说明 rebase 到含 P63
+§15/§16、P66 §17、P67 §18 与 benchmarks §61/§62/§63 的 main 后没有改变 IPv6 AQM 拒绝路径的分配行为；
+两项基准内建断言（`Packets=1`、`Bytes=51`、`Drops=Reason["aqm_drop"]=b.N`、
+`ECNMarks=0`、`BacklogPackets=1`、`BacklogBytes=51`、仅 `aqm_drop` 一类原因）
+在本轮全部通过。
+
+### 66.5 rebase 到 `origin/main@928e1bf` 后的复验与并入 per-flow 基准（2026-12-21）
+
+> 追加小节：不改 §66.1–§66.4 与既有 §1–§65。rebase 后并入原
+> `origin/p65-par-contract` 的 `BenchmarkForwardFairFlowAQMDropReject`（fair per-flow 阈值
+> IPv4 64 B 路径），并重跑三项同口径命令，仅记录真实观测值。
+
+```sh
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForward(FairFlowAQMDropReject|FairAQMDropRejectIPv6|PrioAQMDropRejectIPv6)$' \
+  -benchmem -benchtime=1s -count=5
+```
+
+采集时共享开发机 `load average` 约 28.91（Intel i7-12700，`GOMAXPROCS=1`、绑定 CPU 19），
+均为 1 轮 × 5 样本 PASS：
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkForwardFairFlowAQMDropReject` | **894.4 ns/op** | 862.2–995.3 | 216 | 4 |
+| `BenchmarkForwardFairAQMDropRejectIPv6` | **945.9 ns/op** | 899.2–1113 | 176 | 4 |
+| `BenchmarkForwardPrioAQMDropRejectIPv6` | **1005 ns/op** | 929.1–1275 | 176 | 4 |
+
+三项 5 样本内 B/op 与 allocs/op 分别稳定为 216/4（per-flow IPv4）与 176/4（IPv6 两项），
+与既有 §60/§66.2 的分配数同口径；高负载下绝对 ns/op 仅作量级记录。三个基准计时后的
+`Packets=1`、`Drops=Reason["aqm_drop"]=b.N`、`ECNMarks=0`、`BacklogPackets=1`、仅
+`aqm_drop` 一类原因及 IPv6 两项 `BacklogBytes=51` 断言全部成立。
+
+> 再 rebase 到 `origin/main@8731f96`（main 已含 P68 §20 / benchmarks §65）后，本节编号顺延为
+> §66、小节顺延为 §66.1–§66.5，既有观测值与口径保持不变；`go build ./...`、`go vet ./...`、
+> `go test ./... -count=1` 全绿。

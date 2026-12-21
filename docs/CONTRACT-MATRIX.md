@@ -2016,6 +2016,35 @@ CLI 数据面契约全部 PASS；2 项 IPv6 fair AQM 拒绝路径基准 5 样本
 | `TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs`（`internal/contracts/runtime_adapters_contract_test.go`） | portmap 断言更新为真实 `portmap.NewManager`（无栈/无 transport 时 `Apply` 返回 `ErrMissingDependency` 且 `Status.LastError` 非空、空 spec `Apply` 成功、`Stats` 可读、`Close` 幂等、`Close` 后 `Apply` 返回 `ErrClosed`）；测试名与 gVisor/TCPTracker 仍为显式 stub 的断言保持不变 |
 | 文档与边界 | `docs/CONFIG.md` §15、`docs/api-contract.md` §18、`docs/DESIGN.md` 附录 J、`docs/FAQ.md` §15、`docs/DEPLOYMENT.md` §15、`docs/RELEASE.md` §15、`docs/TRACE.md` P68、`docs/PRODUCT-GAPS.md` §8、`docs/benchmarks.md` §65、CHANGELOG、README、`docs/README.md` 与 examples 注释只追加 P68 小节；既有 §1–§19 与旧 stub 历史描述保留。本轮不改 `internal/config` 校验/默认值、`internal/tcpterm`、`internal/forward`、`internal/queue` 或 `tunio` 后端；未新增独立基准，不把既有基准数字改标为 P68 |
 
+## 21. P65 续记：fair/prio AQM 早丢弃的 IPv6 跨包/CLI/SendUDP 契约、AQM×ECN 组合与 forward IPv6 拒绝基准（2026-12-20）
+
+> 追加节：不改既有 §1–§20 与既有 §3.x 编号；§13–§19 的 P63/P64/P66/P67 与 §20 的 P68 记录保留不变。分支
+> `p65-par-bench`，基于 `origin/main@928e1bf`（已含 P63 §15/§16、P66 §17、P67 §18/§19 与 benchmarks §61/§62/§63/§64）；
+> 只新增契约测试、`internal/forward` 包级基准与文档，不改生产代码。核对既有
+> 覆盖后仍有以下缺口：§14 只把 fair/prio 的阈值 **ECN 标记** 扩到 IPv6，AQM
+> **早丢弃** 的 IPv6 路径只在 `internal/queue/shaper` 包级（§8/§10）与
+> `shaper` 单 kind 的 `forward.Engine.Run`（§10 的 P61 续记）验证过，fair/prio
+> 的 IPv6 AQM 拒绝经 `config.Parse` → `queue.Registry` → `forward.Engine` 与
+> CLI `runDataplane` 都没有契约；P61 的 `SendUDP` AQM/hard-limit 区分只在
+> `shaper`+IPv4 上固定（`internal/forward/p61_aqm_direct_test.go`），fair/prio 与
+> IPv6 的本地生成路径未覆盖；AQM 早丢弃与阈值 ECN 标记 **同时开启** 时“被拒包
+> 不标记、放行包按剩余计数标记”的组合只在 `shaper`+IPv6（§10 P61 续记）与
+> `fifo`（§11/§12）上验证，fair 的共享/per-flow 双阈值与 prio 的严格优先级
+> 下都没有组合契约；`docs/benchmarks.md` 也没有 fair/prio 的 IPv6 AQM 拒绝
+> 数字（§60 只有 IPv4）。本轮补齐上述缺口，并把 2 项 forward IPv6 基准追加为
+> `docs/benchmarks.md` §66（接续 main 现有最大 §65，不改既有编号）。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestContractFairAQMThresholdIPv6ForwardRunAndStats`（`internal/contracts/p65_aqm_ipv6_contract_test.go`） | `config.Parse` IPv6 双接口/双路由 + `queues[1]`（`kind=fair`、`limit=6`、`rate=800`、`burst=53b`、`flows=2`、`quantum=51`、`flow_limit=4`、`drop_threshold=3`、`flow_drop_threshold=2`）→ `shaper.RegisterFair` 注册表构造 `*shaper.Fair` 且实现 `BatchDequeuer` → `forward.New`/`Ingest`/`Run` + `clock.VirtualClock(1_000)` + `stats.Collector`：即时 51 B IPv6/UDP a01 在空队列立即写出；A 流 a02/a03 依次入队到 per-flow count 2，a04 被 `flow_drop_threshold=2` 拒绝（共享计数仍 2）；B 流 b01 把共享计数填到 3，b02 被共享 `drop_threshold=3` 拒绝（非 `flow_full`/`flow_table_full`）；4 包按 DRR 在精确 490/510/510 ms 写成 a01/a02/b01/a03，每包 51 B、hop limit 63、IPv6 地址/DSCP 0/ECN 0/UDP 伪首部校验和/payload 均保持；queue/collector/engine 三层快照运行前 4 包/204 B/2 drop/0 mark/3 backlog，运行后 4 包/204 B/2 drop/0 mark/0 backlog，仅 `aqm_drop` 一类原因，`Close` 后池 0 |
+| `TestContractPrioAQMThresholdIPv6ForwardRunAndStats` | `config.Parse` IPv6 + `queues[1]`（`kind=prio`、`limit=4`、`rate=800`、`burst=53b`、`bands=2`、`dscp=46=0`、`default_band=1`、`drop_threshold=2`）→ `shaper.RegisterPrio` → `forward.Run`：即时 h01(DSCP46) 写出；l01/h02 把共享计数填到 2，h03(DSCP46) 与 l02 均被共享 `drop_threshold=2` 拒绝（高优先级不豁免）；3 包按严格优先级在精确 490/510 ms 写成 h01/h02/l01，DSCP 46/46/0、ECN 0 保持；三层快照 3 包/153 B/2 drop/0 mark/0 backlog，仅 `aqm_drop`，`Close` 后池 0 |
+| `TestContractFairAQMECNInterplayIPv6ForwardRunAndStats`（`internal/contracts/p65_aqm_ecn_interplay_ipv6_contract_test.go`） | `kind=fair`、`limit=8`、`rate=800`、`burst=53b`、`flows=2`、`quantum=51`、`drop_threshold=4`、`ecn_threshold=3`、`flow_ecn_threshold=2` 同时开启：即时 i01(DSCP46/ECT(0)) 在计数 1 低于全部阈值保持 ECT(0)；A 流 a01/a02/a03 与 B 流 b01 把共享计数填到 4，a04 被共享 `drop_threshold=4` 拒绝且**不被标记、不计入 ECNMarks**；4 包按 DRR 在精确 490/510/510/510 ms 写成 a01/b01/a02/a03，计数依次 4/3/2/1，a01 与 b01 由共享 `ecn_threshold=3` 标 CE、a02 在共享计数已降到 2 时仅由 per-flow `flow_ecn_threshold=2` 标 CE、a03 为 Not-ECT 保持 0；三层快照运行前 5 包/255 B/1 drop/0 mark/4 backlog，运行后 5 包/255 B/1 drop/3 mark/0 backlog，`Close` 后池 0 |
+| `TestContractPrioAQMECNInterplayIPv6ForwardRunAndStats` | `kind=prio`、`limit=6`、`rate=800`、`burst=53b`、`bands=2`、`dscp=46=0`、`default_band=1`、`drop_threshold=3`、`ecn_threshold=2` 同时开启：即时 i01(高 band/ECT(0)) 在计数 1 保持 ECT(0)；l01(低)/h01(高)/l02(低) 把共享计数填到 3，h02(高/ECT(1)) 与 l03(低/ECT(1)) 均被共享 `drop_threshold=3` 拒绝且不标记；3 包按严格优先级在精确 490/510/510 ms 写成 h01/l01/l02，计数 3/2/1，h01 与 l01 由 `ecn_threshold=2` 标 CE、l02 为 Not-ECT 保持 0；三层快照 4 包/204 B/2 drop/2 mark/0 backlog，`Close` 后池 0 |
+| `TestP65ForwardSendUDPFairAQMDropIPv6` / `TestP65ForwardSendUDPPrioAQMDropIPv6`（`internal/forward/p65_sendudp_aqm_test.go`） | 本地生成路径的 fair/prio IPv6 对照：IPv6 拓扑 `2001:db8:1::/64`→`2001:db8:2::/64`，`NewFair`/`NewPrio`（`limit=4`、`rate=100gbit`、`burst=1mb`、`drop_threshold=1`，prio 另加 `bands=2`/`dscp=46=0`/`default_band=1`）挂到接口 1，预填 1 个 51 B 池化包命中共享阈值；`SendUDP` 返回 `ErrAQMDropped` 且**不是** `ErrEgressFull`，tun1 写 0 次，队列快照 1 包/51 B/1 drop/1 backlog/仅 `aqm_drop`，collector 与 engine 的全局/接口 1 丢弃各 1，`trace` 恰好 1 条 `forward.drop(reason=aqm, ifindex=1, bytes=51)`；prio 项同时证明共享阈值判断位于 DSCP→band 分类之前（DSCP 46 高 band 也被拒） |
+| `TestContractDataplaneFairAQMThresholdIPv6`（`cmd/fwdstack/p65_aqm_ipv6_contract_test.go`） | CLI `runDataplane` + 双 `scriptedDevice`：tun1 挂载 `kind=fair`/`limit=6`/`rate=800`/`burst=53b`/`flows=2`/`quantum=51`/`flow_limit=4`/`drop_threshold=3`/`flow_drop_threshold=2`，trace 写 `queue.attach(iface=tun1,ifindex=1,kind=fair,limit=6)` 且 stdout 含 `queues=1`；6 包 a01/a02/a03/a04/b01/b02 中 a04 与 b02 被拒，4 包按 DRR 写出且首延迟 >=300 ms（真实 800 bit/s 重填），每包 51 B、hop limit 63、IPv6 地址/DSCP 0/ECN 0、UDP 伪首部校验和与 payload 保持；`forward.drop` 恰好 2 条且均 `reason=aqm`/`ifindex=1`/`bytes=51`；tun0 无写、无多余写；SIGTERM 退出 0、stderr 空、两设备关闭 |
+| `TestContractDataplanePrioAQMThresholdIPv6` | 同文件：tun1 挂载 `kind=prio`/`limit=4`/`bands=2`/`dscp=46=0`/`default_band=1`/`drop_threshold=2`；5 包 h01/l01/h02/h03/l02 中 h03 与 l02 被拒，3 包按严格优先级写成 h01/h02/l01，DSCP 46/46/0、ECN 0 保持，首延迟 >=300 ms，`queue.attach(kind=prio,limit=4)`，`forward.drop` 恰好 2 条 `reason=aqm`/`bytes=51`，退出 0、设备关闭 |
+| `BenchmarkForwardFairAQMDropRejectIPv6` / `BenchmarkForwardPrioAQMDropRejectIPv6`（`internal/forward/p65_aqm_ipv6_bench_test.go`） | 新增 2 项 `internal/forward` 包级 IPv6 基准（`Limit=64`、`Pool(65535)`、51 B IPv6/UDP 模板；1 轮 × 5 样本，`GOMAXPROCS=1 taskset -c 19 -benchtime=1s -count=5`）：fair 共享阈值 `drop_threshold=1` 预填 1 包后每次 `Ingest` 断言 `VerdictDrop`，中位 **891.2 ns/op**（875.1–923.7，176 B/op、4 allocs/op）；prio `bands=2`/`dscp=46=0`/`default_band=1` 同口径，中位 **958.2 ns/op**（917.8–971.6，176 B/op、4 allocs/op）；两项计时后均断言 `Packets=1`、`Bytes=51`、`Drops=Reason["aqm_drop"]=b.N`、`ECNMarks=0`、`BacklogPackets=1`、`BacklogBytes=51`、仅 `aqm_drop` 一类原因；方法与边界见 `docs/benchmarks.md` §66 |
+
 复验命令：
 
 ```sh
@@ -2025,6 +2054,14 @@ go vet ./...
 go test -race ./internal/portmap -count=1
 go test ./internal/contracts -run '^TestContractConfigTCPAndPortMapAdaptersStayExplicitStubs$' -count=1 -v
 go test ./cmd/fwdstack -run '^TestRunDataplaneLocalPortMap|^TestRunDataplaneRemotePortMap|^TestPortMapSpecsFromConfig|^TestRunDataplaneInvalidPortMap|^TestRunDataplaneDisabledRemotePortMap' -count=1 -v
+
+go test ./internal/contracts -run '^TestContract(Fair|Prio)AQMThresholdIPv6|^TestContract(Fair|Prio)AQMECNInterplayIPv6' -count=1 -v
+go test ./internal/forward -run '^TestP65ForwardSendUDP(Fair|Prio)AQMDropIPv6$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestContractDataplane(Fair|Prio)AQMThresholdIPv6$' -count=1 -v
+GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
+  -bench '^BenchmarkForward(Fair|Prio)AQMDropRejectIPv6$' -benchmem -benchtime=1s -count=5
+go test -race ./internal/contracts ./internal/forward ./internal/queue/fifo ./internal/queue/shaper -count=1
+go test -race ./cmd/fwdstack -run '^TestContractDataplane(Fair|Prio)AQMThresholdIPv6$' -count=1 -v
 go test ./... -count=1 -p 1
 git diff --check
 ```
@@ -2036,3 +2073,50 @@ git diff --check
 （`docs/benchmarks.md` §65），不改既有队列/TCP 栈实现或配置校验；CLI `-R`
 需要未来 nexus `RemoteTransport`，portmap 自身 `Status`/`Stats` 尚未进入
 `-stats-json`。
+
+结果：新增 2 项 IPv6 AQM 跨包契约（fair/prio 经 `forward.Engine.Run`）、2 项
+AQM×ECN 组合契约（fair 双阈值与 prio 严格优先级）、2 项 `SendUDP` 本地生成
+IPv6 AQM 拒绝契约与 2 项 CLI IPv6 AQM 数据面契约全部 PASS；2 项 forward IPv6
+AQM 基准 1 轮 × 5 样本 PASS（fair 中位 891.2 ns/op、范围 875.1–923.7；
+prio 中位 958.2 ns/op、范围 917.8–971.6，仅作同机量级记录），B/op 与
+allocs/op 在 5 个样本内稳定为 176/4；`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、
+`go test ./... -count=1 -p 1` 与 `git diff --check` 全绿。`-race` 方面，
+`internal/contracts`/`internal/forward`/`internal/queue/fifo`/`internal/queue/shaper`
+四个包与本节新增的 2 项 CLI IPv6 AQM 测试（`-run` 定向）均通过，
+`go test -race ./cmd/fwdstack`（整包）在本分支最终状态同样通过。
+过程中曾观察到两类**非确定性**失败并已分别定位：（1）P60 遗留的
+`cmd/fwdstack/aqm_contract_test.go` 中 `startAQMDataplane` 的守护协程写
+`bytes.Buffer`、`waitWrite` 在测试协程同时 `String()` 读取，在超时/失败路径
+上会报数据竞争；（2）本文件同类的 `stdout`/`stderr` 读取。本文件已改用
+互斥锁保护的 `p65SyncBuffer`（`Write`/`String`/`Len`/`Contains` 全部加锁），
+定向 `-race` 与整包 `-race` 均无报告；遗留夹具
+`cmd/fwdstack/aqm_contract_test.go` 本轮未修改（其失败仅在负载高时的超时
+路径触发，整包重跑通过），如需彻底消除应另开一轮改用同样加锁缓冲。本轮不改
+`internal/queue/fifo`、`internal/queue/shaper`、`internal/forward`、
+`internal/config` 生产代码；`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor
+adapter 仍为 stub。
+
+### 21.1 并入 `origin/p65-par-contract` 的缺失覆盖（2026-12-21）
+
+并入自 `origin/p65-par-contract` 的缺失覆盖（原对比基于 `origin/main@928e1bf`；本轮 rebase 到
+`origin/main@8731f96` 后复验通过）：其主线与本支高度重叠，但仍有本支缺失的可执行覆盖，
+已按“保留双方全部代码/测试”并入本支：
+
+- CLI 数据面：`cmd/fwdstack/p65_aqm_ipv6_marking_contract_test.go` 新增
+  `TestContractDataplaneFairAQMThresholdIPv6Marking` 与
+  `TestContractDataplanePrioAQMThresholdIPv6Marking`，固定 6 包/5 包场景下空队列即时包与
+  DSCP/ECN（ECT(0)/ECT(1)）原样保留、DRR/严格优先级写出顺序、`queue.attach`、2 条
+  `forward.drop(reason=aqm,bytes=51)`、tun0 零写与 SIGTERM 干净退出；并向 `tun0.readCh`
+  投递加超时保护。
+- 跨包契约：`internal/contracts/p65_no_marking_ipv6_contract_test.go` 新增
+  `TestContractFairAQMThresholdIPv6NoMarkingForwardRunAndStats` 与
+  `TestContractPrioAQMThresholdIPv6NoMarkingForwardRunAndStats`，在未配置 ECN 阈值时校验
+  即时包与放行包的 DSCP/ECN（含 ECT(1)）不被改写、精确 490/510 ms 虚拟时钟排空与三层快照。
+- 包级基准：`internal/forward/p65_perflow_aqm_bench_test.go` 新增
+  `BenchmarkForwardFairFlowAQMDropReject`，补齐 fair `flow_drop_threshold` per-flow 拒绝路径
+  的 IPv4 64 B 基准（与共享阈值基准及 IPv6 基准并列）。
+
+合计 12 项契约测试（原有 8 项 + 并入 4 项）与 3 项 forward 基准（原有 2 项 + 并入 1 项）；
+上述用例与基准内建断言均已在最新 main 基线上实测通过，编号仍沿用本文件 §21 与
+`docs/benchmarks.md` §66；rebase 到 `origin/main@8731f96` 后 `go build ./...`、`go vet ./...`
+与 `go test ./... -count=1` 全绿。

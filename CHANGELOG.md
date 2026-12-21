@@ -79,6 +79,32 @@ versioning; dates are UTC.
   DEPLOYMENT §13、RELEASE §13、TRACE P66。未新增依赖，docs 仅追加不重写
   既有编号。
 
+- P65 fair/prio AQM 早丢弃的 IPv6 契约与基准：沿 P60/P64 继续，把
+  `fair`/`prio` 的共享 `drop_threshold`（fair 另含 `flow_drop_threshold`）从
+  IPv4 扩到 IPv6 的可执行契约，并固定 AQM 与阈值 ECN 同时开启时的组合语义。
+  新增 `internal/contracts/p65_aqm_ipv6_contract_test.go`（fair 双阈值与 prio
+  严格优先级经 `config.Parse` → `queue.Registry` → `forward.Engine.Run` +
+  `clock.VirtualClock` + `stats.Collector` 的 IPv6 早丢弃、DRR/严格优先级
+  排空与三层快照一致）、`internal/contracts/p65_aqm_ecn_interplay_ipv6_contract_test.go`
+  （`drop_threshold` 与 `ecn_threshold`/`flow_ecn_threshold` 同开：被拒包不
+  标记不计 `ECNMarks`、放行包按剩余计数标记）、
+  `internal/forward/p65_sendudp_aqm_test.go`（本地生成 `SendUDP` 在 fair/prio
+  IPv6 上返回 `ErrAQMDropped` 而非 `ErrEgressFull`，队列/collector/engine
+  丢弃各 1、tun1 零写、trace 恰一条 `forward.drop(reason=aqm, bytes=51)`）与
+  `cmd/fwdstack/p65_aqm_ipv6_contract_test.go`（CLI `runDataplane` 真实
+  token 重填下的 fair/prio IPv6 早丢弃、DRR/严格优先级写出顺序、
+  `queue.attach` 与 2 条 `forward.drop`、SIGTERM 干净退出）。新增 2 项
+  `internal/forward` 包级 IPv6 基准 `BenchmarkForwardFairAQMDropRejectIPv6` /
+  `BenchmarkForwardPrioAQMDropRejectIPv6`（1 轮 × 5 样本，中位 891.2 /
+  958.2 ns/op，176 B/op、4 allocs/op）。同步 CONTRACT-MATRIX（追加 §21 P65
+  续记）与 benchmarks（§66）。未改生产代码、未新增依赖，docs 仅追加不重写
+  既有编号。并并入原 `p65-par-contract` 的 fair per-flow AQM 基准、CLI/跨包无标记 DSCP/ECN
+  保留契约（4 项契约测试 + 1 项包级基准）。（本节原记 CONTRACT-MATRIX §15 / benchmarks §61；rebase 到
+  `origin/main@928e1bf` 后 main 已含 P63 §15/§16、P66 §17、P67 §18/§19 与
+  benchmarks §61/§62/§63/§64，顺延为 §20/§65；再 rebase 到
+  `origin/main@8731f96` 后 main 已含 P68 §20 与 benchmarks §65，顺延为
+  §21/§66。）
+
 - P61 FIFO 阈值 ECN/AQM：`internal/queue/fifo` 的 `fifo` 队列支持可选 raw
   `ecn_threshold` 与 `drop_threshold`（整数 `0..limit`、默认 0 关闭），并将
   ECN 改写逻辑提取为共享 `queue.MarkECN`（`shaper` 的 `markECN` 委托同一
