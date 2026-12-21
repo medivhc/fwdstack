@@ -211,3 +211,14 @@ hostpath 并纳入停止清理；`-stats-json` 的 `tcpterm` 段随之反映真�
 见 [CONFIG.md](CONFIG.md) §15、[api-contract.md](api-contract.md) §18、
 [DESIGN.md](DESIGN.md) 附录 J、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §20、
 [benchmarks.md](benchmarks.md) §65。
+
+## 15. P69 增补：产品验收走查（并行线，编号接 main §14）
+
+P69 产品验收并行线基于 `origin/main@928e1bf` 完成 CLI/配置/转发/AQM/IPv6
+全链路走查，报告见 [acceptance/p69-par-acceptance.md](acceptance/p69-par-acceptance.md)。
+实测 `go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿，示例配置
+校验与真实 TUN 生命周期/队列挂载/`-stats-json` 正常；走查记录 **1 项 P1、5 项
+P2、1 项 P3**（无 P0），重点为省略可选 NAT `iface` 时静默绑定接口索引 0、
+DNAT 0 端口与队列 `raw` 预检漏报、`tcp`/`log_level` 字段未被 CLI 数据面消费、
+入口文档主体仍称 conntrack/NAT 为 stub、trace 持久化降级静默以及无 `ifaces`
+时接口引用校验跳过。验收执行命令、复现配置与分级建议均见报告正文。
