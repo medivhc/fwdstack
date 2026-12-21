@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -30,6 +31,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/forward"
 	"github.com/medivhc/fwdstack/internal/hostpath"
 	"github.com/medivhc/fwdstack/internal/icmp"
+	"github.com/medivhc/fwdstack/internal/livestats"
 	"github.com/medivhc/fwdstack/internal/nat"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
@@ -67,6 +69,13 @@ type daemonOptions struct {
 	// stdout just before the stop line. It is the machine-readable counterpart
 	// of the human start/stop lines.
 	StatsJSON bool
+	// ListenMetrics, when non-nil, replaces net.Listen for the resident
+	// metrics endpoint. Tests use it to bind an ephemeral loopback port.
+	ListenMetrics func(addr string) (net.Listener, error)
+	// OnMetricsAddr, when non-nil, is called synchronously with the bound
+	// metrics address once the listener is open, before the serve goroutine
+	// starts. It lets callers discover an ephemeral port without racing.
+	OnMetricsAddr func(net.Addr)
 }
 
 type daemonUDPTx struct {
@@ -191,6 +200,10 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		echoWG        sync.WaitGroup
 		createdQueues []queue.Discipline
 		queuedIfaces  = make(map[int]mountedQueue)
+		metricsSrv    *http.Server
+		metricsLn     net.Listener
+		metricsWG     sync.WaitGroup
+		metricsAddr   string
 	)
 	// One collector aggregates interface counters, queue snapshots and (when
 	// configured) conntrack/NAT/tcpterm. It is created before the engine so a
@@ -203,6 +216,19 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		*opts.Stats = collector
 	}
 	stop := func(reason string, level trace.Level) int {
+		// Stop accepting live scrapes first so teardown never races a scrape
+		// against a half-closed collector. Close is immediate and idempotent;
+		// the serve goroutine treats ErrServerClosed/net.ErrClosed as normal.
+		if metricsSrv != nil {
+			_ = metricsSrv.Close()
+			if metricsLn != nil {
+				_ = metricsLn.Close()
+			}
+			metricsWG.Wait()
+			emit(trace.LevelInfo, "metrics.stop",
+				trace.Str("addr", metricsAddr),
+			)
+		}
 		// Close devices first: a blocking TUN read only returns when the
 		// device is closed, which lets the engine's readers retire before
 		// Engine.Close waits for its goroutines and drains egress.
@@ -260,6 +286,43 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		printError(stderr, err)
 		stop("startup_error", trace.LevelWarn)
 		return 1
+	}
+
+	// Start the resident observation endpoint before touching host links so a
+	// bind error (for example a port already in use) fails startup cleanly at
+	// stage=metrics without opening any device. The handler reads the same
+	// collector the engine will write to.
+	if cfg.Metrics.Enabled {
+		listen := opts.ListenMetrics
+		if listen == nil {
+			listen = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
+		}
+		ln, lerr := listen(strings.TrimSpace(cfg.Metrics.Listen))
+		if lerr != nil {
+			return fail("metrics", fmt.Errorf("listen metrics %s: %w", cfg.Metrics.Listen, lerr))
+		}
+		metricsLn = ln
+		metricsAddr = ln.Addr().String()
+		if opts.OnMetricsAddr != nil {
+			opts.OnMetricsAddr(ln.Addr())
+		}
+		metricsSrv = &http.Server{
+			Handler:           livestats.NewHandler(collector),
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		emit(trace.LevelInfo, "metrics.start",
+			trace.Str("addr", metricsAddr),
+			trace.Str("endpoints", livestats.PathMetrics+","+livestats.PathFwdStats),
+		)
+		metricsWG.Add(1)
+		go func(srv *http.Server, ln net.Listener) {
+			defer metricsWG.Done()
+			serr := srv.Serve(ln)
+			if serr != nil && !errors.Is(serr, http.ErrServerClosed) && !errors.Is(serr, net.ErrClosed) {
+				emit(trace.LevelError, "metrics.serve.error", trace.Str("error", serr.Error()))
+			}
+		}(metricsSrv, ln)
 	}
 
 	// Install configured routes through the existing route-table tracer so the
@@ -521,8 +584,15 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	runErr := make(chan error, 1)
 	go func() { runErr <- engine.Run(ctx) }()
 
-	fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s, forwarding=%s)\n",
-		os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, forwardingMode)
+	if metricsAddr != "" {
+		fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s, metrics=%s, forwarding=%s)\n",
+			os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, metricsAddr, forwardingMode)
+	} else {
+		// Keep the P66 start line byte-for-byte unchanged when the resident
+		// endpoint is disabled so existing log parsers are unaffected.
+		fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s, forwarding=%s)\n",
+			os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, forwardingMode)
+	}
 
 	signalCh := opts.Signals
 	if signalCh == nil {

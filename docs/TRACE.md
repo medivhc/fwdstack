@@ -264,3 +264,34 @@ P68 不新增或改名任何 trace 事件，也不改变既有字段。启用
 `tcpterm` 段来自 native 栈真实计数；portmap 自身的 `Status`/`Stats` 不在该
 JSON 中。已知 `-L` 流的 TCP 报文经既有 `hostpath` → `tcpterm.Inject` 路径，
 致命注入错误/丢包沿用既有 `forward.drop` 与 native 统计，不新增事件名。
+
+## P69 补充：常驻观测端点的生命周期 trace 边界
+
+P69 不新增 `forward.drop` 原因，也不改变任何既有 trace 事件名或字段。启用
+`metrics.enabled: true` 时新增 3 个生命周期事件，均由 daemon 根 span 发出：
+
+- `metrics.start`（info）：在 `dataplane.start` 之后、`route.add`/`iface.open`
+  之前发出，字段 `addr`（实际绑定地址，如 `127.0.0.1:9100`）与
+  `endpoints`（固定 `/metrics,/debug/fwdstats`）。
+- `metrics.stop`（info）：在停止阶段最先发出（早于 `iface.close`/引擎与队列
+  关闭/`dataplane.stop`），字段 `addr` 与启动时一致。
+- `metrics.serve.error`（error）：仅当 `http.Server.Serve` 返回
+  `ErrServerClosed`/`net.ErrClosed` 之外的错误时发出，字段 `error`；正常关闭
+  不产生该事件。
+
+顺序：
+
+- 成功启动并收到信号：`dataplane.start` → `metrics.start` → `route.add`/
+  `iface.open`/`queue.attach` → `dataplane.signal` → `metrics.stop` →
+  `iface.close` → `dataplane.stop` → `trace.stop`。
+- 指标绑定失败：`dataplane.start` → `dataplane.start.error(stage="metrics")` →
+  `dataplane.stop(reason="startup_error")` → `trace.stop`；没有
+  `metrics.start`/`metrics.stop`/`iface.open`，stderr 为
+  `fwdstack: listen metrics <addr>: ...`。
+- `metrics.enabled: false`（默认）时上述事件都不出现，trace 与 P68 一致。
+
+HTTP 抓取本身不写 trace：`GET/HEAD /debug/fwdstats` 与 `/metrics` 只读取
+`stats.Collector` 快照，不产生每请求事件、不改变 `forward.drop` 计数。JSON
+响应与 `-stats-json` 同形（`docs/api-contract.md` §16/§19）；Prometheus 文本
+由同一快照投影，延迟/运行时长单位为秒。`-stats-json` 仍在 `dataplane.stop`
+之前向 stdout 输出一行，二者可同时使用。

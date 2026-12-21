@@ -15,6 +15,13 @@ log_level: info
 trace: true
 trace_path: ./out/trace.ndjson
 
+# Resident live observation HTTP endpoint (disabled by default). When enabled,
+# the daemon serves GET /metrics (Prometheus text) and GET /debug/fwdstats
+# (the same stable JSON Report as -stats-json) while the data plane runs.
+metrics:
+  enabled: false
+  listen: 127.0.0.1:9100
+
 ifaces:
   - name: tun0
     mtu: 1500

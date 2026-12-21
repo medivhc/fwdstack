@@ -75,6 +75,7 @@ func (c Config) Validate() error {
 	if strings.ContainsRune(c.TracePath, '\x00') {
 		problem("trace_path: must not contain NUL")
 	}
+	validateListenAddr(problem, "metrics.listen", c.Metrics.Listen)
 
 	ifaceNames := make(map[string]int, len(c.Ifaces))
 	for i, iface := range c.Ifaces {
@@ -323,6 +324,34 @@ func (c Config) Validate() error {
 		return &ValidationError{Problems: problems}
 	}
 	return nil
+}
+
+// validateListenAddr checks a host:port TCP listen address. The host may be
+// empty (all interfaces) or a name/IP literal; the port must be in 1..65535.
+func validateListenAddr(problem func(string, ...any), field, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		problem("%s: must not be empty", field)
+		return
+	}
+	if strings.ContainsRune(raw, '\x00') {
+		problem("%s: must not contain NUL", field)
+		return
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		problem("%s: invalid listen address %q: %v", field, raw, err)
+		return
+	}
+	if strings.IndexFunc(host, unicode.IsSpace) >= 0 {
+		problem("%s: host %q contains whitespace", field, host)
+	} else if len(host) > 253 {
+		problem("%s: host is longer than 253 bytes", field)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		problem("%s: invalid port %q (want 1..65535)", field, port)
+	}
 }
 
 func checkIfaceRef(problem func(string, ...any), names map[string]int, field, iface string) {

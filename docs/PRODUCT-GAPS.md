@@ -160,3 +160,30 @@ stub，一次性实现会同时改动多个高风险包，无法在本阶段给�
   `queue/tuncake` 仍是 stub。
 - 没有针对 `-L` relay 吞吐/延迟的独立基准；新路径复用已有 native TCP 栈、
   hostpath 与 forward 出口路径，其基线仍以既有 native/forward/§63 记录为准。
+
+## 9. P69 回填：常驻运行时观测端点状态（2026-12-21）
+
+§2 矩阵与 §5/§6/§7/§8 记录的“没有运行中指标端点、`-stats-json` 只在退出时输出
+一次”是 P69 之前的状态；本节只追加现状，不改写 §1–§8 的既有结论。
+
+已回填：
+
+- 常驻运行时观测端点：新增 `internal/livestats` 与顶层
+  `metrics.enabled`/`metrics.listen` 配置（默认关闭、`127.0.0.1:9100`）。
+  启用后 CLI `runDataplane` 在安装路由/打开设备前绑定监听，运行期间提供只读
+  `GET /debug/fwdstats`（与 `-stats-json` 同形的 `stats.Report` JSON，每次
+  请求取新快照）与 `GET /metrics`（Prometheus 文本，含全局/接口/队列/
+  conntrack/NAT/tcpterm 计数器与 gauges）；绑定失败在打开设备前以
+  `stage=metrics` 退出 1，停止时先关监听。禁用时行为、启动/停止行不变。
+- 观测数据源已覆盖 P67 的真实 conntrack/NAT44 计数：常驻 JSON/Prometheus
+  与退出时 `-stats-json` 均读取同一个 `stats.Collector`，不再是结构性零值。
+
+仍未回填：
+
+- 没有 `fwdstack stats` 子命令（运行中观测改由上述 HTTP 端点提供）；
+  `metrics:` 端点没有认证/TLS/访问控制，默认仅回环，远程部署需自行加管理网
+  或反向代理限制。
+- 没有日志级别落地（`log_level` 仍只校验/归一化，不控制输出过滤），也没有
+  磁盘满/背压降级策略。
+- `internal/queue/tuncake` 与 `internal/tcpterm/gvisor` adapter 在本支线仍为
+  stub；IPv6 不做 NAT66，NAT 端口块持久化/重启保留与 ALG 仍未实现。

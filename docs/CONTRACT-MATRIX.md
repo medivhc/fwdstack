@@ -2120,3 +2120,51 @@ adapter 仍为 stub。
 上述用例与基准内建断言均已在最新 main 基线上实测通过，编号仍沿用本文件 §21 与
 `docs/benchmarks.md` §66；rebase 到 `origin/main@8731f96` 后 `go build ./...`、`go vet ./...`
 与 `go test ./... -count=1` 全绿。
+
+## 22. P69 续记：常驻 HTTP 观测端点、`metrics` 配置与 Prometheus 投影（2026-12-21）
+
+> 追加节：不改既有 §1–§21 与既有 §3.x 编号。分支 `p69-next`，基于
+> `origin/main@212eb6e`（已含 P68 §20、P67 §18/§19、P66 §17 与 P65 §21）。§17/§18 及
+> `docs/api-contract.md` §16 记录 `-stats-json` 只在进程退出前输出一次；
+> 本轮新增可选常驻端点作为运行中采样能力，不替换 `-stats-json`，也不改
+> `conntrack`/`nat`/`forward`/`queue` 热路径与既有 trace 事件词汇。
+> `internal/queue/tuncake`、`internal/tcpterm/gvisor` 与 `log_level` 落地及
+> 磁盘背压策略仍不在本轮范围。
+
+| 契约测试/基准/文档 | 固定行为 |
+|---|---|
+| `TestMetricsDefaultsAndParse` / `TestMetricsValidation`（`internal/config/metrics_test.go`） | `Default()` 为 `metrics.enabled=false`、`metrics.listen="127.0.0.1:9100"` 且 `Validate()` 通过；仅写 `enabled: true` 保留默认 listen；`listen` 首尾空白被去除；`Write`→`Parse` 与配置值深等价；缺端口、非数字/0/70000 端口、host 空白、NUL 地址均返回 `*ValidationError` 且消息含 `metrics.listen`/`invalid port`/`whitespace`/`NUL` |
+| `TestFwdStatsEndpointMatchesSnapshotJSON`（`internal/livestats/livestats_test.go`） | `GET /debug/fwdstats` 返回 200、`Content-Type=application/json`、`Cache-Control=no-store`、`X-Content-Type-Options=nosniff`、`Content-Length` 等于响应字节数；body 为单行紧凑 JSON + `\n`，可解码为 `stats.Report`，`global`/`ifaces`（十进制键）/`queues`（含 backlog、ms 延迟、reason 对象）/`conntrack`/`nat`/`tcpterm` 均来自同一 `stats.Collector` 快照且字段值一致 |
+| `TestFwdStatsEndpointIsStableForStaticSnapshot` / `TestHandlerHeadHasHeadersButNoBody`（同上） | 固定快照的 `GET /debug/fwdstats` body 与 `Snapshot.JSON()` 逐字节相同；`GET`/`HEAD /metrics` 与 `/debug/fwdstats` 均 200，`HEAD` body 为空且 `Content-Type`/`Content-Length` 与 GET 一致 |
+| `TestMetricsEndpointPrometheusFormat`（同上） | `GET /metrics` 返回 200、`Content-Type=text/plain; version=0.0.4; charset=utf-8`；全局/接口/队列/conntrack/NAT/tcpterm 所有 metric family 的 `# HELP` 后紧跟 `# TYPE`；接口与队列标签按数字 id 升序；uptime 与 p50/p99 延迟以秒输出 6 位小数（1.500000/0.002000/0.009000），backlog/entries 等与 JSON 字段数值一致；空行与无值样本不允许出现 |
+| `TestMetricsEndpointEscapesLabelsAndSortsReasons` / `TestMetricsNegativeCountersClampToZero`（同上） | 队列 `Reason` 键按字典序输出，标签值中的 `\`/`"`/换行分别转义为 `\\`/`\"`/`\n`；空快照仍输出完整 family 元数据与全局零值 gauge；负 backlog/entries/max_entries/conns 全部钳为 0 |
+| `TestHandlerMethodsAndPaths`（同上） | 两个已知路径上的 `POST`/`PUT`/`DELETE` 返回 405 且 `Allow: GET, HEAD`；`/`、`/metrics/extra`、`/debug/fwdstats/extra`、`/debug`、`/unknown` 返回 404；`NewHandler(nil)` 对两个路径返回 503 |
+| `TestHandlerConcurrentScrapesWithLiveCollector`（同上） | 8 个 goroutine 并发对真实 `httptest.Server` 交替抓取两个端点、同时写入 `AddGlobal`/`AddIface`；每次请求 200、带 `no-store`，JSON 可解码且 Prometheus 含 `fwdstack_packets_total`；`-race` 下无数据竞争 (`-race` PASS) |
+| `TestRunDataplaneMetricsEndpointLive`（`cmd/fwdstack/metrics_endpoint_test.go`） | 配置 `metrics.enabled: true` + `listen: 127.0.0.1:9100`，测试经 `ListenMetrics` 绑定临时回环端口并记录传入地址必须为配置值；`OpenDevice` 后真实转发 2 个 UDP 包（62 B）至带 FIFO 的出口，运行中 `GET /debug/fwdstats` 得到 `global=2/62/0`、`ifaces["0"]=2/62`、`queues["1"]=2/62/backlog=0`，`GET /metrics` 含对应 `fwdstack_packets_total 2`/`bytes_total 62`/`iface`/`queue` 样本与 `fwdstack_uptime_seconds`；实时 `POST /metrics` 405+`Allow: GET, HEAD`、未知路径 404；SIGTERM 后退出 0、stderr 空、启动首行含 `metrics=<实际地址>` 与 `forwarding=udp`、停止后端点连接被拒；trace 恰有 1 条 `metrics.start(addr,endpoints="/metrics,/debug/fwdstats")` 与 1 条 `metrics.stop(addr)`、0 条 `metrics.serve.error` |
+| `TestRunDataplaneMetricsDisabledByDefault`（同上） | 配置未启用时 `ListenMetrics` 调用次数为 0、不调用 `OnMetricsAddr`、退出 0、stderr 空，启动/停止 stdout 中不含 `metrics=`（保持既有格式） |
+| `TestRunDataplaneMetricsBindErrorFailsBeforeOpen`（同上） | `ListenMetrics` 返回 `bind: address already in use` 时退出码 1、`OpenDevice` 调用 0 次、stderr 含 `listen metrics 127.0.0.1:9100: bind: address already in use`、stdout 无 `data plane started`；trace 为 `dataplane.start.error(stage="metrics")`×1 + `dataplane.stop`×1 + `trace.stop`×1，且无 `metrics.start`/`metrics.stop` |
+| `TestContractMetricsConfigToLiveEndpoints`（`internal/contracts/p69_livestats_contract_test.go`） | `config.Parse` 归一化 `metrics.enabled=true`/`listen="127.0.0.1:9200"`；实时 `stats.Collector`（全局/接口/带 reason 队列）经 `livestats.NewHandler` 同时暴露 JSON 与 Prometheus，两份响应的 global/iface/queue/reason 数值一致且头正确；追加 3 包/192 B 后第二次抓取 JSON 与 Prometheus 均立即反映 7 包/448 B（运行中采样无需重启或停止） |
+| `BenchmarkPrometheusText` / `BenchmarkSnapshotJSON` / `BenchmarkFwdStatsHandler`（`internal/livestats/bench_test.go`） | 3 项微基准（固定 2 接口/1 队列/2 reason/全子系统快照）：`GOMAXPROCS` 默认共享机 `-benchtime=300ms -count=5` 中位 **12,565 ns/op / 3,764 ns/op / 6,040 ns/op**，B/op 与 allocs/op 稳定为 41,352/42、3,299/21、5,374/34；方法、范围与边界见 `docs/benchmarks.md` §67 |
+| 文档与边界 | 本文件只追加 §22；`docs/benchmarks.md` 只追加 §67；`docs/api-contract.md` 只追加 §19（HTTP 端点 ID `H01`–`H05`）；`docs/CONFIG.md` §16、`docs/DESIGN.md` 附录 K、`docs/TRACE.md` P69、`docs/FAQ.md` §16、`docs/DEPLOYMENT.md` §16、`docs/RELEASE.md` §16、`docs/README.md` §16、`docs/PRODUCT-GAPS.md` §9、`README.md`、`CHANGELOG.md` 均只追加；不改既有 §1–§21/§66 与旧测试、不新增依赖；仅推分支 `p69-next` |
+
+复验命令：
+
+```sh
+go test ./internal/config -run '^TestMetrics' -count=1 -v
+go test ./internal/livestats -count=1 -race -v
+go test ./internal/contracts -run '^TestContractMetricsConfigToLiveEndpoints$' -count=1 -v
+go test ./cmd/fwdstack -run '^TestRunDataplaneMetrics' -count=1 -race -v
+go test ./internal/livestats -run '^$' -bench . -benchmem -benchtime=300ms -count=5
+gofmt -l .
+go build ./...
+go vet ./...
+go test ./... -count=1
+git diff --check
+```
+
+结果：`internal/config` 新增 2 项测试、`internal/livestats` 8 项包级测试（含
+`-race`）、1 项跨包契约与 3 项 CLI 数据面测试全部 PASS；3 项基准 5 样本 PASS，
+B/op 与 allocs/op 在 5 样本内一致（41,352/42、3,299/21、5,374/34）。最终
+`gofmt -l .` 无输出，`go build ./...`、`go vet ./...`、`go test ./... -count=1`
+与 `git diff --check` 全绿；未实现的 `queue/tuncake`/gVisor adapter、
+`log_level` 落地与磁盘背压策略仍保持原状。

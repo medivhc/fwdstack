@@ -565,3 +565,53 @@ port_map:
 
 仍未支持：CLI `-R` 与 nexus ACL、`unix:` target/UDP 映射、配置热重载与运行中
 映射状态端点。不要用当前构建承载未鉴权的公网 `-R` 映射。
+
+## 16. P69 部署补充：启用常驻运行时观测端点
+
+默认配置不监听任何端口。需要在运行中采样计数器时，在配置顶层加入：
+
+```yaml
+metrics:
+  enabled: true
+  listen: 127.0.0.1:9100
+```
+
+部署检查与运维要点：
+
+- 默认 `127.0.0.1:9100` 只对本机可见；`metrics.listen` 接受 `host:port`
+  （端口 `1..65535`）。端点没有认证/TLS 且为只读（仅 `GET`/`HEAD`），如需
+  远程抓取请只绑管理网地址或经反向代理，并限制防火墙，不要直接暴露公网。
+- 启动前先 `fwdstack -config <file> -check-config`；非法 `metrics.listen`
+  （缺端口、端口 0/越界、host 含空白或 NUL）会聚合报告为
+  `metrics.listen: ...`。运行期端口被占用时进程在打开 TUN 前以退出码 1、
+  `stage=metrics` 失败，stderr 为 `fwdstack: listen metrics <addr>: ...`，
+  trace 有 `dataplane.start.error(stage="metrics")`。
+- 启用后启动行含 `metrics=<实际地址>`（位于 `trace=` 与 `forwarding=` 之间），
+  trace 写 `metrics.start`/`metrics.stop`；关闭（默认）时启动/停止行与之前完全
+  一致，不创建监听和 HTTP goroutine。
+- 监控抓取示例（Prometheus）：
+
+```yaml
+scrape_configs:
+  - job_name: fwdstack
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+```
+
+  裸 curl 冒烟：
+
+```sh
+fwdstack -config /etc/fwdstack/fwdstack.yaml -run-for 30s
+curl -fsS http://127.0.0.1:9100/debug/fwdstats
+curl -fsS http://127.0.0.1:9100/metrics | grep '^fwdstack_'
+```
+
+  `/debug/fwdstats` 与 `-stats-json` 同形（延迟/运行时长毫秒）；
+  `/metrics` 为 Prometheus 0.0.4 文本（延迟/运行时长秒）。抓取仅读取快照，
+  不会修改转发、队列或 trace。
+- 优雅停止时监听在设备关闭前先关闭，停止后请求会被拒绝；`-run-for` 到期、
+  SIGINT/SIGTERM 与启动失败路径都遵循同一清理顺序。`metrics.enabled: false`
+  时不占用任何端口。
+- 与既有观测手段并用：`-stats-json` 仍是退出时向 stdout 输出一行 JSON，适合
+  一次性诊断/脚本；常驻端点用于运行中采样。本阶段不提供 `fwdstack stats`
+  子命令，`log_level` 落地与磁盘满/背压降级仍待后续轮次。

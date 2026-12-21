@@ -973,3 +973,35 @@ docs/                      设计与使用文档
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 J、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §20 与
 > [docs/benchmarks.md](docs/benchmarks.md) §65。
+
+## P69 更新：常驻运行时观测端点（2026-12-21）
+
+P69 新增可选的常驻运行时观测端点，让运维能在数据面运行期间实时采样计数器，
+而不是只在进程退出时拿到 `-stats-json` 的一行快照。配置顶层新增：
+
+```yaml
+metrics:
+  enabled: false          # 默认关闭；关闭时启动/停止行与之前完全一致
+  listen: 127.0.0.1:9100  # 默认仅回环
+```
+
+`enabled: true` 时 `runDataplane` 在安装路由和打开 TUN 设备前绑定监听，启动行
+会多出 `metrics=<实际地址>`，并只读提供两个端点：
+
+- `GET /debug/fwdstats`：一行紧凑 JSON，与 `-stats-json` 的 `stats.Report`
+  同形（`uptime_ms`/`global`/`ifaces`/`queues`/`conntrack`/`nat`/`tcpterm`），
+  每次请求取实时快照；
+- `GET /metrics`：Prometheus 文本（0.0.4）格式，包含全局/接口/队列/
+  conntrack/NAT/tcpterm 计数与 gauge，延迟/运行时长单位为秒。
+
+仅支持 `GET`/`HEAD`（其他方法 405 + `Allow: GET, HEAD`，未知路径 404）；
+两个端点都带 `Cache-Control: no-store`。监听地址在校验阶段按 `host:port`
+检查，运行期绑定失败以退出码 1、`stage=metrics` 在打开设备前失败；停止时先关闭
+监听。端点不写 trace、不进入逐包热路径、没有认证/TLS，默认只绑回环。新增
+`internal/livestats` 包、2 项配置测试、8 项 `internal/livestats` 包级测试、
+1 项跨包契约与 3 项 CLI 数据面测试，以及 3 项微基准。详见
+[docs/CONFIG.md](docs/CONFIG.md) §16、
+[docs/api-contract.md](docs/api-contract.md) §19、
+[docs/DESIGN.md](docs/DESIGN.md) 附录 K、
+[docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §22 与
+[docs/benchmarks.md](docs/benchmarks.md) §67。

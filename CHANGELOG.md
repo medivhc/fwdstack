@@ -5,6 +5,36 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P69 常驻运行时观测端点与 `metrics:` 配置：新增 `internal/livestats` 包，
+  `NewHandler(Source)` 只读提供 `GET /debug/fwdstats`（`application/json`，与
+  `-stats-json` 复用同一 `stats.Report` 投影，每次请求取新快照，单行紧凑 JSON
+  + `\n`）与 `GET /metrics`（`text/plain; version=0.0.4; charset=utf-8`，
+  固定 family 顺序、数字 id 升序、队列 reason 字典序与标签转义，覆盖全局/
+  接口/队列/conntrack/NAT/tcpterm 计数器与 gauges，uptime/延迟单位秒，负 gauge
+  钳 0）；`HEAD` 返回相同头与 `Content-Length` 但无 body，非 GET/HEAD 返回 405
+  + `Allow: GET, HEAD`，未知路径 404，`nil` source 503；两个端点均带
+  `Cache-Control: no-store`/`X-Content-Type-Options: nosniff`。`internal/config`
+  新增顶层 `metrics.enabled`（默认 `false`）/`metrics.listen`（默认
+  `127.0.0.1:9100`，去首尾空白、空串落默认，按 `host:port` 校验端口
+  1..65535、host 无空白/≤253 字节/禁 NUL，错误聚合为 `ValidationError` 前缀
+  `metrics.listen:`）。CLI `runDataplane` 在启用时于安装路由/打开设备前绑定
+  监听并启动 HTTP server：绑定失败以退出码 1、`stage=metrics` 失败且不调用
+  `OpenDevice`；成功时启动行在 `trace=` 与 `forwarding=` 之间追加
+  `metrics=<实际地址>`（禁用时保持既有输出不变），trace 记 `metrics.start`
+  （`addr`/`endpoints`）与 `metrics.stop`（`addr`），仅意外 Serve 错误记
+  `metrics.serve.error`；停止时先关闭监听再按既有顺序清理。新增
+  `daemonOptions.ListenMetrics`/`OnMetricsAddr` 测试注入点。新增测试
+  `internal/config/metrics_test.go`、`internal/livestats/livestats_test.go`、
+  `internal/contracts/p69_livestats_contract_test.go`、
+  `cmd/fwdstack/metrics_endpoint_test.go` 与 3 项基准
+  （`internal/livestats/bench_test.go`，`docs/benchmarks.md` §67）；同步
+  CHANGELOG、README、docs/README §16、CONFIG §16、api-contract §19（H01–H05）、
+  DESIGN 附录 K、CONTRACT-MATRIX §22、FAQ §16、DEPLOYMENT §16、RELEASE §16、
+  TRACE P69、PRODUCT-GAPS §9、benchmarks §67 与 examples。未新增依赖，docs 仅
+  追加不重写既有编号；`tuncake`/gVisor、`log_level` 与磁盘背压策略
+  仍未回填，未新增 `fwdstack stats` 子命令。
+
+
 - P68 端口映射 `-L/-R` 落地并接入 CLI `-L`：`internal/portmap` 实现真实
   `Manager`（`Apply` 声明式 reconcile、归一化/重复校验、同 bind 原地更新、
   先建新后关旧、`Publish` 最多尝试 3 次/失败回滚与 `LastError`、`Status` 排序、

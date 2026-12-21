@@ -222,3 +222,14 @@ P2、1 项 P3**（无 P0），重点为省略可选 NAT `iface` 时静默绑定�
 DNAT 0 端口与队列 `raw` 预检漏报、`tcp`/`log_level` 字段未被 CLI 数据面消费、
 入口文档主体仍称 conntrack/NAT 为 stub、trace 持久化降级静默以及无 `ifaces`
 时接口引用校验跳过。验收执行命令、复现配置与分级建议均见报告正文。
+
+## 16. P69 增补
+
+P69 新增可选常驻运行时观测端点：配置顶层 `metrics.enabled`/`metrics.listen`
+（默认关闭、`127.0.0.1:9100`），启用后 `runDataplane` 在打开设备前绑定监听并
+提供只读 `GET /metrics`（Prometheus 文本）与 `GET /debug/fwdstats`（与
+`-stats-json` 同形的实时 JSON 快照）；绑定失败以 `stage=metrics` 退出 1，
+停止时先关监听，禁用时启动/停止行与行为不变。见
+[CONFIG.md](CONFIG.md) §16、[api-contract.md](api-contract.md) §19、
+[DESIGN.md](DESIGN.md) 附录 K、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §22、
+[benchmarks.md](benchmarks.md) §67。

@@ -6046,3 +6046,54 @@ GOMAXPROCS=1 taskset -c 19 go test ./internal/forward -run '^$' \
 > 再 rebase 到 `origin/main@8731f96`（main 已含 P68 §20 / benchmarks §65）后，本节编号顺延为
 > §66、小节顺延为 §66.1–§66.5，既有观测值与口径保持不变；`go build ./...`、`go vet ./...`、
 > `go test ./... -count=1` 全绿。
+
+## 67. P69 常驻观测端点序列化与 handler 基准（2026-12-21）
+
+### 67.1 方法与入口
+
+P69 为 `internal/livestats` 新增 3 项操作者采样路径微基准（不改动任何逐包
+转发基准，也不改 `bench/` 性能门禁）：
+
+| 基准 | 测量对象 |
+|---|---|
+| `BenchmarkPrometheusText` | 对固定富快照（2 接口、1 队列含 2 个 reason、conntrack/NAT/tcpterm 全字段）调用 `PrometheusText` 生成完整 Prometheus 文本 |
+| `BenchmarkSnapshotJSON` | 对同一快照调用 `Snapshot.JSON()`（`/debug/fwdstats` 与 `-stats-json` 共用的 `stats.Report` 投影） |
+| `BenchmarkFwdStatsHandler` | `NewHandler(staticSource).ServeHTTP` 处理一次 `GET /debug/fwdstats`（含 `httptest.NewRecorder` 与 HTTP 头/JSON 响应写入） |
+
+```sh
+go test ./internal/livestats -run '^$' -bench . -benchmem -benchtime=300ms -count=5
+```
+
+采集在共享开发机（Intel i7-12700、Linux/amd64、go1.23.1，未绑定 CPU）上进行，
+记录 1 轮 × 5 样本。共享宿主负载会造成 ns/op 抖动（尤其 Prometheus 文本构造
+的 GC/调度抖动），B/op 与 allocs/op 在 5 样本内稳定；绝对 ns/op 仅作同机
+量级记录。
+
+### 67.2 5 样本结果
+
+| 基准 | 中位 | ns 范围 | B/op | allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkPrometheusText` | **12,565 ns/op** | 10,019–18,962 | 41,352 | 42 |
+| `BenchmarkSnapshotJSON` | **3,764 ns/op** | 3,554–4,679 | 3,299 | 21 |
+| `BenchmarkFwdStatsHandler` | **6,040 ns/op** | 5,152–7,835 | 5,374 | 34 |
+
+Prometheus 项按固定 family 顺序拼接 `# HELP`/`# TYPE` 与 ~50 个样本并转义标签，
+输出字节数远大于 JSON；JSON 项复用 `stats.Report` 编码；handler 项包含
+`httptest.NewRecorder` 分配，因此高于纯 `Snapshot.JSON` 成本。三者均只在
+HTTP 抓取请求发生时执行，不进入 `forward.Engine.Ingest`/`Run` 逐包路径；
+`metrics.enabled: false` 时不创建监听、server 或额外 goroutine。
+
+### 67.3 边界
+
+- 基准覆盖固定快照规模（2 接口、1 队列、2 个 reason）的序列化与一次 handler
+  调用；未测量真实 TCP/HTTP 网络栈、并发连接、TLS/反向代理、CLI 进程启动或
+  `response body` 写回 socket 的成本，也不覆盖每秒数千次抓取下的吞吐上限（本
+  阶段指导为监控级低频抓取，通常 5–60s 一次）。
+- 不测量 `Snapshot()` 采集本身（已有 §39/其他 collector 相关基准与单测），
+  也不在计时循环内变更 collector；并发安全与实时增量反映由
+  `internal/livestats` 的 `-race` 测试及跨包/CLI 契约固定（见
+  `docs/CONTRACT-MATRIX.md` §22）。
+- 本轮不改 `internal/forward`/`internal/queue`/`internal/config` 生产路径的
+  性能特征（除 `config` 新增字段默认值/校验的控制面成本）；复跑应先确认三项
+  B/op 与 allocs/op 与上表一致（41,352/42、3,299/21、5,374/34），再看 ns/op
+  中位数；共享负载下允许单样本抖动，不应据此推断生产延迟。

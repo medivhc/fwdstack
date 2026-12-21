@@ -586,3 +586,59 @@ TCP 栈计数，但 `portmap.Manager.Status()`/`Stats()`（每映射 `Listening`
 尝试 3 次（间隔 10ms），最终失败关闭新 listener 并把错误写入 `Status.LastError`，
 保留旧状态。`Close(ctx)` 会等活跃连接在截止时间前排空，超时强制关闭并计入错误；
 `Close` 后不能再 `Apply`（返回 `portmap.ErrClosed`）。
+
+## 16. P69 补充：运行中如何查看计数器（`metrics:` 常驻端点）
+
+**怎么在数据面不停止时看实时计数？**
+在配置顶层启用 `metrics:`（默认关闭，只监听回环并只读）：
+
+```yaml
+metrics:
+  enabled: true
+  listen: 127.0.0.1:9100
+```
+
+启动后 stdout 的 `data plane started` 行会多出 `metrics=<实际地址>`（未启用时
+该行与之前完全一致）。运行中执行：
+
+```sh
+curl -s http://127.0.0.1:9100/debug/fwdstats   # 一行稳定 JSON（同 -stats-json）
+curl -s http://127.0.0.1:9100/metrics           # Prometheus 文本格式
+```
+
+两个端点都是 `GET`/`HEAD`，每次请求读取同一个 `stats.Collector` 的新快照；
+停止时监听先关闭，之后连接会被拒绝。
+
+**`/debug/fwdstats` 和 `-stats-json` 有什么区别？**
+数据内容完全相同，都是 `internal/stats` 的 `Report`（`uptime_ms`、`global`、
+`ifaces`、`queues`、`conntrack`、`nat`、`tcpterm`）。区别在时机：`-stats-json`
+只在进程停止前向 stdout 输出一次；常驻端点可在运行期间反复采样，但只有
+`metrics.enabled: true` 时才存在，且不替代 `-stats-json`。
+
+**`/metrics` 里的延迟和 `/debug/fwdstats` 单位一样吗？**
+不一样：JSON 的 `delay_p50_ms`/`delay_p99_ms` 与 `uptime_ms` 是毫秒；
+Prometheus 的 `fwdstack_queue_delay_p{50,99}_seconds` 与
+`fwdstack_uptime_seconds` 是秒（6 位小数）。接口/队列标签是十进制 id
+（`iface="0"`），队列丢弃原因拆成
+`fwdstack_queue_drops_by_reason_total{iface="0",reason="queue_full"}`。
+
+**启用后启动失败提示 `listen metrics ...` 是怎么回事？**
+监听地址格式在 `-check-config` 阶段校验（端口 `1..65535`、host 不得含空白/
+NUL）；格式合法但运行期端口占用或无权限时，守护进程会在打开任何 TUN 设备前
+以退出码 1、`stage=metrics` 失败，不留下半启动状态。换一个空闲端口，或确认
+`metrics.listen` 是否与其它服务冲突。
+
+**可以把 `metrics.listen` 设成 `0.0.0.0:9100` 吗？**
+可以（`host:port` 合法即可），但端点没有认证/TLS 且只读不写；默认值
+`127.0.0.1:9100` 仅本机可访问。跨主机抓取请限制管理网防火墙或经反向代理，
+不要把未受保护的管理端点暴露到公网。
+
+**访问其他方法/路径会怎样？**
+`POST`/`PUT` 等对两个已知路径返回 `405` 并带 `Allow: GET, HEAD`；未知路径
+（包括 `/metrics/extra`）返回 `404`。抓取不会写 trace（只新增数据面启动/
+停止相关的 `metrics.start`/`metrics.stop` 生命周期事件），也不会改变转发或
+队列计数。
+
+**它现在能替代 `fwdstack stats` 子命令吗？**
+本阶段没有新增 `fwdstack stats` 子命令；运行中观测由上述 HTTP 端点提供。
+`log_level` 落地与磁盘满/背压降级策略仍属于未回填缺口。

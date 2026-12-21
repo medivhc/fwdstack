@@ -2586,3 +2586,80 @@ type Interface struct {
 - 仍未落地：nexus `RemoteTransport` 适配器与 CLI `-R` 认证/ACL、动态配置
   重载入口、`port_map` 自身统计加入 `-stats-json`、`unix:`/UDP target、
   gVisor adapter 与 `tuncake` 队列。
+
+## 附录 K：P69 常驻运行时观测端点（2026-12-21）
+
+### K.1 `internal/livestats` 只读 HTTP 投影
+
+- 包只依赖标准库 `net/http` 与仓库内 `internal/stats`/`internal/queue`；不进入
+  数据面热路径，不需要新第三方依赖。`NewHandler(Source)` 接受只要求
+  `Snapshot() stats.Snapshot` 的 `Source`（daemon 传共享的 `*stats.Collector`）。
+- 路由显式只注册两个精确路径：`/debug/fwdstats` 与 `/metrics`。仅接受
+  `GET`/`HEAD`；其他方法返回 `405` 并带 `Allow: GET, HEAD`；`HEAD` 与 `GET`
+  计算同一响应但 `Content-Length` 一致且不写 body；未知路径（包括 `/metrics/extra`）
+  交给 `ServeMux` 返回 `404`；`nil` source 返回 `503`（防御性边界）。
+- 两个响应统一设置 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`
+  与 `Content-Length`，因此抓取结果不会被中间缓存。
+- `/debug/fwdstats` 直接调用 `Snapshot().JSON()`，与 `-stats-json` 复用同一
+  `stats.Report` 投影，键名、空对象、reason `null`/对象、毫秒单位完全一致，
+  避免维护第二套 JSON schema。
+- `/metrics` 的 `PrometheusText` 是纯函数：按固定顺序输出
+  `uptime_seconds` → 全局 counters → 接口（数字 id 升序）→ 队列（id 升序，
+  reason 字典序）→ conntrack → NAT → tcpterm；每个 family 先写配对的
+  `# HELP`/`# TYPE`。标签值按 Prometheus 规则转义 `\\`、`"`、换行。延迟与
+  uptime 从 `time.Duration` 投影为秒（固定 6 位小数），JSON 仍保持毫秒；
+  队列 backlog/entries 等负值防御性钳为 0。空快照仍输出完整 family 元数据与
+  全局零值 gauge。
+- 每次请求只做一次 `Snapshot()` 与一次格式化；格式化复杂度与接口/队列数量
+  线性相关，不持有 collector 锁做编码（`Snapshot` 自身已复制 maps 与 reason）。
+  handler 无共享可变状态，可被多个 HTTP 连接并发调用。
+
+### K.2 配置与 daemon 生命周期接入
+
+- `config.Config` 新增顶层 `Metrics MetricsConfig`（`enabled bool`、`listen
+  string`）。`Default()` 给出 `enabled=false`、`listen=DefaultMetricsListen
+  ("127.0.0.1:9100")`；`normalized()` 去除 `listen` 首尾空白并把空串落为
+  默认值；`Validate()` 用 `validateListenAddr` 检查 `host:port`（端口
+  1..65535、host 无空白/≤253 字节、地址禁 NUL），与其它配置错误一起聚合为
+  `ValidationError`。`Write`/`Parse` 对该字段保持固定点。
+- `runDataplane` 在创建 `stats.Collector` 并定义 `fail` 闭包之后、安装路由与
+  打开设备之前启动端点：`metrics.enabled` 为真时用 `net.Listen("tcp", listen)`
+  （测试可通过 `daemonOptions.ListenMetrics` 替换）绑定；失败调用
+  `fail("metrics", ...)`，于是退出码 1、不产生 `iface.open`、trace 记
+  `dataplane.start.error(stage="metrics")`；成功则通过 `OnMetricsAddr` 通知
+  调用方实际地址，构造带 `ReadHeaderTimeout=5s`/`IdleTimeout=30s` 的
+  `http.Server`，emit `metrics.start(addr,endpoints)` 并启动 Serve goroutine。
+- 仅当端点启用时启动行才在 `trace=` 与 `forwarding=` 之间追加
+  `metrics=<实际地址>`；禁用时保留原有格式，避免破坏既有日志解析器。停止路径
+  `stop()` 首先 `Close` HTTP server 与 listener、等待 Serve goroutine 并 emit
+  `metrics.stop(addr)`，然后按既有顺序关闭设备、引擎、conntrack、队列与 UDP
+  mux；Serve 正常返回的 `http.ErrServerClosed`/`net.ErrClosed` 被忽略，只有
+  意外错误记 `metrics.serve.error(error)`。因此启动失败后的清理也会关闭已绑定
+  的监听，且不会向客户端暴露半关闭的 collector。
+- 仍不引入认证/TLS/写接口，默认只绑回环；不新增 `fwdstack stats` 子命令，
+  `-stats-json` 保留退出前单次 stdout 输出，`forward` 数据面无条件分支。
+
+### K.3 指标命名与语义映射
+
+Prometheus 名统一加 `fwdstack_` 前缀，counter 以 `_total` 结尾，gauge 不带
+后缀：全局/接口/队列四类计数与 `stats.Counters` 的
+`Packets/Bytes/Drops/ECNMarks` 一一对应；队列 backlog 与 p50/p99 延迟来自
+`queue.Stats`（延迟转秒）；conntrack/NAT/tcpterm 的每个 `Report` 字段各对应
+一个同名语义指标（如 `Entries` → `fwdstack_conntrack_entries` gauge，
+`MaxEntries` → `fwdstack_conntrack_max_entries` gauge）；队列 `Reason` 表投影为
+`fwdstack_queue_drops_by_reason_total` 并加 `reason` 标签。接口/队列标签只
+携带十进制 id，不包含名称，避免 daemon 层与 stats 层耦合。
+
+### K.4 测试与基准边界
+
+- 包级测试固定 JSON/Report 等价、Prometheus family 顺序与内容、标签转义与
+  reason 排序、空快照、负值钳 0、GET/HEAD/405/404/503、并发抓取 `-race`。
+- 配置测试固定默认值/空白归一化/校验矩阵/写读固定点；跨包契约测试固定
+  `config.Parse` → 实时 collector → 两个端点的一致性与二次抓取反映增量。
+- CLI 测试固定启用时的真实 HTTP 抓取、启动行 `metrics=<addr>`、非方法/未知
+  路径、SIGTERM 后监听关闭与 trace `metrics.start`/`metrics.stop`；默认关闭时
+  不调用监听且起始行不变；绑定失败时 `stage=metrics`、`OpenDevice` 未调用且
+  无 `metrics.start/stop`。
+- 3 项微基准（`BenchmarkPrometheusText`、`BenchmarkSnapshotJSON`、
+  `BenchmarkFwdStatsHandler`）只覆盖操作者触发的快照序列化/handler 成本，
+  不进入逐包转发基准；数据见 `docs/benchmarks.md` §67。

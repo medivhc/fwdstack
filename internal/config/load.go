@@ -118,6 +118,10 @@ func Write(w io.Writer, cfg Config) error {
 func (c Config) normalized() Config {
 	c.LogLevel = normalizeLogLevel(c.LogLevel)
 	c.TracePath = strings.TrimSpace(c.TracePath)
+	c.Metrics.Listen = strings.TrimSpace(c.Metrics.Listen)
+	if c.Metrics.Listen == "" {
+		c.Metrics.Listen = DefaultMetricsListen
+	}
 
 	c.NAT.Mode = strings.ToLower(strings.TrimSpace(c.NAT.Mode))
 	if c.NAT.Mode == "" {

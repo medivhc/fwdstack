@@ -372,3 +372,45 @@ CLI：
 - 既有退出码、stdout/stderr 归属、`forwarding=udp` 启动行和无 trace 时的
   输出契约均不变；`-L` 数据面流量仍先经 `hostpath` 本地 TCP 判定进入
   `tcpterm`，不进入 conntrack/NAT。
+
+## 19. P69 常驻 HTTP 观测端点（`metrics:`）
+
+> 追加节：不改既有 §1–§18。§1/§9 记录的“没有指标端点”是 P69 之前的状态；
+> P69 起默认关闭的 `metrics:` 配置在数据面运行期间提供只读 HTTP 端点。
+> §2 的 E01–E19 与 §16 的 E20–E22（`-stats-json` 停止时输出）定义不变；
+> 新增服务级端点使用独立 ID 空间 `H01`–`H05`（仅 `metrics.enabled: true`
+> 时存在），不改变既有 29 个进程级/库级契约。
+
+配置契约（顶层 `metrics:`）：
+
+| 字段 | 类型 | 默认 | 固定行为 |
+|---|---|---|---|
+| `metrics.enabled` | bool | `false` | `true` 时 `runDataplane` 在安装路由/打开任何 TUN 前绑定监听并启动 HTTP server；`false` 时不监听、不新增 goroutine、启动/停止行与 P69 前逐字节一致 |
+| `metrics.listen` | string | `127.0.0.1:9100` | 去除首尾空白；省略/空串落为默认值；`host:port` 格式，端口 `1..65535` 十进制整数，host 不含空白、≤253 字节，禁 NUL；非法返回 `*config.ValidationError` 且问题前缀 `metrics.listen:`；`-check-config` 退出 1 |
+
+端点表：
+
+| ID | 方法与路径 | 启用前提 | 成功响应 | 固定契约 | 测试 |
+|---|---|---|---|---|---|
+| H01 | `GET /debug/fwdstats` | `metrics.enabled: true` 且监听绑定成功 | 200，`Content-Type: application/json`，`Cache-Control: no-store`，`X-Content-Type-Options: nosniff`，body 为一行紧凑 JSON + `\n` | body 可解码为 `stats.Report` 且与 §16 的 JSON 形状/键名/单位完全一致（`ifaces`/`queues` 键为十进制字符串、reason 无丢弃时为 `null`、延迟与 `uptime_ms` 为毫秒）；每次请求取实时快照，运行中可重复抓取 | `TestFwdStatsEndpointMatchesSnapshotJSON`、`TestRunDataplaneMetricsEndpointLive` |
+| H02 | `GET /metrics` | 同上 | 200，`Content-Type: text/plain; version=0.0.4; charset=utf-8`，同 H01 的缓存/安全头，body 为 Prometheus 文本 + `\n` | metric 前缀 `fwdstack_`，固定 family 顺序（全局→接口 id 升序→队列 id 升序→conntrack→NAT→tcpterm），每 family 配对 `# HELP`/`# TYPE`；对队列 reason 输出 `fwdstack_queue_drops_by_reason_total{iface="<id>",reason="<key>"}`；uptime/延迟单位为**秒**（6 位小数），负 gauge 钳 0；每次抓取同一快照 | `TestMetricsEndpointPrometheusFormat`、`TestContractMetricsConfigToLiveEndpoints` |
+| H03 | `HEAD /debug/fwdstats`、`HEAD /metrics` | 同上 | 200，头与 `Content-Length` 同 GET，body 为空 | 与 GET 同一快照投影路径；不得写 body | `TestHandlerHeadHasHeadersButNoBody` |
+| H04 | 对 H01/H02 路径使用非 GET/HEAD 方法 | 同上 | 405，`Allow: GET, HEAD`，body `method not allowed` | 端点只读；不修改计数器/队列/转发或 trace | `TestHandlerMethodsAndPaths`、`TestRunDataplaneMetricsEndpointLive` |
+| H05 | 启用后访问未知路径（含 `/metrics/extra`、`/debug/fwdstats/extra`、`/`、`/debug`） | 同上 | 404，body `404 page not found` | 仅精确匹配两个路径，不做前缀/目录转发 | `TestHandlerMethodsAndPaths`、`TestRunDataplaneMetricsEndpointLive` |
+
+服务边界与错误模型：
+
+- 监听绑定失败（端口占用/无权限等）在安装路由与 `OpenDevice` 之前退出 1，
+  stderr 为 `fwdstack: listen metrics <addr>: <err>`，trace 记
+  `dataplane.start.error(stage="metrics")`，不产生 `metrics.start`/`metrics.stop`
+  与 `iface.open`。
+- 启用时启动行在 `trace=` 与 `forwarding=` 之间包含 `metrics=<实际地址>`；
+  停止时先关闭监听（`metrics.stop`）再关闭设备，端点停止后不再接受连接；正常
+  关闭不产生 `metrics.serve.error`。
+- 端点无认证/TLS/CORS、无写操作；默认 `127.0.0.1:9100` 仅回环，跨主机访问由
+  部署方限制管理网/反向代理。本阶段不新增 `fwdstack stats` 子命令，
+  `-stats-json` 仍是退出前单次 stdout 输出（§16），两者可同时使用。
+- 库级 `livestats.NewHandler(Source)` 对 `nil` source 返回 503；未知方法与
+  路径契约同 H04/H05；指标与 JSON 数值同源（见
+  [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §22 与
+  [benchmarks.md](benchmarks.md) §67）。

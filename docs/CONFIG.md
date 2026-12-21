@@ -732,3 +732,84 @@ port_map:
 进入 conntrack 表；`-R` 的 nexus 认证/ACL 仍由远端传输实现，本仓库没有该
 适配器。详见 [DESIGN.md](DESIGN.md) 附录 J 与
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §20。
+
+## 16. P69 补充：常驻指标端点 `metrics:`
+
+> 追加节：接续 §15，不改既有 §1–§15。§7/§13 记录的“没有常驻指标端点、
+> `-stats-json` 只在退出时输出一次”是 P69 之前的状态；P69 起启用 `metrics:`
+> 可在数据面运行期间通过 HTTP 实时采样。`-stats-json` 的语义、输出位置与
+> JSON 形状完全不变（§13）。
+
+`examples/fwdstack.yaml` 已加入默认关闭的顶层节：
+
+```yaml
+metrics:
+  enabled: false
+  listen: 127.0.0.1:9100
+```
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `metrics.enabled` | bool | `false` | 为 `true` 时数据面启动期间绑定 `metrics.listen` 并提供只读 HTTP 端点；为 `false` 时不监听端口、不新增 goroutine，启动/停止行与 P68 逐字节一致 |
+| `metrics.listen` | string | `127.0.0.1:9100` | `host:port` 监听地址；加载时去除首尾空白，省略或空串落为默认值。默认仅回环，避免把计数器暴露到公网；需要跨主机抓取时显式写网卡地址并配合防火墙 |
+
+校验与失败边界：
+
+- `metrics.listen` 在加载/`-check-config` 阶段按 `host:port` 校验：端口必须是
+  `1..65535` 的十进制整数，host 不含空白且不超过 253 字节，地址含 NUL 会被
+  拒绝；错误信息以 `metrics.listen:` 开头，例如
+  `metrics.listen: invalid port "0" (want 1..65535)`。
+- 配置启用但端口已在运行期被占用/无权限绑定时，守护进程在安装路由和打开任何
+  TUN 设备**之前**以退出码 1 失败：stderr 为
+  `fwdstack: listen metrics <addr>: ...`，trace 记
+  `dataplane.start.error(stage="metrics")`、`dataplane.stop(reason="startup_error")`，
+  不产生 `iface.open`/`metrics.start`/`metrics.stop`。
+- 成功绑定时启动行在 `trace=` 与 `forwarding=` 之间追加
+  `metrics=<实际监听地址>`（`metrics.enabled: false` 时没有该字段）；trace 写
+  `metrics.start(addr=..., endpoints="/metrics,/debug/fwdstats")`，停止时先关闭
+  监听并写 `metrics.stop(addr=...)`。正常关闭不产生 `metrics.serve.error`。
+
+HTTP 端点（仅 `GET` 与 `HEAD`）：
+
+| 方法与路径 | 响应 | Content-Type | 固定契约 |
+|---|---|---|---|
+| `GET /debug/fwdstats` | 一行紧凑 JSON + `\n` | `application/json` | 与 `-stats-json` 的 `stats.Report` 同形（键名/类型/空对象 `{}`/reason 为 `null` 或对象均相同）；每次请求对同一 `stats.Collector` 取新快照，可反复轮询；`HEAD` 返回相同头与 `Content-Length` 但无 body |
+| `GET /metrics` | Prometheus 文本（0.0.4）+ `\n` | `text/plain; version=0.0.4; charset=utf-8` | 所有样本来自同一快照；固定 metric 顺序：全局 → 接口（按数字 id 升序）→ 队列（按 id 升序，reason 按字典序）→ conntrack → NAT → tcpterm；每个 family 都有配对的 `# HELP`/`# TYPE` |
+| 其他方法访问上述路径 | `405 method not allowed` | `text/plain` | 响应带 `Allow: GET, HEAD` |
+| 任意未知路径（含 `/metrics/extra`） | `404 page not found` | `text/plain` | 不做前缀/目录匹配 |
+
+两个端点都带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`，
+不设置 CORS、认证或 TLS；需要远程访问时请放在受信任管理网或反向代理后。
+端点没有写操作，抓取不会修改计数器、队列、conntrack/NAT 或 trace。
+
+`/metrics` 的指标族（前缀 `fwdstack_`，标签值按 Prometheus 规则转义）：
+
+- 全局/运行时长：`fwdstack_uptime_seconds`（gauge，秒）、
+  `fwdstack_packets_total`、`fwdstack_bytes_total`、`fwdstack_drops_total`、
+  `fwdstack_ecn_marks_total`（counter）。
+- 每接口（`{iface="<十进制 id>"}`）：`fwdstack_iface_packets_total`、
+  `fwdstack_iface_bytes_total`、`fwdstack_iface_drops_total`、
+  `fwdstack_iface_ecn_marks_total`。
+- 每队列（`{iface="<id>"}`）：`fwdstack_queue_packets_total`、
+  `fwdstack_queue_bytes_total`、`fwdstack_queue_drops_total`、
+  `fwdstack_queue_ecn_marks_total`、`fwdstack_queue_backlog_packets`、
+  `fwdstack_queue_backlog_bytes`（gauge，负值钳 0）、
+  `fwdstack_queue_delay_p50_seconds`/`fwdstack_queue_delay_p99_seconds`
+  （gauge，**秒**）、`fwdstack_queue_drops_by_reason_total{iface="<id>",reason="<key>"}`
+  （counter，仅对非空 `reason` 表输出样本）。
+- conntrack：`fwdstack_conntrack_entries`/`fwdstack_conntrack_max_entries`（gauge）、
+  `fwdstack_conntrack_inserts_total`、`fwdstack_conntrack_evictions_total`、
+  `fwdstack_conntrack_gc_deleted_total`、`fwdstack_conntrack_lookup_hit_total`、
+  `fwdstack_conntrack_lookup_miss_total`、`fwdstack_conntrack_invalid_total`、
+  `fwdstack_conntrack_create_failed_total`。
+- NAT44：`fwdstack_nat_snat_allocs_total`、`fwdstack_nat_snat_failures_total`、
+  `fwdstack_nat_dnat_allocs_total`、`fwdstack_nat_dnat_failures_total`、
+  `fwdstack_nat_port_exhausted_total`、`fwdstack_nat_rewrites_total`。
+- TCP 终结：`fwdstack_tcpterm_conns`（gauge）以及
+  `fwdstack_tcpterm_{accepted,dialed,injected,inject_drops,outbound,handshake_err,retransmits,recovered,dropped,rate_limited,idle_timeouts,resets,graceful_closed}_total`。
+
+注意 `/debug/fwdstats` 是稳定 JSON 契约（延迟单位毫秒），`/metrics` 的延迟与
+运行时长单位是秒并按 6 位小数输出；两者数值同源但类型/单位不可混用。空快照
+仍输出完整 `HELP`/`TYPE` 与全局零值 gauge（接口/队列/原因样本数为 0）。
+本阶段没有新增 `fwdstack stats` 子命令，也没有改变 `-stats-json` 的退出时
+单次输出；运行中请直接抓取上述 HTTP 端点。

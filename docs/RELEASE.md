@@ -429,3 +429,38 @@ portmap `Status`/`Stats` 未加入 `-stats-json`、不支持 `unix:` target/UDP 
 `tunio` 后端未改。详见 [CONFIG.md](CONFIG.md) §15、
 [api-contract.md](api-contract.md) §18、[DESIGN.md](DESIGN.md) 附录 J、
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §20。
+
+## 16. P69 常驻运行时观测端点能力补充
+
+P69 新增可选的常驻 HTTP 观测端点，把运行时计数器从“停止时一次”扩展为
+“运行中可反复采样”：
+
+- `internal/config` 新增顶层 `metrics: {enabled, listen}`：`enabled` 默认
+  `false`；`listen` 默认 `127.0.0.1:9100`，加载时去除首尾空白，空值落为默认，
+  按 `host:port` 校验（端口 1..65535、host 无空白且 ≤253 字节、禁止 NUL），
+  错误以 `metrics.listen:` 开头并纳入聚合 `ValidationError`。
+- 新增 `internal/livestats`：`NewHandler(Source)` 提供只读 `GET`/`HEAD`
+  `/debug/fwdstats`（`application/json`，与 `-stats-json` 的 `stats.Report`
+  同形且每次请求取新快照）与 `/metrics`（`text/plain; version=0.0.4;
+  charset=utf-8`，固定 metric 排序与标签转义，延迟/uptime 为秒，负 gauge
+  钳 0）；非 GET/HEAD 返回 `405` + `Allow: GET, HEAD`，未知路径 `404`，两个
+  端点均带 `Cache-Control: no-store`/`X-Content-Type-Options: nosniff`。
+- `cmd/fwdstack` 的 `runDataplane` 在 `metrics.enabled: true` 时于安装路由和
+  打开设备前绑定监听并启动 HTTP server，失败以退出码 1、`stage=metrics` 结束
+  且不调用 `OpenDevice`；启动行只在启用时追加 `metrics=<实际地址>`（关闭时
+  保持既有行不变），trace 记录 `metrics.start`/`metrics.stop`（未预期 Serve
+  错误才记 `metrics.serve.error`）；停止时先关闭监听。新增测试注入点
+  `daemonOptions.ListenMetrics`/`OnMetricsAddr`。
+- 新增测试：`internal/config/metrics_test.go`、
+  `internal/livestats/livestats_test.go`、
+  `internal/contracts/p69_livestats_contract_test.go`、
+  `cmd/fwdstack/metrics_endpoint_test.go`；新增 3 项 `internal/livestats`
+  基准（`docs/benchmarks.md` §67）。
+- 边界：未新增第三方依赖；未新增 `fwdstack stats` 子命令、认证/TLS 或
+  写端点；`-stats-json`、`internal/portmap`、`internal/queue/tuncake`、
+  `internal/tcpterm/gvisor`、`log_level` 与磁盘背压策略保持原状；数据面
+  禁用该端点时不产生额外 goroutine 或热路径开销，启动/停止行字节不变。
+
+详见 [CONFIG.md](CONFIG.md) §16、[api-contract.md](api-contract.md) §19、
+[DESIGN.md](DESIGN.md) 附录 K、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §22
+与 [benchmarks.md](benchmarks.md) §67。

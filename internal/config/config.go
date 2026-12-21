@@ -18,7 +18,17 @@ type Config struct {
 	Trace     bool            `yaml:"trace" json:"trace"`
 	// TracePath is the NDJSON output path for trace events. Empty means the
 	// tracekit default ./out/trace.ndjson; "-" keeps events in memory only.
-	TracePath string `yaml:"trace_path" json:"trace_path"`
+	TracePath string        `yaml:"trace_path" json:"trace_path"`
+	Metrics   MetricsConfig `yaml:"metrics" json:"metrics"`
+}
+
+// MetricsConfig controls the resident runtime-observation HTTP endpoint. When
+// Enabled is true the daemon listens on Listen and serves GET /metrics
+// (Prometheus text exposition format) and GET /debug/fwdstats (the same
+// stable JSON shape as -stats-json) while the data plane is running.
+type MetricsConfig struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Listen  string `yaml:"listen" json:"listen"`
 }
 
 // IfaceConfig describes one TUN/link interface.
@@ -126,6 +136,10 @@ type PortMapConfig struct {
 // DefaultMTU is applied to interfaces that omit an MTU.
 const DefaultMTU = 1500
 
+// DefaultMetricsListen is the loopback default for the resident metrics
+// endpoint. It is only bound when metrics.enabled is true.
+const DefaultMetricsListen = "127.0.0.1:9100"
+
 // DefaultQueueLimit is applied to queues that omit a limit.
 const DefaultQueueLimit = 10240
 
@@ -164,5 +178,6 @@ func Default() Config {
 		},
 		LogLevel:  "info",
 		TracePath: "./out/trace.ndjson",
+		Metrics:   MetricsConfig{Listen: DefaultMetricsListen},
 	}
 }
