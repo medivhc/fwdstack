@@ -477,3 +477,37 @@ CLI：
   `stage=nat` 失败边界、trace 事件名、stdout 启动/停止行、`-stats-json`
   投影与 §16/§17/§18 完全一致；`-print-config` 仍只做 load/normalize/
   validate 后回显，不运行 `-check-config` 预检。
+
+## 22. P72 数据面补充：portmap 统计与 status 投影
+
+> 追加节：不改变 §16–§19 的既有字段、端点或退出码；本节只扩展观测投影。
+
+`stats.Report`（`-stats-json` 与 `GET /debug/fwdstats`，既有 H01 端点）新增：
+
+| 字段 | 类型 | 契约 |
+|---|---|---|
+| `portmap` | object | 聚合计数：`accepts`/`dialed`/`active`/`bytes`/`errors`/`rejected`，未启用或未创建 manager 时全 0 |
+| `portmap_mappings` | array | 按 `id` 升序；空时为 `[]` 而非 `null`；元素字段固定为 `id`(string)、`direction`(`L`/`R`)、`proto`(string)、`bind`(string)、`target`(string)、`enabled`(bool)、`listening`(bool)、`active`(int)、`last_error`(string) |
+
+固定语义：
+
+- `portmap_mappings` 在运行中的 `GET /debug/fwdstats` 反映实时状态；启用中的
+  `L` 映射为 `listening=true`，禁用或已关闭的映射为 `false`，仍保留条目。
+- CLI 停止顺序中 portmap manager 在 `-stats-json` 输出前关闭，因此退出快照
+  的 `listening` 为 `false`，累计计数与映射条目保留。
+- `GET /metrics`（既有 H02 端点）在 tcpterm family 之后追加：
+  `fwdstack_portmap_{accepts,dialed,bytes,errors,rejected}_total`（counter）、
+  `fwdstack_portmap_active`（gauge，负值钳 0）、
+  `fwdstack_portmap_mapping_listening{id,direction,proto,bind}`、
+  `fwdstack_portmap_mapping_active{id,direction,proto,bind}`（gauge，负值钳 0）
+  与 `fwdstack_portmap_mapping_info{id,direction,proto,bind,target,enabled}`（1）。
+  映射样本按 `id` 升序、标签值按 Prometheus 规则转义；`last_error` 不进入
+  Prometheus 标签。
+- 新增投影不引入认证/TLS/写端点，不改变 H03–H05 的方法/路径/HEAD 契约，也
+  不改变启动/停止行、退出码或 trace 事件名。
+
+对应测试：`internal/stats/p72_portmap_test.go`、
+`internal/livestats/p72_portmap_test.go`、
+`internal/contracts/p72_portmap_stats_contract_test.go` 与
+`cmd/fwdstack/p72_portmap_stats_test.go`；跨包契约见
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25。

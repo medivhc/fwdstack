@@ -332,3 +332,17 @@ P71 不新增、不改名任何 trace 事件，也不增加字段。数据面中
 `dataplane.stop(reason=startup_error)`，行为与 P67/P68 相同。NAT 省略 `iface`
 生效后不再出现“规则只在接口 0 命中而其他接口无 NAT 改写”的隐性差异，但 trace
 事件本身不记录规则接口匹配明细。
+
+## P72 补充：portmap 观测投影的 trace 边界
+
+P72 不新增、重命名或删除任何 trace 事件名或字段。`port_map` 的 Apply/关闭
+沿用既有 `dataplane.start`/`startup_error`/`dataplane.stop` 与 P68 的
+portmap 边界，不产生逐映射事件；启用 `metrics` 时的 `metrics.start`/
+`metrics.stop`/`metrics.serve.error` 与 P69 一致。
+
+HTTP 抓取 `GET/HEAD /debug/fwdstats` 或 `/metrics` 只读取 `stats.Collector`
+快照，不写 trace；退出时 `-stats-json` 仍由 `writeStatsJSON` 在
+`dataplane.stop` 之前输出。新增的 `portmap`/`portmap_mappings` 字段只改变
+快照内容，不改变上述事件顺序。启用本地端口映射时，native TCP/forward 路径
+的既有 trace 与 `forward.drop` 原因仍按 P67/P68 记录；portmap 的
+`last_error` 文本仅出现在 stats JSON 中，不会作为 trace 字段重复记录。

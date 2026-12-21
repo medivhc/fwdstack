@@ -6134,3 +6134,29 @@ P71 只改新建流的规则选择（具体接口组优先于 `AnyInterface` 通
   也不作为性能基线。
 - 本轮 `go build ./...`、`go vet ./...` 与 `go test ./... -count=1` 已验证通过；
   未运行新的性能采样，不声称新的 ns/op 数字。
+
+## 70. P72 portmap 统计投影：复用既有 collector/livestats 序列化，无新增独立基准（2026-12-21）
+
+P72 只把已有的 `internal/portmap.Manager.Stats()/Status()` 接到
+`stats.Collector`、`stats.Report` 与 `livestats`，不修改 `forward.Engine`、
+队列、portmap relay 或逐包热路径，也不新增基准入口。因此本节不声明新的
+ns/op、B/op 或 allocs/op 数字；`docs/benchmarks.md` §67 的
+`BenchmarkPrometheusText`/`BenchmarkSnapshotJSON`/`BenchmarkFwdStatsHandler`
+仍是序列化/handler 参考基线，复跑时应使用相同 `-benchtime`/`-count` 与
+CPU 亲和性：
+
+- 观测投影代价只发生在显式抓取 HTTP 端点或退出时 `-stats-json` 的
+  `Snapshot.JSON()`：新增两个顶层字段（6 个聚合整数与映射状态数组）以及
+  `/metrics` 的 6 个聚合样本 + 每映射 3 个样本；portmap 未启用时映射数组为
+  空，开销固定且不在 `Ingest`/`Run`/relay 循环内。
+- 正确性由 `internal/stats/p72_portmap_test.go`、
+  `internal/livestats/p72_portmap_test.go`、
+  `internal/contracts/p72_portmap_stats_contract_test.go` 与
+  `cmd/fwdstack/p72_portmap_stats_test.go` 覆盖（排序、空数组、标签转义、
+  负 gauge 钳 0、并发 `-race`、实时与关闭快照），契约见
+  [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25。
+- 边界：未测量高基数映射数量（数百/数千条）下的 JSON/Prometheus 序列化
+  成本；当前 `port_map` 列表来自配置且规模通常很小，如未来支持大规模动态
+  映射应补独立基准。既有基准门禁（`go test ./...` 中的 gate 测试）不受
+  本轮改动影响；若共享主机偶发抖动，应按 `docs/benchmarks.md` §1–§2 记录
+  具体数值并串行复跑确认。

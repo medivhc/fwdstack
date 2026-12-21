@@ -506,3 +506,30 @@ P71 修复 P69/P70 验收发现的 P1 配置语义问题并收紧预检：
 `port_map.idle_timeout` 文档语义、trace 降级提示与入口文档历史表述不在本轮
 范围。详见 [CONFIG.md](CONFIG.md) §18、[api-contract.md](api-contract.md) §21、
 [DESIGN.md](DESIGN.md) 附录 M、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §24。
+
+## 19. P72 portmap 运行时观测投影能力补充
+
+P72 将 `internal/portmap.Manager` 的 `Stats()`/`Status()` 接入 `stats.Collector`，
+补齐端口映射的运行时可观测性：
+
+- `stats.Report`（`-stats-json` 与 `/debug/fwdstats` 共用）新增 `portmap`
+  聚合计数（`accepts`/`dialed`/`active`/`bytes`/`errors`/`rejected`）与按
+  `id` 排序的 `portmap_mappings` 状态数组（`id`/`direction`/`proto`/`bind`/
+  `target`/`enabled`/`listening`/`active`/`last_error`）；空数组稳定输出
+  `[]`，既有顶层键和字段不变。
+- `/metrics` 在 tcpterm family 后追加 portmap 聚合 counter/gauge 与逐映射
+  `mapping_listening`/`mapping_active`/`mapping_info`；标签按 Prometheus 规则
+  转义、映射按 `id` 升序、负 gauge 钳 0，`last_error` 仅在 JSON。
+- CLI `runDataplane` 在 `port_map` Apply 成功后注册 manager；仅有禁用条目时
+  仍创建 manager 以展示非监听状态；停止时先关闭 manager，退出快照保留映射
+  且 `listening=false`。启动/停止行、trace、错误路径与热路径不变。
+- 新增测试覆盖 stats collector/Report、livestats Prometheus/JSON、跨包
+  `config → portmap → collector → livestats` 以及真实 CLI 运行中/停止快照；
+  未新增依赖或独立基准（见 `docs/benchmarks.md` §70）。
+- 边界：`port_map` 仍仅支持 `tcp`，启用 `R` 仍因无 nexus `RemoteTransport`
+  在打开设备前失败；UDP 映射、`unix:` target、`fwdstack stats`、`log_level`
+  与 `tuncake`/gVisor 仍未实现。
+
+详见 [CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
+[DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25
+与 [benchmarks.md](benchmarks.md) §70。

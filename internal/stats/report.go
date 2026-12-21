@@ -2,10 +2,12 @@ package stats
 
 import (
 	"encoding/json"
+	"sort"
 	"time"
 
 	"github.com/medivhc/fwdstack/internal/conntrack"
 	"github.com/medivhc/fwdstack/internal/nat"
+	"github.com/medivhc/fwdstack/internal/portmap"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/tcpterm"
 )
@@ -26,6 +28,10 @@ type Report struct {
 	Conntrack ReportConntrack           `json:"conntrack"`
 	NAT       ReportNAT                 `json:"nat"`
 	TCPTerm   ReportTCPTerm             `json:"tcpterm"`
+	Portmap   ReportPortmap             `json:"portmap"`
+	// PortmapMappings is always an array (possibly empty), sorted by id, so
+	// scripts can iterate it without null checks.
+	PortmapMappings []ReportPortmapMapping `json:"portmap_mappings"`
 }
 
 // ReportCounters is one set of packet counters.
@@ -90,6 +96,31 @@ type ReportTCPTerm struct {
 	IdleTimeouts   uint64 `json:"idle_timeouts"`
 	Resets         uint64 `json:"resets"`
 	GracefulClosed uint64 `json:"graceful_closed"`
+}
+
+// ReportPortmap is the aggregate port-mapping snapshot.
+type ReportPortmap struct {
+	Accepts  uint64 `json:"accepts"`
+	Dialed   uint64 `json:"dialed"`
+	Active   int64  `json:"active"`
+	Bytes    uint64 `json:"bytes"`
+	Errors   uint64 `json:"errors"`
+	Rejected uint64 `json:"rejected"`
+}
+
+// ReportPortmapMapping is one mapping's status projection. Direction is the
+// configured CLI letter ("L" or "R"), Timings are omitted (the wire contract
+// only carries the operational state).
+type ReportPortmapMapping struct {
+	ID        string `json:"id"`
+	Direction string `json:"direction"`
+	Proto     string `json:"proto"`
+	Bind      string `json:"bind"`
+	Target    string `json:"target"`
+	Enabled   bool   `json:"enabled"`
+	Listening bool   `json:"listening"`
+	Active    int    `json:"active"`
+	LastError string `json:"last_error"`
 }
 
 func reportCounters(c Counters) ReportCounters {
@@ -160,6 +191,37 @@ func reportTCPTerm(s tcpterm.Stats) ReportTCPTerm {
 	}
 }
 
+func reportPortmap(s portmap.Stats) ReportPortmap {
+	return ReportPortmap{
+		Accepts:  s.Accepts,
+		Dialed:   s.Dialed,
+		Active:   s.Active,
+		Bytes:    s.Bytes,
+		Errors:   s.Errors,
+		Rejected: s.Rejected,
+	}
+}
+
+func reportPortmapMapping(st portmap.Status) ReportPortmapMapping {
+	dir := "L"
+	if st.Spec.Direction == portmap.RemoteForward {
+		dir = "R"
+	} else if st.Spec.Direction != portmap.LocalForward {
+		dir = "?"
+	}
+	return ReportPortmapMapping{
+		ID:        st.Spec.ID,
+		Direction: dir,
+		Proto:     st.Spec.Proto,
+		Bind:      st.Spec.Bind.String(),
+		Target:    st.Spec.Target,
+		Enabled:   st.Spec.Enabled,
+		Listening: st.Listening,
+		Active:    st.Active,
+		LastError: st.LastError,
+	}
+}
+
 func durationMS(d time.Duration) float64 {
 	if d <= 0 {
 		return 0
@@ -170,13 +232,15 @@ func durationMS(d time.Duration) float64 {
 // Report projects a snapshot onto the stable JSON shape.
 func (s Snapshot) Report() Report {
 	out := Report{
-		UptimeMS:  s.Uptime.Milliseconds(),
-		Global:    reportCounters(s.Global),
-		Ifaces:    make(map[string]ReportCounters, len(s.Ifaces)),
-		Queues:    make(map[string]ReportQueue, len(s.Queues)),
-		Conntrack: reportConntrack(s.CT),
-		NAT:       reportNAT(s.NAT),
-		TCPTerm:   reportTCPTerm(s.TCPTerm),
+		UptimeMS:        s.Uptime.Milliseconds(),
+		Global:          reportCounters(s.Global),
+		Ifaces:          make(map[string]ReportCounters, len(s.Ifaces)),
+		Queues:          make(map[string]ReportQueue, len(s.Queues)),
+		Conntrack:       reportConntrack(s.CT),
+		NAT:             reportNAT(s.NAT),
+		TCPTerm:         reportTCPTerm(s.TCPTerm),
+		Portmap:         reportPortmap(s.Portmap),
+		PortmapMappings: make([]ReportPortmapMapping, 0, len(s.PortmapMappings)),
 	}
 	if out.UptimeMS < 0 {
 		out.UptimeMS = 0
@@ -187,6 +251,12 @@ func (s Snapshot) Report() Report {
 	for id, q := range s.Queues {
 		out.Queues[itoa(id)] = reportQueue(q)
 	}
+	for _, st := range s.PortmapMappings {
+		out.PortmapMappings = append(out.PortmapMappings, reportPortmapMapping(st))
+	}
+	sort.Slice(out.PortmapMappings, func(i, j int) bool {
+		return out.PortmapMappings[i].ID < out.PortmapMappings[j].ID
+	})
 	return out
 }
 

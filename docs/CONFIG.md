@@ -900,3 +900,60 @@ fwdstack -config bad-portmap.yaml -check-config
 启动路径的输出/阶段边界不变。`port_map[].idle_timeout: 0` 仍采用 portmap
 固定默认 5 分钟，不继承 `tcp.idle_timeout`（与 §4.8 旧描述不一致，见
 P70 验收记录，后续单独收口）。
+
+## 19. P72 补充：`port_map` 统计与映射状态进入观测面
+
+> 追加节：不改写 §1–§18 的历史描述；`port_map` 字段、校验与 CLI 边界仍以
+> §4.8/§15 为准，本节记录 P72 新增的只读观测投影。
+
+### 19.1 `-stats-json` 与 `/debug/fwdstats`
+
+`stats.Report` 新增两个顶层键，既有键与类型不变：
+
+```json
+"portmap": {
+  "accepts": 0, "dialed": 0, "active": 0,
+  "bytes": 0, "errors": 0, "rejected": 0
+},
+"portmap_mappings": [
+  {
+    "id": "web", "direction": "L", "proto": "tcp",
+    "bind": "10.0.0.1:8080", "target": "10.0.0.2:80",
+    "enabled": true, "listening": true, "active": 0, "last_error": ""
+  }
+]
+```
+
+- `portmap` 来自 manager 的聚合计数器：`accepts`（接受入站连接）、`dialed`
+  （向 target 发起出站连接）、`active`（当前活跃连接数）、`bytes`（双向
+  relay 字节）、`errors`（dial/relay/accept 等错误）、`rejected`
+  （`max_conns` 或关闭后拒绝）。
+- `portmap_mappings` 来自 `Status()`：按 `id` 升序，**始终是数组**（没有映射
+  时编码为 `[]`，不是 `null`）；`direction` 是 `L`/`R`，`proto` 是归一化后
+  的小写协议名，`bind` 是 `host:port`，`target` 保持配置字符串；`listening`
+  与 `active` 反映请求时刻的运行状态，`last_error` 是该映射最近一次失败
+  文本（成功后清空）。`idle_timeout`/`max_conns` 等静态配置参数不进入该投影。
+- 未启用 `port_map` 时 `portmap` 为零值、`portmap_mappings` 为 `[]`；仅有
+  `enabled: false` 条目的配置仍会创建 manager 并在数组中显示非监听状态。
+- 停止阶段先关闭 portmap manager，再输出 `-stats-json`；因此退出时映射仍
+  保留在 `portmap_mappings` 中，但 `listening` 已为 `false`，累计计数保留。
+  运行中通过 `/debug/fwdstats` 抓取时看到的是实时 `listening` 值。
+
+### 19.2 `/metrics` 新增指标族
+
+在既有 tcpterm family 之后追加（`/metrics` 的 family 顺序因此为 全局→接口→
+队列→conntrack→NAT→tcpterm→portmap）：
+
+- 聚合：`fwdstack_portmap_accepts_total`、`fwdstack_portmap_dialed_total`、
+  `fwdstack_portmap_bytes_total`、`fwdstack_portmap_errors_total`、
+  `fwdstack_portmap_rejected_total`（counter）与
+  `fwdstack_portmap_active`（gauge，负值钳 0）。
+- 逐映射（按 `id` 升序；标签值按 Prometheus 规则转义）：
+  `fwdstack_portmap_mapping_listening{id,direction,proto,bind}`（gauge，1/0）、
+  `fwdstack_portmap_mapping_active{id,direction,proto,bind}`（gauge，负值钳 0）
+  与 `fwdstack_portmap_mapping_info{id,direction,proto,bind,target,enabled}`
+  （info gauge，恒为 1）。
+- `last_error` 只出现在 JSON 投影，不进入 Prometheus 标签；错误计数通过
+  `fwdstack_portmap_errors_total` 告警，具体文本用 `/debug/fwdstats` 查看。
+- 这些指标只在抓取时从同一快照读取，不写 trace、不改变端口映射状态，也不进入
+  `forward.Engine.Ingest`/relay 逐包路径。

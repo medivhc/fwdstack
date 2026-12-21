@@ -9,6 +9,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/clock"
 	"github.com/medivhc/fwdstack/internal/conntrack"
 	"github.com/medivhc/fwdstack/internal/nat"
+	"github.com/medivhc/fwdstack/internal/portmap"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/tcpterm"
 )
@@ -31,7 +32,11 @@ type Snapshot struct {
 	NAT     nat.Stats
 	Queues  map[int]queue.Stats
 	TCPTerm tcpterm.Stats
-	Uptime  time.Duration
+	// Portmap aggregates the -L/-R port mapping counters and carries one
+	// status entry per configured mapping (sorted by id in the Report).
+	Portmap         portmap.Stats
+	PortmapMappings []portmap.Status
+	Uptime          time.Duration
 }
 
 // QueueSource is the subset of queue.Discipline used by the collector.
@@ -54,6 +59,12 @@ type TCPTermSource interface {
 	Stats() tcpterm.Stats
 }
 
+// PortmapSource is the subset of portmap.Manager used by the collector.
+type PortmapSource interface {
+	Stats() portmap.Stats
+	Status() []portmap.Status
+}
+
 // Collector gathers counters from the subsystems. Its zero value is usable;
 // Set/Add methods and Snapshot are safe for concurrent use.
 type Collector struct {
@@ -68,6 +79,7 @@ type Collector struct {
 	ct     ConntrackSource
 	nat    NATSource
 	tcp    TCPTermSource
+	pm     PortmapSource
 }
 
 // NewCollector returns an empty collector whose uptime starts now.
@@ -196,6 +208,17 @@ func (c *Collector) SetTCPTerm(src TCPTermSource) {
 	c.mu.Unlock()
 }
 
+// SetPortmap registers or clears the port-mapping stats/status source.
+func (c *Collector) SetPortmap(src PortmapSource) {
+	c.mu.Lock()
+	if isNilSource(src) {
+		c.pm = nil
+	} else {
+		c.pm = src
+	}
+	c.mu.Unlock()
+}
+
 // Snapshot returns the current snapshot. Maps and nested Reason maps are
 // copies, so callers cannot mutate collector or source state.
 func (c *Collector) Snapshot() Snapshot {
@@ -225,7 +248,7 @@ func (c *Collector) Snapshot() Snapshot {
 			src QueueSource
 		}{id: id, src: src})
 	}
-	ct, natSrc, tcpSrc := c.ct, c.nat, c.tcp
+	ct, natSrc, tcpSrc, pmSrc := c.ct, c.nat, c.tcp, c.pm
 	c.mu.Unlock()
 
 	if ct != nil {
@@ -236,6 +259,14 @@ func (c *Collector) Snapshot() Snapshot {
 	}
 	if tcpSrc != nil {
 		out.TCPTerm = tcpSrc.Stats()
+	}
+	if pmSrc != nil {
+		out.Portmap = pmSrc.Stats()
+		if status := pmSrc.Status(); len(status) > 0 {
+			out.PortmapMappings = append([]portmap.Status(nil), status...)
+		} else {
+			out.PortmapMappings = []portmap.Status{}
+		}
 	}
 	for _, q := range queues {
 		out.Queues[q.id] = cloneQueueStats(q.src.Stats())

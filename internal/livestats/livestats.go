@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/medivhc/fwdstack/internal/portmap"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/stats"
 )
@@ -298,6 +299,43 @@ func PrometheusText(s stats.Snapshot) []byte {
 		"TCP termination connections closed gracefully.")
 	appendUint(&b, "fwdstack_tcpterm_graceful_closed_total", "", s.TCPTerm.GracefulClosed)
 
+	writeFamily(&b, "fwdstack_portmap_accepts_total", "counter",
+		"Port mapping inbound connections or datagrams accepted.")
+	appendUint(&b, "fwdstack_portmap_accepts_total", "", s.Portmap.Accepts)
+	writeFamily(&b, "fwdstack_portmap_dialed_total", "counter",
+		"Port mapping outbound connections dialed.")
+	appendUint(&b, "fwdstack_portmap_dialed_total", "", s.Portmap.Dialed)
+	writeFamily(&b, "fwdstack_portmap_active", "gauge",
+		"Currently active port mapping connections.")
+	appendUint(&b, "fwdstack_portmap_active", "", uint64(maxInt64(s.Portmap.Active)))
+	writeFamily(&b, "fwdstack_portmap_bytes_total", "counter",
+		"Bytes relayed by port mappings.")
+	appendUint(&b, "fwdstack_portmap_bytes_total", "", s.Portmap.Bytes)
+	writeFamily(&b, "fwdstack_portmap_errors_total", "counter",
+		"Port mapping accept, dial and relay errors.")
+	appendUint(&b, "fwdstack_portmap_errors_total", "", s.Portmap.Errors)
+	writeFamily(&b, "fwdstack_portmap_rejected_total", "counter",
+		"Port mapping connections rejected by limits or shutdown.")
+	appendUint(&b, "fwdstack_portmap_rejected_total", "", s.Portmap.Rejected)
+
+	mappings := append([]portmap.Status(nil), s.PortmapMappings...)
+	sort.Slice(mappings, func(i, j int) bool { return mappings[i].Spec.ID < mappings[j].Spec.ID })
+	writeFamily(&b, "fwdstack_portmap_mapping_listening", "gauge",
+		"Whether one port mapping listener is currently active (1 or 0).")
+	for _, st := range mappings {
+		appendUint(&b, "fwdstack_portmap_mapping_listening", portmapLabels(st, false), boolUint(st.Listening))
+	}
+	writeFamily(&b, "fwdstack_portmap_mapping_active", "gauge",
+		"Currently active connections of one port mapping.")
+	for _, st := range mappings {
+		appendUint(&b, "fwdstack_portmap_mapping_active", portmapLabels(st, false), uint64(maxInt(st.Active)))
+	}
+	writeFamily(&b, "fwdstack_portmap_mapping_info", "gauge",
+		"Static metadata for one port mapping (always 1).")
+	for _, st := range mappings {
+		appendUint(&b, "fwdstack_portmap_mapping_info", portmapLabels(st, true), 1)
+	}
+
 	return []byte(b.String())
 }
 
@@ -330,6 +368,31 @@ func appendFloat(b *strings.Builder, name, labels string, v float64) {
 	b.WriteByte(' ')
 	b.WriteString(strconv.FormatFloat(v, 'f', 6, 64))
 	b.WriteByte('\n')
+}
+
+func portmapLabels(st portmap.Status, withTarget bool) string {
+	dir := "L"
+	if st.Spec.Direction == portmap.RemoteForward {
+		dir = "R"
+	} else if st.Spec.Direction != portmap.LocalForward {
+		dir = "?"
+	}
+	labels := `{id="` + escapeLabelValue(st.Spec.ID) +
+		`",direction="` + dir +
+		`",proto="` + escapeLabelValue(st.Spec.Proto) +
+		`",bind="` + escapeLabelValue(st.Spec.Bind.String()) + `"`
+	if withTarget {
+		labels += `,target="` + escapeLabelValue(st.Spec.Target) +
+			`",enabled="` + strconv.FormatBool(st.Spec.Enabled) + `"`
+	}
+	return labels + "}"
+}
+
+func boolUint(v bool) uint64 {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func ifaceLabel(id int) string {

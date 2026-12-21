@@ -676,3 +676,23 @@ ExecReload=/bin/kill -HUP $MAINPID
   投影、默认启动路径的阶段错误（`stage=queue`/`stage=portmap`/`stage=nat`）与
   数据面 trace 事件名不变；`port_map[].idle_timeout: 0` 仍取固定 5 分钟，不
   继承 `tcp.idle_timeout`。NAT 规则仍只在启动时构建，修改后需重启。
+
+## 19. P72 部署补充：用 portmap 观测字段排障
+
+P72 把 `port_map` 的运行时状态接入 P69 的观测面，部署脚本无需额外端点：
+
+- 运行中抓取 `GET /debug/fwdstats`，检查 `portmap_mappings[]`：`enabled=true`
+  的 `L` 映射应出现 `listening=true`；若 `last_error` 非空，常见原因是对端
+  不可达、dial 失败、`max_conns` 拒绝或发布/监听失败。`portmap.active` 与
+  每映射 `active` 反映当前活跃连接数；`accepts`/`dialed`/`bytes`/`errors`/
+  `rejected` 累计计数适合做容量和错误率趋势。
+- Prometheus 抓取无需改动路径与认证边界，只需在 dashboard/alert 中使用新增
+  family：`fwdstack_portmap_errors_total`（错误增长）、
+  `fwdstack_portmap_rejected_total`（`max_conns` 或停止期间拒绝）、
+  `fwdstack_portmap_mapping_listening{id,direction,proto,bind}`（预期监听的
+  映射是否掉线）以及 `fwdstack_portmap_active` / `bytes_total`。
+- 启动前后观察点：启动成功后应看到启用映射 `listening=1`；进程退出后的
+  `-stats-json` 中映射仍保留但 `listening=false`（停止阶段先关闭 manager），
+  累计计数保留，可据此区分“启动失败未监听”和“正常停止”。
+- 启动/停止日志行、`-stats-json` 既有字段、trace 事件和 `-check-config`
+  行为均未改变；`metrics:` 仍无认证/TLS，远程抓取继续放在管理网或反向代理后。

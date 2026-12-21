@@ -251,3 +251,37 @@ P69/P70 验收报告记录 1 项 P1（省略 NAT `iface` 静默绑定接口 0）
 - 没有常驻日志级别管线（`log_level` 仅校验/回显），也没有新的 `-L` relay
   独立基准；`port_map[].idle_timeout: 0` 仍为 portmap 固定默认 5 分钟而非
   继承 `tcp.idle_timeout`（仅文档与代码语义仍待统一）。
+
+## 12. P72 回填：portmap 观测投影缺口状态（2026-12-21）
+
+§8/P68 记录的“portmap 的 `Status`/`Stats` 尚未进入 `-stats-json`，也没有
+HTTP 指标端点”在 P69 之后只补了通用端点；本节只追加 P72 现状，不改写
+§1–§11 的历史结论。
+
+已回填：
+
+- `internal/stats` 新增 `PortmapSource`、`Collector.SetPortmap` 与
+  `Snapshot.Portmap`/`PortmapMappings`；`stats.Report`（`-stats-json` 与
+  `/debug/fwdstats` 同源）新增 `portmap` 聚合计数（accepts/dialed/active/
+  bytes/errors/rejected）与按 `id` 排序的 `portmap_mappings` 状态数组
+  （id/direction/proto/bind/target/enabled/listening/active/last_error；空时
+  稳定输出 `[]`）。
+- `internal/livestats` 在 `/metrics` 追加 portmap 聚合 counter/gauge 与逐映射
+  `mapping_listening`/`mapping_active`/`mapping_info` 样本；标签按 Prometheus
+  规则转义、映射按 `id` 升序、负 gauge 钳 0，`last_error` 只保留在 JSON。
+- CLI `runDataplane` 在 `port_map` Apply 成功后把 manager 注册到共享
+  collector；仅禁用条目时也保留 manager 展示非监听状态；停止阶段先关闭
+  manager，退出时 `-stats-json` 保留映射且 `listening=false`，运行中端点
+  反映实时监听状态。启动/停止行、trace 事件与逐包热路径不变。
+
+仍未回填（截至 P72 支线）：
+
+- 没有 nexus `RemoteTransport` 适配器与 CLI `direction: R` 运行路径，也没有
+  远端映射认证/ACL；`proto` 仍只支持 `tcp`，`target` 仍只支持 `host:port`
+  （不支持 UDP 映射或 `unix:`）。
+- 没有 `fwdstack stats` 子命令、`log_level` 落地或磁盘满/背压降级策略；
+  `metrics:` 端点仍无认证/TLS/ACL，默认仅回环。
+- `internal/queue/tuncake` 与 `internal/tcpterm/gvisor` adapter 仍为 stub；
+  IPv6 不做 NAT66，NAT 端口块持久化/重启保留与 ALG 仍未实现。
+- 未新增 portmap 独立吞吐/延迟或大规模映射序列化基准；性能参考仍以既有
+  native/forward/§63 与 §67 为准。

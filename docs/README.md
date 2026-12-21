@@ -257,3 +257,15 @@ P71 修复省略 NAT `iface` 静默绑定接口 0 的 P1：`internal/nat` 新增
 错误，拒绝本构建不可用的启用 `R` 与 `tuncake`。见 [CONFIG.md](CONFIG.md) §18、
 [api-contract.md](api-contract.md) §21、[DESIGN.md](DESIGN.md) 附录 M、
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §24、[benchmarks.md](benchmarks.md) §69。
+
+## 19. P72 增补
+
+P72 把 `internal/portmap.Manager` 的 `Stats()`/`Status()` 接入 `stats.Collector`：
+`stats.Report`（同时用于 `-stats-json` 与 `/debug/fwdstats`）新增 `portmap`
+聚合计数与按 `id` 排序的 `portmap_mappings` 状态数组（空时 `[]`）；
+`/metrics` 追加 portmap 聚合 counter/gauge 与逐映射 `listening/active/info`
+样本。`runDataplane` 在 Apply 成功后注册 manager，仅有禁用映射时也保留非监听
+状态；停止阶段先关闭 manager，退出快照中映射保留且 `listening=false`。见
+[CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
+[DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25、
+[benchmarks.md](benchmarks.md) §70。

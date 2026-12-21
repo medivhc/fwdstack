@@ -2774,3 +2774,44 @@ Prometheus 名统一加 `fwdstack_` 前缀，counter 以 `_total` 结尾，gauge
   `natConfigFromConfig` 测试助手把空 `iface` 映射为 `nat.AnyInterface`。
 - 本轮未新增独立基准（`docs/benchmarks.md` §69）；热路径只在新建流匹配规则时
   选择具体/通配两组，未新增每包分配或依赖。
+
+## 附录 N：P72 portmap 统计与状态观测投影（2026-12-21）
+
+### N.1 数据源与 collector
+
+`internal/portmap.Manager` 已提供 `Stats() Stats` 与 `Status() []Status`，
+但 P69 的 collector 只挂了 conntrack/NAT/tcpterm。P72 在不改变 portmap 数据面
+实现的前提下新增只读适配：
+
+- `stats.PortmapSource` 定义为 `Stats() portmap.Stats` 与
+  `Status() []portmap.Status` 的组合接口；`Manager` 直接满足。
+- `Collector.SetPortmap(src)` 注册/清除数据源（用既有反射 nil 判断处理 typed
+  nil）；`Snapshot()` 在锁外读取 `Stats()`/`Status()`，并拷贝状态 slice，避免
+  调用方修改快照影响数据源。
+- `Snapshot` 新增 `Portmap portmap.Stats` 与 `PortmapMappings []portmap.Status`。
+
+### N.2 JSON 与 Prometheus 投影
+
+- `stats.Report` 新增顶层 `portmap`（6 个聚合字段）与 `portmap_mappings`
+  （按 `id` 排序的稳定元素结构；方向转 `L`/`R`，状态值拷贝）。无源或无映射
+  时 `portmap_mappings` 投影为空数组 `[]`；既有 `uptime_ms`/`global`/
+  `ifaces`/`queues`/`conntrack`/`nat`/`tcpterm` 字段不变。
+- `livestats.PrometheusText` 在 tcpterm family 后追加 portmap 聚合
+  counter/gauge 与逐映射 `listening`/`active`/`info`；逐映射样本按 `id`
+  升序，标签值复用 `escapeLabelValue`，负的 `active` 钳 0。`last_error` 只
+  保留在 JSON 中，避免错误文本造成标签基数与泄漏问题。
+- 两个端点仍从同一 `stats.Snapshot` 投影；抓取不写 trace、不改变 portmap
+  状态，也不进入逐包路径。
+
+### N.3 CLI 接线、生命周期与边界
+
+- `runDataplane` 在 `portMgr.Apply(ctx, portSpecs)` 成功后调用
+  `collector.SetPortmap(portMgr)`。仅有禁用条目（含禁用 `R`）时也创建
+  manager，以便状态数组显示非监听映射；启用 `R` 仍在打开设备前失败，启用
+  `L` 的 native 栈/hostpath 接线不变。
+- 停止顺序保持先关闭端口映射 manager，再输出 `-stats-json`：退出快照中映射
+  仍保留，但 `listening=false`；运行中 `/debug/fwdstats`/`/metrics` 抓取则
+  反映实时 `listening`。启动/停止行、`stage=` 失败边界与 trace 事件不变。
+- 边界：`port_map` 仍只支持 `tcp`，`R` 仍需 nexus `RemoteTransport`（本构建
+  无适配器）；`fwdstack stats` 子命令、`log_level` 落地、`tuncake`/gVisor
+  adapter、NAT66/端口块持久化/ALG 仍未实现；本轮不新增依赖或独立基准。

@@ -482,6 +482,11 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			return fail("portmap", fmt.Errorf("create native TCP stack: %w", perr))
 		}
 		hostTable = hostpath.New()
+	}
+	if len(portSpecs) > 0 {
+		// Even when every mapping is disabled (or only remote disabled entries
+		// exist), keep a manager so Status/Stats expose the configured entries
+		// as non-listening mappings instead of omitting them from snapshots.
 		portMgr = portmap.NewManager(cfg, tcpStack, &net.Dialer{Timeout: 10 * time.Second}, nil)
 	}
 
@@ -573,6 +578,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		if aerr := portMgr.Apply(ctx, portSpecs); aerr != nil {
 			return fail("portmap", fmt.Errorf("apply port mappings: %w", aerr))
 		}
+		collector.SetPortmap(portMgr)
 		syncHostListeners(hostTable, activeListeners, portMgr.Status())
 	}
 	for _, addr := range opts.BindUDP {

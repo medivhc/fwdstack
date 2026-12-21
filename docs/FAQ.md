@@ -710,3 +710,37 @@ P71 给 `-check-config` 增加了与运行时一致的预检：
 进程启动时由 `natConfigFromConfig` 构建规则后不再重新加载；要生效需重启
 （配置热重载属于后续工作）。“省略 `iface` 通配”也不是动态匹配所有名称，
 而是匹配所有运行时接口索引。
+
+## 19. P72 补充：portmap 统计与状态怎么看
+
+**端口映射的接受/拨号/字节/错误计数在哪里？**
+`-stats-json`、运行中的 `GET /debug/fwdstats` 与 `GET /metrics` 都包含
+`portmap`：JSON 的 `portmap` 对象为 `accepts`/`dialed`/`active`/`bytes`/
+`errors`/`rejected`；Prometheus 对应
+`fwdstack_portmap_{accepts,dialed,bytes,errors,rejected}_total` 与
+`fwdstack_portmap_active`（gauge）。portmap 未启用或未创建 manager 时这些
+值全为 0。
+
+**如何确认某个映射在监听、当前有几条连接、最近错误是什么？**
+看 `/debug/fwdstats` 或 `-stats-json` 的 `portmap_mappings` 数组：按 `id`
+升序，元素包含 `id`、`direction`（`L`/`R`）、`proto`、`bind`、`target`、
+`enabled`、`listening`、`active`、`last_error`。没有映射时数组编码为 `[]`。
+`/metrics` 提供逐映射 `fwdstack_portmap_mapping_listening{id,direction,proto,bind}`
+与 `fwdstack_portmap_mapping_active{...}`，以及带 `target`/`enabled` 标签的
+`fwdstack_portmap_mapping_info`；`last_error` 文本只在 JSON 中，避免错误信息
+进入 Prometheus 标签。
+
+**为什么禁用的映射也出现在 `portmap_mappings` 里？**
+禁用条目以 `enabled=false`、`listening=false` 保留在状态数组中，便于确认配置
+已被加载以及为何没有监听；只有启用 `L` 映射才会真正创建 listener。仅含禁用
+映射（包括禁用 `R`）的配置仍可启动。
+
+**为什么进程停止后的 `-stats-json` 里映射还在但 `listening` 是 `false`？**
+停止阶段先关闭 portmap manager，再输出退出快照；已累计的计数与映射条目保留，
+监听状态归零是预期行为。运行中抓取 `/debug/fwdstats`/`/metrics` 看到的才是
+实时 `listening`。
+
+**`/metrics` 中 `last_error` 为什么查不到？**
+它只作为字符串出现在 JSON 投影，Prometheus 只提供
+`fwdstack_portmap_errors_total` 计数；需要定位具体错误时抓取
+`/debug/fwdstats` 查看对应映射的 `last_error`。

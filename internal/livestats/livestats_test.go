@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/medivhc/fwdstack/internal/conntrack"
 	"github.com/medivhc/fwdstack/internal/nat"
+	"github.com/medivhc/fwdstack/internal/portmap"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/stats"
 	"github.com/medivhc/fwdstack/internal/tcpterm"
@@ -66,6 +68,13 @@ func testSnapshot() stats.Snapshot {
 			Conns: 2, Accepted: 3, Dialed: 2, Injected: 4, InjectDrops: 1,
 			Outbound: 5, HandshakeErr: 1, Retransmits: 2, Recovered: 1,
 			Dropped: 1, RateLimited: 1, IdleTimeouts: 1, Resets: 1, GracefulClosed: 1,
+		},
+		Portmap: portmap.Stats{Accepts: 9, Dialed: 7, Active: 2, Bytes: 7000, Errors: 1, Rejected: 3},
+		PortmapMappings: []portmap.Status{
+			{Spec: portmap.Spec{
+				ID: "web", Direction: portmap.LocalForward, Proto: "tcp",
+				Bind: netip.MustParseAddrPort("10.0.0.1:8080"), Target: "10.0.0.2:80", Enabled: true,
+			}, Listening: true, Active: 2},
 		},
 	}
 }
@@ -219,6 +228,15 @@ func TestMetricsEndpointPrometheusFormat(t *testing.T) {
 		"fwdstack_tcpterm_idle_timeouts_total 1\n",
 		"fwdstack_tcpterm_resets_total 1\n",
 		"fwdstack_tcpterm_graceful_closed_total 1\n",
+		"fwdstack_portmap_accepts_total 9\n",
+		"fwdstack_portmap_dialed_total 7\n",
+		"fwdstack_portmap_active 2\n",
+		"fwdstack_portmap_bytes_total 7000\n",
+		"fwdstack_portmap_errors_total 1\n",
+		"fwdstack_portmap_rejected_total 3\n",
+		"fwdstack_portmap_mapping_listening{id=\"web\",direction=\"L\",proto=\"tcp\",bind=\"10.0.0.1:8080\"} 1\n",
+		"fwdstack_portmap_mapping_active{id=\"web\",direction=\"L\",proto=\"tcp\",bind=\"10.0.0.1:8080\"} 2\n",
+		"fwdstack_portmap_mapping_info{id=\"web\",direction=\"L\",proto=\"tcp\",bind=\"10.0.0.1:8080\",target=\"10.0.0.2:80\",enabled=\"true\"} 1\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("metrics body missing %q", want)

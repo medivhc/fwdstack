@@ -2202,3 +2202,33 @@ B/op 与 allocs/op 在 5 样本内一致（41,352/42、3,299/21、5,374/34）。
 | `TestP71CheckConfigRuntimePreflight`（`cmd/fwdstack/p71_preflight_test.go`） | `-check-config`：合法 FIFO raw 与禁用 `R` 通过；启用 `R` 退出 1 并提示 `RemoteTransport`；两个队列的未知 raw 键与越界阈值一次性聚合；`shaper` 缺 `rate`、`ifaces[0].queue: fair` 缺 `rate`、`tuncake`（`unknown kind`）、DNAT 0 端口、v4-mapped 重复 bind 均退出 1 且 stdout 为空 |
 | `internal/contracts/runtime_adapters_contract_test.go` | 测试助手 `natConfigFromConfig` 同步空 `iface` → `nat.AnyInterface`，`TestContractConfigConntrackNATBoundary` 继续通过 |
 | 文档与边界 | `docs/CONFIG.md` §18、`docs/DESIGN.md` 附录 M、`docs/api-contract.md` §21、`docs/PRODUCT-GAPS.md` §11、`docs/benchmarks.md` §69、`docs/FAQ.md` §18、`docs/DEPLOYMENT.md` §18、`docs/RELEASE.md` §18、`docs/TRACE.md` P71、`docs/README.md` §18、README P71、CHANGELOG 只追加/补充本轮说明；库级 `config.Validate` 仍不拒绝启用 `R`/`tuncake`，默认启动路径的阶段/trace 边界与 `-stats-json` 投影不变 |
+
+## 25. P72 续记：portmap `Status`/`Stats` 经 collector 进入 `-stats-json`、`/debug/fwdstats` 与 `/metrics`（2026-12-21）
+
+P72 只追加只读观测投影，不改动 portmap relay、数据面转发、既有 JSON 字段或
+Prometheus family 的语义。契约矩阵：
+
+| 用例 | 断言 |
+|---|---|
+| `TestCollectorPortmapSourceSnapshotCopyAndClear`（`internal/stats/p72_portmap_test.go`） | `Collector.SetPortmap` 后 `Snapshot().Portmap` 等于 `Manager.Stats()`、`PortmapMappings` 拷贝全部 `Status`；修改返回 slice 不污染后续快照；typed nil source 清除后归零且数组为空 |
+| `TestReportPortmapJSONShapeAndDeterministicOrdering`（同上） | `Snapshot.JSON()` 同时包含 `portmap` 与 `portmap_mappings` 顶层键；`portmap` 六字段值一致；映射按 `id` 升序，`direction` 为 `L`/`R`、`bind` 为 `host:port`、`enabled`/`listening`/`active`/`last_error` 保留；零快照编码 `portmap_mappings: []` 而非 `null` |
+| `TestCollectorPortmapConcurrentSnapshots`（同上） | 并发 `Snapshot()` 与交替 `SetPortmap(pm/nil)` 在 `-race` 下无数据竞争 |
+| `TestPrometheusPortmapMappingOrderLabelsAndEscaping`（`internal/livestats/p72_portmap_test.go`） | `/metrics` 聚合样本 `fwdstack_portmap_{accepts,dialed,bytes,errors,rejected}_total` 与 `active` 存在，负 active 钳 0；逐映射 `listening`/`active`/`info` 按 id 升序，`"` 转义为 `\"`，`last_error` 不进入标签 |
+| `TestFwdStatsEndpointIncludesPortmapProjection`（同上） | `/debug/fwdstats` 与 `Snapshot.JSON()` 同源，含 `"portmap"`/`"portmap_mappings"` 以及 `id`/`direction`/`listening` 字段 |
+| `TestContractPortmapStatsProjection`（`internal/contracts/p72_portmap_stats_contract_test.go`） | `config.Parse` 的启用 `L` 与禁用 `R` 映射经 `portmap.NewManager.Apply` 后注册到 `stats.Collector`：`Snapshot`/JSON/Prometheus 三处都显示 `web` listening=true、`ssh` listening=false；关闭 manager 后快照保留两映射且 `web` listening=false；既有 JSON 键与 Prometheus family 不丢失 |
+| `TestRunDataplanePortmapStatsProjectionLiveAndShutdown`（`cmd/fwdstack/p72_portmap_stats_test.go`） | 真实 `runDataplane` 启用 `metrics` 并配置启用 `L` + 禁用 `R`：运行中 `/debug/fwdstats` 返回 `portmap_mappings` 两条（ssh 非监听、web 监听），`portmap` 为零；`/metrics` 含 portmap 聚合 0 值与逐映射 listening/info 样本；SIGTERM 后 `-stats-json` 行可解析，映射仍保留且 `web` listening=false，stderr 空 |
+| `TestRunDataplaneDisabledOnlyPortMapStatusProjected`（同上） | 仅含禁用 `R` 映射的配置仍成功启动并创建 manager，退出后 `OnStats` collector 快照含该映射（`enabled=false`、`listening=false`、`last_error=""`）且聚合计数为零 |
+| 文档与边界 | 只追加 `docs/CONFIG.md` §19、`docs/api-contract.md` §22、`docs/DESIGN.md` 附录 N、本文件 §25、`docs/FAQ.md` §19、`docs/DEPLOYMENT.md` §19、`docs/RELEASE.md` §19、`docs/TRACE.md` P72、`docs/PRODUCT-GAPS.md` §12、`docs/benchmarks.md` §70、`docs/README.md` §19、`README.md`、`CHANGELOG.md`；不改 `port_map`/`forward`/queue 数据面实现或热路径，不新增依赖；`port_map` 仍仅 `tcp` 且禁用 `R` 仍可启动 |
+
+复验命令：
+
+```sh
+go test ./internal/stats -run 'Portmap' -count=1 -race -v
+go test ./internal/livestats -run 'Portmap|FwdStatsEndpointIncludes' -count=1 -race -v
+go test ./internal/contracts -run '^TestContractPortmapStatsProjection$' -count=1 -v
+go test ./cmd/fwdstack -run 'PortMap' -count=1 -race -v
+go build ./...
+go vet ./...
+go test ./... -count=1
+git diff --check
+```

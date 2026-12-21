@@ -74,6 +74,33 @@ versioning; dates are UTC.
   api-contract §21、DESIGN 附录 M、CONTRACT-MATRIX §24、FAQ §18、
   DEPLOYMENT §18、RELEASE §18、TRACE P71、PRODUCT-GAPS §11、docs/README §18
   与 README P71。
+- P72 portmap 运行时观测投影：`internal/stats` 新增 `PortmapSource`
+  (`Stats()`/`Status()`)、`Collector.SetPortmap` 与 `Snapshot.Portmap`/
+  `PortmapMappings`；`stats.Report` 新增 `portmap`（`accepts`/`dialed`/
+  `active`/`bytes`/`errors`/`rejected`）与 `portmap_mappings`（按 `id` 排序的
+  `id`/`direction`/`proto`/`bind`/`target`/`enabled`/`listening`/`active`/
+  `last_error` 数组，空时稳定输出 `[]`，既有顶层键与字段不变）。原
+  `internal/portmap.Manager` 的聚合计数与逐映射状态第一次进入 `-stats-json`
+  与 `/debug/fwdstats`。`internal/livestats` 在 `/metrics` 的 tcpterm family
+  之后追加 6 个 portmap 聚合 counter/gauge
+  （`fwdstack_portmap_{accepts,dialed,bytes,errors,rejected}_total`、
+  `fwdstack_portmap_active`）以及逐映射
+  `fwdstack_portmap_mapping_{listening,active,info}`（标签
+  `id/direction/proto/bind` 或加 `target/enabled`，按 id 升序、标签转义、
+  负 gauge 钳 0；`last_error` 仅保留在 JSON）。CLI `runDataplane` 在
+  `port_map` 成功 `Apply` 后把 manager 注册到同一个 `stats.Collector`，
+  并保留仅有禁用条目时的 manager 以投影非监听状态；启用本地映射时运行中
+  端点显示 `listening=true/1`，停止阶段先关闭 manager，退出时 `-stats-json`
+  保留映射并把 `listening` 置 `false`；启动/停止行与既有 trace 事件不变。
+  新增 `internal/stats/p72_portmap_test.go`、
+  `internal/livestats/p72_portmap_test.go`、
+  `internal/contracts/p72_portmap_stats_contract_test.go` 与
+  `cmd/fwdstack/p72_portmap_stats_test.go`；未新增依赖或独立基准
+  （`docs/benchmarks.md` §70，P69 §67 序列化基线仍可复跑）。同步
+  `docs/CONFIG.md` §19、`docs/api-contract.md` §22、`docs/DESIGN.md` 附录 N、
+  `docs/CONTRACT-MATRIX.md` §25、`docs/FAQ.md` §19、`docs/DEPLOYMENT.md` §19、
+  `docs/RELEASE.md` §19、`docs/TRACE.md` P72、`docs/PRODUCT-GAPS.md` §12、
+  `docs/README.md` §19 与 README P72。
 - P68 端口映射 `-L/-R` 落地并接入 CLI `-L`：`internal/portmap` 实现真实
   `Manager`（`Apply` 声明式 reconcile、归一化/重复校验、同 bind 原地更新、
   先建新后关旧、`Publish` 最多尝试 3 次/失败回滚与 `LastError`、`Status` 排序、

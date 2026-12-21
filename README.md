@@ -1049,3 +1049,44 @@ metrics:
 > [docs/DESIGN.md](docs/DESIGN.md) 附录 M、
 > [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §24 与
 > [docs/benchmarks.md](docs/benchmarks.md) §69。
+
+## P72 更新：portmap 运行时统计与映射状态接入观测面（2026-12-21）
+
+P68 的 `port_map` `Manager` 已经维护 `Stats()`（accepts/dialed/active/bytes/
+errors/rejected）与 `Status()`（每个映射的 spec、listening、active、
+last_error），但此前没有进入观测面。P72 把它们接入同一个 `stats.Collector`，
+因此 `-stats-json`、常驻 `GET /debug/fwdstats` 与 `GET /metrics` 现在都能回答
+“端口映射有没有在监听、当前有多少连接、relay 了多少字节、拒了多少连接”：
+
+```json
+{
+  "portmap": {"accepts": 0, "dialed": 0, "active": 0, "bytes": 0, "errors": 0, "rejected": 0},
+  "portmap_mappings": [
+    {"id": "ssh", "direction": "R", "proto": "tcp", "bind": "0.0.0.0:9000",
+     "target": "127.0.0.1:22", "enabled": false, "listening": false, "active": 0, "last_error": ""},
+    {"id": "web", "direction": "L", "proto": "tcp", "bind": "10.0.0.1:8080",
+     "target": "10.0.0.2:80", "enabled": true, "listening": true, "active": 0, "last_error": ""}
+  ]
+}
+```
+
+- `portmap_mappings` 始终是数组（无映射时为 `[]`），按 `id` 升序；方向用配置
+  字母 `L`/`R`；`idle_timeout`/`max_conns` 等配置细节不在该投影中。
+- `/metrics` 在既有 tcpterm family 之后追加
+  `fwdstack_portmap_{accepts,dialed,bytes,errors,rejected}_total`、
+  `fwdstack_portmap_active`（gauge）以及逐映射
+  `fwdstack_portmap_mapping_{listening,active,info}`；标签为
+  `id/direction/proto/bind`（info 另含 `target/enabled`），按 `id` 升序、
+  标签值转义、负 gauge 钳 0；`last_error` 只在 JSON 中，避免把错误文本放进
+  Prometheus 标签。
+- CLI `runDataplane` 在 `port_map` 成功 Apply 后注册 manager；仅有禁用条目时
+  也会保留 manager 以展示非监听状态。运行中抓取显示真实监听状态；停止阶段
+  先关闭 manager 再输出 `-stats-json`，因此退出时映射仍保留但
+  `listening=false`。启动/停止行、trace 事件、现有 JSON/Prometheus 字段与
+  热路径均不变。
+
+详见 [docs/CONFIG.md](docs/CONFIG.md) §19、
+[docs/api-contract.md](docs/api-contract.md) §22、
+[docs/DESIGN.md](docs/DESIGN.md) 附录 N、
+[docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §25 与
+[docs/benchmarks.md](docs/benchmarks.md) §70。
