@@ -269,3 +269,19 @@ P72 把 `internal/portmap.Manager` 的 `Stats()`/`Status()` 接入 `stats.Collec
 [CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
 [DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25、
 [benchmarks.md](benchmarks.md) §70。
+
+## 19. P73 增补：并行验收走查（编号接 main §18）
+
+P73 产品验收并行线基于 `origin/main@4ca9306`（含 P68 portmap、P69 常驻指标
+端点、P70 SIGHUP `port_map` 热重载）完成全链路走查，报告见
+[acceptance/p73-par-acceptance.md](acceptance/p73-par-acceptance.md)。
+`go build ./...`、`go vet ./...` 通过；`go test ./... -count=1` 首跑出现 1 项
+性能门禁红（`UDPLocalDeliverIPv6` 2528.00 ns/op 对预算 2436.50），串行复核与
+最终全量串行复跑均全绿。真实双 TUN 生命周期、常驻 `/metrics` 与
+`/debug/fwdstats`、指标绑定失败 `stage=metrics`、SIGHUP 有效 reconcile 与不可变
+字段/坏 YAML/无启动 `L`/`R` 重载拒绝、trace 事件与 `-stats-json` 均实测通过；
+`trace-query-smoke.sh`、`chaos-drill.sh`、`smoke-xplat.sh` PASS。走查记录
+**1 项 P1、3 项 P2、1 项 P3**（无 P0）：遗留 P69-01 NAT 省略 `iface` 静默绑定
+索引 0、`-check-config` 仍漏报队列 raw 与 DNAT 0 端口、trace 降级静默、无
+`ifaces` 时队列计数不一致，以及入口文档/示例注释仍称 port_map/conntrack/NAT
+未接入。执行命令、实测数值与分级建议见报告正文。
