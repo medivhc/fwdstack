@@ -2933,3 +2933,63 @@ Prometheus 名统一加 `fwdstack_` 前缀，counter 以 `_total` 结尾，gauge
   运行路径与运行时 portmap 统计投影（由并行线处理）不在本轮范围。
 - 非 Linux 平台的 Unix socket 路径上限可能更小，解析器采用 Linux 107 字节
   上限，实际 `dial` 失败仍按普通拨号错误处理。
+
+## 附录 N：P74 `log_level` 诊断日志管线与 trace 降级可见性（2026-12-21）
+
+> 追加附录：不改写正文 §3.11/§7 与附录 A–M 的历史设计/边界。P74 让长期只被
+> 校验/回显的 `log_level` 真正控制 CLI 诊断输出过滤，并把 P69 验收记录的
+> “trace 持久化降级对操作者静默”改为显式告警与启动行标记。
+
+### N.1 `internal/logging` 级别与格式
+
+- 新增 stdlib-only 的 `internal/logging`：`Level` 为 `LevelDebug`/`LevelInfo`/
+  `LevelWarn`/`LevelError`（数值越小越详细），`ParseLevel` 接受配置归一化后的
+  `debug`/`info`/`warn`/`error` 以及 `warning` 别名，空串或未知输入回退 `info`
+  （直接构造 `config.Config` 绕过 `Validate` 时仍安全）。
+- `Logger` 持有单个 writer 与阈值，`Enabled(level)` 按 `level >= threshold`
+  判断；`Logf`/`Debugf`/`Infof`/`Warnf`/`Errorf` 输出稳定单行
+  `fwdstack: <level>: <message>\n`，消息内 CR/LF 转义为 `\n` 保证一条记录一行。
+  `New(nil, ...)` 与 nil `*Logger` 均为安全空操作，`Discard()` 丢弃全部记录；
+  写入由 mutex 串行化，可被 HTTP serve goroutine 等并发调用。
+- `log_level` 现在由 `runDataplane` 在创建 Tracer 之前解析为 logger 阈值。默认
+  `info` 下 CLI 只通过该 logger 输出 warn/error 诊断（正常运行 stderr 仍为空），
+  `debug` 额外输出调试记录，`warn` 过滤 info，`error` 仅保留 error 诊断；
+  stdout 上的启动/停止/重载行与既有致命错误 `fwdstack: ...` 不经该 logger
+  过滤，格式与退出码不变。
+
+### N.2 daemon 诊断与 trace 降级可见性
+
+- `runDataplane` 在以下控制面节点写 debug 记录（仅 `log_level: debug` 可见）：
+  启动摘要（log_level/trace/trace_path/metrics/ifaces/routes）、路由安装数量、
+  队列就绪数量、接口挂载数量、portmap 应用数量、metrics 监听地址、收到信号、
+  停止原因。这些记录不进入逐包热路径，也不改变任何既有 trace 事件。
+- `trace.New` 的 `OnStorageError` 回调接入 logger：启动探针失败或运行期降级时
+  输出一次 `fwdstack: warn: trace persistence degraded: <error>; events are kept
+  in memory`。降级发生在启动时，启动行在 `trace=<path>` 与 `metrics=`/`forwarding=`
+  之间追加 `trace_degraded=true`；健康或正常内存模式（`trace_path: "-"`）启动行
+  保持字节不变。`log_level: error` 会抑制 stderr 告警，但启动行标记仍保留。
+- trace 启用且启动时持久化健康时，daemon 在等待循环中以 1 秒周期调用
+  `Tracer.CheckStorage()`（`daemonOptions.TraceHealthInterval` 仅供测试注入，
+  负值禁用）。运行期写失败沿用 `trace.degraded(reason=storage_write_error)` 事件，
+  回调只告警一次并停止健康 ticker；`Tracer.Close` 在运行期已降级时跳过对
+  tracekit 的第二次 Close（`degradeStorage` 已关闭 writer），因此干净关机不再
+  因降级返回 storage error，内存 ring 保留事件。
+- metrics Serve 意外错误与引擎异常返回除既有 trace 事件外，分别经 logger 以
+  error/warn 记录（`fwdstack: error: metrics serve error: ...`、
+  `fwdstack: warn: forward engine stopped unexpectedly: ...`）。
+
+### N.3 测试与边界
+
+- `internal/logging/logging_test.go` 固定级别解析/别名/阈值过滤、单行转义、
+  nil/Discard 安全与并发写入。
+- `internal/contracts/p74_logging_contract_test.go` 固定 `config.Parse` 的
+  `log_level` 归一化到 `logging.ParseLevel` 阈值映射及输出前缀/换行转义。
+- `cmd/fwdstack/p74_logging_test.go` 固定 debug 诊断记录、默认 info 的 stderr
+  为空、`warning` 别名归一化后告警可见、`error` 抑制降级告警但保留
+  `trace_degraded=true`、运行期删除 trace 目录后 1 次降级告警且 SIGTERM 退出 0；
+  `runtime_contract_test.go` 的降级契约更新为断言单行 warn 与启动行标记。
+- `internal/trace/tracekit_test.go` 的 `TestCheckStorageFallsBackOnRuntimeWriteFailure`
+  追加断言运行期降级后的 `Close()` 返回 nil 且内存 ring 保留。
+- 本轮未新增配置字段、CLI flag、第三方依赖或独立基准（`docs/benchmarks.md`
+  §70）；`tuncake`/gVisor、nexus `RemoteTransport`、port_map 统计投影与
+  `idle_timeout` 继承语义仍不在本轮范围。

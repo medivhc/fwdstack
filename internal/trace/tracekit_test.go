@@ -397,4 +397,10 @@ func TestCheckStorageFallsBackOnRuntimeWriteFailure(t *testing.T) {
 	if len(tr.Snapshot()) == 0 {
 		t.Fatal("memory ring lost events after runtime degradation")
 	}
+	if err := tr.Close(); err != nil {
+		t.Fatalf("Close after runtime degradation = %v, want nil", err)
+	}
+	if len(tr.Snapshot()) == 0 {
+		t.Fatal("memory ring lost events after degraded Close")
+	}
 }

@@ -1163,3 +1163,21 @@ port_map:
 [docs/DESIGN.md](docs/DESIGN.md) 附录 O、
 [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §26 与
 [docs/benchmarks.md](docs/benchmarks.md) §71。
+
+## P74 更新：`log_level` 运行时诊断与 trace 降级可见性（2026-12-21）
+
+> P74 让 `log_level` 不再只是校验/回显字段：新增 stdlib-only
+> `internal/logging`，CLI 按 `debug`/`info`/`warn`/`error`（`warning` 归一化为
+> `warn`）阈值向 stderr 输出 `fwdstack: <level>: <message>` 诊断，`debug` 可见
+> 启动摘要/路由/队列/接口/portmap/metrics/信号/停止等阶段记录，默认 `info`
+> 正常生命周期 stderr 仍为空；stdout 生命周期行与致命错误格式/退出码不变。
+> trace 持久化降级（启动探针失败或运行期每秒 `CheckStorage()` 失败）输出一次
+> `fwdstack: warn: trace persistence degraded: ...`，启动行仅在降级时追加
+> `trace_degraded=true`；运行期降级后的 `Close()` 不再返回存储错误，干净关机
+> 退出 0。`log_level` 仍不可热重载。新增 `internal/logging`、跨包契约与 CLI
+> 日志/降级测试，未新增配置字段/flag/依赖/独立基准。详见
+> [docs/CONFIG.md](docs/CONFIG.md) §19、
+> [docs/api-contract.md](docs/api-contract.md) §22、
+> [docs/DESIGN.md](docs/DESIGN.md) 附录 N、
+> [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §25 与
+> [docs/benchmarks.md](docs/benchmarks.md) §70。

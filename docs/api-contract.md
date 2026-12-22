@@ -592,3 +592,32 @@ JSON 与二次增量抓取、Prometheus 内容）、
   trace 事件或转发逐包路径。测试固定于 `internal/porttarget/porttarget_test.go`、
   `internal/config/p73_port_target_test.go`、`internal/portmap/portmap_test.go`
   与 `cmd/fwdstack/p73_unix_target_daemon_test.go`。
+
+## 22. P74 数据面补充：`log_level` 诊断阈值与 trace 降级可见性
+
+> 追加节：不改 §1–§21 的 flag、退出码表与 `-stats-json` 字段集合。P74 不新增
+> CLI flag/配置字段，只让既有 `log_level` 控制诊断日志，并让 trace 持久化降级
+> 在 stderr 与启动行可见。
+
+- **诊断输出**：`runDataplane` 按 `log_level`（`debug`/`info`/`warn`/`error`，
+  `warning` 归一化为 `warn`，空/未知回退 `info`）过滤写入 stderr 的诊断记录，
+  固定格式 `fwdstack: <level>: <message>\n`，消息内换行转义为 `\n`。默认
+  `info` 下正常生命周期 stderr 为空；`debug` 追加控制面阶段记录（启动摘要、
+  路由/队列/接口/portmap 数量、metrics 监听地址、信号、停止原因）；`error`
+  仅保留 error 诊断。stdout 启动/停止/重载行与既有致命错误格式、退出码
+  0/1/2 不变，`-stats-json` 输出位置与内容不变。
+- **trace 降级告警**：启动探针失败或运行期健康检查失败时 stderr 输出
+  `fwdstack: warn: trace persistence degraded: <error>; events are kept in
+  memory`（每次降级一次；`log_level: error` 可抑制）。启动行仅在降级时于
+  `trace=<path>` 后追加 `trace_degraded=true`，健康时与既有字节格式一致；
+  `metrics` 启用且降级时顺序为 `trace=<path>, trace_degraded=true,
+  metrics=<addr>, forwarding=udp`。降级仍继续转发并正常退出 0。
+- **运行期健康检查**：持久化健康且 trace 启用时每 1 秒 `CheckStorage()`；运行期
+  降级后 `Close()` 不返回 storage error（不出现 `fwdstack: close trace:` 失败、
+  退出码仍 0）。`metrics.serve.error` 与 `dataplane.engine.error` 事件保留，并
+  分别追加 logger error/warn 诊断行。
+- **契约测试**：`internal/logging/logging_test.go`、`internal/contracts/
+  p74_logging_contract_test.go`、`cmd/fwdstack/p74_logging_test.go`、
+  `cmd/fwdstack/runtime_contract_test.go` 的 `TestContractDataplaneTraceDegradedFallback`
+  与 `internal/trace/tracekit_test.go` 的 `TestCheckStorageFallsBackOnRuntimeWriteFailure`
+  固定上述边界。

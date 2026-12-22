@@ -369,3 +369,25 @@ portmap 事件；成功拨号后的 relay 仍按 P68/P70 既有边界工作，�
 与 `trace.stop`；`SIGHUP` 重载时非法 target 仍写 `config.reload.error(path,error)`
 并保留运行中映射。启动时 socket 文件不存在/无权限属于运行期拨号错误，不写
 trace、不阻止启动，也不改变 `-stats-json` 或端点输出契约。
+
+## P74 补充：trace 持久化降级告警与周期健康检查的 trace 边界
+
+P74 不新增、不改名任何 trace 事件，也不改变 `trace.start`/`trace.degraded`/
+`trace.stop` 的字段语义；变化只在操作者可见的 stderr/启动行与运行期健康检查：
+
+- 启动探针失败时仍由 `trace.New` 在内存 ring 写 `trace.degraded(reason=
+  storage_unavailable, path, error)`，CLI 额外通过 `log_level` 阈值向 stderr 输出
+  一行 `fwdstack: warn: trace persistence degraded: <error>; events are kept in
+  memory`，并在启动行的 `trace=<path>` 后追加 `trace_degraded=true`（位于
+  `metrics=`/`forwarding=` 之前）。`trace_path: "-"` 是显式内存模式，不是降级，
+  不输出该告警也不追加标记。
+- `trace: true` 且启动时持久化健康时，daemon 等待循环每 1 秒调用一次
+  `Tracer.CheckStorage()`。运行期写失败（目录消失/磁盘满等）沿用
+  `trace.degraded(reason=storage_write_error, error)` 事件，`OnStorageError` 回调
+  只输出一次 stderr 告警并停止后续健康 ticker；事件继续保留在内存 ring。
+- 运行期降级后的 `Tracer.Close()` 不再调用 tracekit 的第二次 Close，干净关机
+  退出码保持 0 且不追加 `close trace:` 错误；`trace.stop` 仍写入内存 ring。
+  若需要落盘证据，应修复权限/磁盘后重启进程。
+- `log_level: error` 会抑制降级告警 stderr 行，但启动行 `trace_degraded=true`
+  与 `trace.degraded` 事件仍保留；`metrics.serve.error` 与
+  `dataplane.engine.error` 事件不变，同时分别写 logger error/warn 诊断。

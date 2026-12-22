@@ -815,3 +815,31 @@ host 非空、无空白/控制字符且 ≤253 字节，端口 1..65535。
 的 target 原地更新与 TCP target 一致；仍只有 `port_map` 可热重载，且启动时没有
 任何启用 `L` 映射时不能重载添加首个本地映射。`direction: R`、nexus 服务名与
 UDP 映射仍未支持。
+
+## 19. P74 补充：`log_level` 如何生效与 trace 降级告警排障
+
+**我把 `log_level` 改成 `debug`/`warn`/`error` 后应该看到什么变化？**
+`log_level` 现在控制 CLI 写入 stderr 的诊断 logger：`debug` 追加启动摘要、路由/
+队列/接口/portmap 数量、metrics 地址、信号与停止原因等 `fwdstack: debug: ...`
+记录；默认 `info` 正常启动/停止时 stderr 仍为空（只输出 warn/error 诊断）；
+`warn` 过滤 info；`error` 只保留 error 诊断。stdout 的 `data plane started/stopped`
+与配置校验/启动失败等既有 `fwdstack: ...` 错误行不受过滤，格式和退出码不变。
+`log_level` 仍不能通过 SIGHUP 热重载，修改后需重启。
+
+**启动后 stderr 出现 `fwdstack: warn: trace persistence degraded` 或启动行有 `trace_degraded=true` 是什么？**
+说明 `trace: true` 但 `trace_path` 不可写（目录权限、父路径是文件、磁盘满等），
+进程已降级为内存 ring 继续转发并正常退出 0，但证据不会落盘。`trace_degraded=true`
+只在降级时追加在启动行 `trace=<path>` 后；`trace_path: "-"` 是主动内存模式，
+不会出现该告警或标记。修复路径权限/磁盘后重启即可恢复落盘；`log_level: error`
+只会抑制 stderr 告警行，不会隐藏启动行标记或 `trace.degraded` 事件。
+
+**运行中 trace 目录消失或磁盘满了会怎样？**
+trace 启用且持久化健康时 daemon 每秒执行一次存储健康检查；写失败会发出
+`trace.degraded` 事件、在 stderr 输出一次降级告警（若级别允许），随后停止检查
+并继续用内存 ring 记录，转发不中断。关机仍以退出码 0 完成，不会再报
+`close trace` 存储错误；要重新落盘请重启进程。
+
+**降级告警能关掉吗？**
+可以临时用 `log_level: error` 抑制 warn 级诊断；但不建议长期关闭，因为此时
+`trace_path` 不可写的问题只能从启动行 `trace_degraded=true` 或 trace 事件中
+发现。

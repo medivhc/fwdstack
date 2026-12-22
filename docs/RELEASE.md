@@ -576,3 +576,20 @@ flag/依赖/trace 事件，逐包热路径不变，无新增独立基准（`docs
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §26、[FAQ.md](FAQ.md) §20、
 [DEPLOYMENT.md](DEPLOYMENT.md) §20、[TRACE.md](TRACE.md) P73 与
 [benchmarks.md](benchmarks.md) §71。
+
+## 19. P74 `log_level` 诊断与 trace 降级可见性能力补充
+
+P74 让 `log_level` 配置真正驱动 CLI 诊断 logger（`internal/logging`，stdlib
+only）：`debug` 输出控制面阶段记录，默认 `info` 正常运行时 stderr 为空，`warn`
+/`error` 逐级过滤；stdout 生命周期行与既有致命错误格式、退出码不变。trace 启动
+探针失败或运行期每秒健康检查发现写失败时，通过 `OnStorageError` 输出一次
+`fwdstack: warn: trace persistence degraded: ...`，启动行仅在降级时追加
+`trace_degraded=true`；运行期降级后的 `Tracer.Close()` 不再返回存储错误，保证
+干净关机退出 0。新增 `internal/logging` 包测试、跨包 config→logging 契约测试与
+CLI 日志/降级测试，并更新既有 trace 降级契约测试；未新增配置字段/CLI flag/
+第三方依赖或独立基准（`docs/benchmarks.md` §70）。`tuncake`/gVisor、nexus
+`RemoteTransport`、port_map 统计投影与 `idle_timeout` 继承语义仍未落地。详见
+[CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
+[DESIGN.md](DESIGN.md) 附录 N、[TRACE.md](TRACE.md) P74、
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25 与
+[benchmarks.md](benchmarks.md) §70。

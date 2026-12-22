@@ -378,7 +378,11 @@ func (t *Tracer) Close() error {
 	}
 	t.closeOnce.Do(func() {
 		t.EmitRoot(LevelInfo, "trace.stop")
-		if t.dir == "" {
+		if t.dir == "" || t.Degraded() {
+			// Memory-only and runtime-degraded tracers have no live writer;
+			// degradeStorage already closed tracekit once. Calling Close again
+			// would reopen the failed segment and surface a storage error on an
+			// otherwise clean shutdown.
 			return
 		}
 		t.closeErr = t.tk.Close()

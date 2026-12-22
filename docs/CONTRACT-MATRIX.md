@@ -2265,3 +2265,18 @@ git diff --check
 | CLI 预检与重载 | `cmd/fwdstack/daemon.go` 的 `portMapSpecsFromConfig`、`reloadDataplaneConfig` | 打开设备前用共享解析检查 target 并 trim 保存到 `portmap.Spec.Target`，非法返回 `port_map[i].target %q: ...` 退出 1/`stage=portmap`；`SIGHUP` 重载经 `config.Load` + 同预检 + `Manager.Apply`，unix target 支持新增/禁用/删除/原地更新；`direction: R` 仍需 nexus `RemoteTransport`，CLI 启用仍在打开设备前失败，禁用条目只校验形状 |
 | 测试 | `internal/porttarget/porttarget_test.go`、`internal/config/p73_port_target_test.go`、`internal/portmap/portmap_test.go`、`cmd/fwdstack/p73_unix_target_daemon_test.go` | 3 项解析测试；2 项 config round-trip/聚合校验测试；`TestUnixTargetUsesUnixDialNetwork` 固定 fake dialer network/addr 与内存 relay；3 项 CLI 测试固定 `portMapSpecsFromConfig`、真实 `-check-config` 与真实 Unix socket listener 的 `runDataplane` TCP 握手/双向字节/校验和/干净停止 |
 | 边界与基准 | `docs/CONFIG.md` §20、`docs/api-contract.md` §23、`docs/DESIGN.md` 附录 O、`docs/FAQ.md` §20、`docs/DEPLOYMENT.md` §20、`docs/RELEASE.md` §20、`docs/TRACE.md` P73、`docs/PRODUCT-GAPS.md` §13、`docs/benchmarks.md` §71、`docs/README.md` §20、README、CHANGELOG | 只追加新节/新编号，不改旧节；Unix socket 存在性/权限不在启动检查，只在拨号时暴露；无新增字段/flag/依赖/trace 事件，逐包热路径未变，§71 明确不新增独立基准 |
+
+## 25. P74 续记：`log_level` 诊断管线与 trace 降级告警契约（2026-12-21）
+
+> 追加节：不改写既有 §1–§24 与 §3.x 编号。P74 基于 `origin/main@167d236`，
+> 不新增配置字段/CLI flag/依赖，不改数据面热路径、丢弃原因或 `-stats-json`
+> 字段集合。
+
+| 契约项 | 位置 | 不变式与断言 |
+|---|---|---|
+| 诊断级别解析与过滤 | `internal/logging/logging.go` | `ParseLevel` 接受 `debug`/`info`/`warn`/`warning`/`error`，空或未知回退 `info`；`Enabled` 按 `level >= threshold`；输出固定 `fwdstack: <level>: <message>\n`，CR/LF 转义为 `\n`；nil `*Logger`/nil writer 安全，并发写入逐行完整。测试 `TestParseLevelAndString`、`TestThresholdFiltering`、`TestEnabledAndNilSafety`、`TestNewlinesEscapedAndConcurrentSafe` |
+| 配置 → 日志阈值契约 | `internal/config`、`internal/contracts/p74_logging_contract_test.go` | `config.Parse` 归一化 `DEBUG/INFO/warning/error` 后映射到对应 logger 阈值（`warning -> warn`），不支持的 `verbose` 仍被配置校验拒绝；warn 输出换行转义。测试 `TestContractConfigLogLevelDrivesLoggerThreshold` |
+| daemon 诊断接线 | `cmd/fwdstack/daemon.go` | `runDataplane` 在 Tracer 之前创建 logger；`log_level: debug` 输出启动/路由/队列/接口/portmap/metrics/信号/停止 debug 行；默认 `info` 正常生命周期 stderr 为空；`metrics.serve.error`/引擎异常除 trace 外追加 logger error/warn。测试 `TestP74LogLevelDebugEmitsDiagnostics`、`TestP74LogLevelInfoOmitsDebugDiagnostics` |
+| trace 降级可见性 | `cmd/fwdstack/daemon.go`、`internal/trace/tracekit.go` | 启动/运行期降级经 `OnStorageError` 输出一次 `fwdstack: warn: trace persistence degraded: ...`，`log_level: error` 抑制告警；启动行仅降级时追加 `trace_degraded=true`（metrics 开启时位于 trace 与 metrics 之间）；每 1 秒 `CheckStorage` 发现运行期写失败后停止 ticker 并继续转发；运行期降级后 `Close()` 返回 nil。测试 `TestP74LogLevelErrorSuppressesTraceDegradedWarning`、`TestP74LogLevelWarnShowsTraceDegradedWarning`、`TestP74RuntimeTraceDegradationWarnsOnce`、`TestContractDataplaneTraceDegradedFallback`、`TestCheckStorageFallsBackOnRuntimeWriteFailure` |
+| 既有契约保持 | `cmd/fwdstack/daemon.go`、`internal/config`、`internal/trace` | 正常启动/停止行、`-stats-json` 投影、退出码 0/1/2、`trace_path: "-"` 内存模式与 SIGHUP 仅 `port_map` 可重载边界不变；`trace.degraded`/`trace.start`/`trace.stop` 事件名与字段不变；不新增第三方依赖或热路径逐包开销 |
+| 文档与基准边界 | `docs/CONFIG.md` §19、`docs/DESIGN.md` 附录 N、`docs/TRACE.md` P74、`docs/api-contract.md` §22、`docs/FAQ.md` §19、`docs/DEPLOYMENT.md` §19、`docs/RELEASE.md` §19、`docs/PRODUCT-GAPS.md` §12、`docs/benchmarks.md` §70、`docs/README.md` §19、README P74、CHANGELOG | 只追加 P74 小节，保留既有编号/历史描述；无新增逐包热路径，§70 明确不新增伪造基准数字 |

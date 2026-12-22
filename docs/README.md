@@ -308,3 +308,16 @@ portmap 拨号路径统一解析。`config.Load`/`-check-config` 对非法 targe
 事件，无新增独立基准（`docs/benchmarks.md` §71）。见
 [CONFIG.md](CONFIG.md) §20、[api-contract.md](api-contract.md) §23、
 [DESIGN.md](DESIGN.md) 附录 O、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §26。
+
+## 19. P74 增补
+
+P74 让 `log_level` 真正驱动 CLI 诊断 logger（新增 stdlib-only
+`internal/logging`，输出 `fwdstack: <level>: <message>` 到 stderr）：`debug` 输出
+启动/路由/队列/接口/portmap/metrics/信号/停止阶段记录，默认 `info` 正常生命周期
+stderr 仍为空，`warn`/`error` 逐级过滤；stdout 生命周期行与致命错误格式/退出码
+不变。trace 持久化降级（启动探针失败或运行期每秒健康检查失败）输出一次
+`fwdstack: warn: trace persistence degraded: ...`，启动行仅在降级时追加
+`trace_degraded=true`；运行期降级后 `Close()` 不再返回存储错误。见
+[CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
+[DESIGN.md](DESIGN.md) 附录 N、[TRACE.md](TRACE.md) P74、
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25、[benchmarks.md](benchmarks.md) §70。

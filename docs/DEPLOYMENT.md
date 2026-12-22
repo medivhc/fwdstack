@@ -763,3 +763,24 @@ port_map:
 - 既有边界不变：`direction: R` 仍需 nexus `RemoteTransport`（本构建 CLI 启用
   会在打开设备前失败），nexus 服务名与 UDP 映射仍未支持；不要用当前构建承载
   未鉴权的公网 `-R` 映射。
+
+## 19. P74 部署补充：`log_level` 诊断阈值与 trace 持久化降级告警
+
+> 追加节：不改写 §1–§18 的部署步骤与配置结构。P74 起部署时可按排障需要调整
+> 既有 `log_level`，并留意 trace 降级告警。
+
+- `log_level: info`（默认）保持正常启动/停止时 stderr 为空；排查启动/重载/
+  队列/端口映射问题时临时改 `log_level: debug` 可看到 `fwdstack: debug: ...`
+  阶段记录（启动摘要、路由/队列/接口/portmap 数量、metrics 监听地址、信号、
+  停止原因）。生产若接入告警采集可用 `warn` 或 `error` 降低 stderr 噪声，
+  但 `error` 会抑制 trace 降级告警（启动行 `trace_degraded=true` 仍保留）。
+- `trace: true` 且 `trace_path` 不可写时进程会降级为内存 ring 继续转发：stderr
+  出现 `fwdstack: warn: trace persistence degraded: <error>; events are kept in
+  memory`，启动行在 `trace=<path>` 后追加 `trace_degraded=true`；退出码仍为 0。
+  systemd/容器日志采集应保留 stderr，并告警该关键字或标记，及时修复目录权限/
+  磁盘空间。`trace_path: "-"` 是显式内存模式，不告警也不标记。
+- 运行中 trace 目录消失/磁盘满时，daemon 每秒健康检查会在首次失败时告警一次并
+  停止检查，转发不中断、关机仍退出 0；修复后需重启恢复落盘。`log_level` 与
+  `trace`/`trace_path` 仍不可 SIGHUP 热重载（仅 `port_map` 可重载），修改需重启。
+- 不新增配置字段或 CLI flag，也不改变既有 stdout 启动/停止行（健康时）与
+  `-stats-json` 输出位置。

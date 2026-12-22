@@ -6197,3 +6197,11 @@ listener 经 `runDataplane` 的握手与双向转发）。性能边界提醒：U
 的每次新建连接会执行一次 `unix` connect，行为与 TCP `dial` 同属每连接控制
 开销，不在逐包转发路径上；本地 socket 的吞吐/延迟取决于目标服务、文件系统
 socket 缓冲与并发连接数，本轮不提供对比 TCP loopback 的性能承诺。
+
+## 70. P74 日志级别与 trace 降级：控制面路径，无新增独立基准（2026-12-21）
+
+P74 只改动控制面诊断输出与 trace 降级告警：`internal/logging` 的阈值判断与
+单行格式化仅在启动/信号/降级等非逐包路径调用，daemon 的 1 秒 `CheckStorage`
+健康检查也只作用于 trace 文件刷新而非转发热路径；`forward.Engine`、队列、
+conntrack/NAT 与 TUN 收发热路径未改。因此本轮不新增独立基准，也不引入新的
+性能数字；既有性能参考仍以 §54/§56/§62/§63 与 datapath gate 为准。

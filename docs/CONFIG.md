@@ -1034,3 +1034,37 @@ port_map:
 - `direction: R` 的形状校验同样接受 unix target；CLI 启用 `R` 仍因无 nexus
   `RemoteTransport` 在打开设备前失败，库级注入 `RemoteTransport` 时拨号路径
   同样使用 `unix` network。`enabled: false` 条目只校验形状、不拨号。
+
+## 19. P74 补充：`log_level` 运行时诊断与 trace 降级提示
+
+> 追加节：不改写 §2/§4 与 §1–§18 的字段/默认值/校验描述。P74 起
+> `log_level` 不再只是校验/回显字段，而是 CLI 诊断 logger 的实际阈值；配置
+> 结构、默认值 `info`、大小写不敏感与 `warning -> warn` 归一化保持不变。
+
+阈值与输出：
+
+| `log_level` | 通过 logger 的诊断级别 | 默认运行时的 stderr |
+|---|---|---|
+| `debug` | debug/info/warn/error | 启动各阶段 debug 记录 + 告警/错误 |
+| `info`（默认） | info/warn/error | 正常启动/停止为空；仅告警/错误 |
+| `warn` | warn/error | 同 info（CLI 当前不写 info 诊断） |
+| `error` | error | 仅 error 诊断；warn 被抑制 |
+
+- 诊断行格式固定为 `fwdstack: <level>: <message>`（CR/LF 转义为 `\n`），
+  写入 stderr；`log_level: debug` 可看到 `dataplane: starting ...`、
+  `dataplane: routes installed count=N`、`queues ready`、`interfaces attached`、
+  `portmap: applied mappings=N`、`metrics: listening addr=...`、
+  `dataplane: signal=...`、`dataplane: stopping reason=...` 等控制面记录。
+- stdout 的 `data plane started/stopped`、`configuration reloaded` 与既有致命
+  错误 `fwdstack: ...` 不经过 logger 过滤，格式与退出码契约不变；默认 `info`
+  下正常运行的 stderr 仍为空。
+- trace 持久化降级（启动探针失败或运行期 1 秒健康检查发现写失败）输出
+  `fwdstack: warn: trace persistence degraded: <error>; events are kept in memory`；
+  启动行在 `trace=<path>` 后追加 `trace_degraded=true`（正常/内存模式 `"-"`
+  不追加）。`log_level: error` 只抑制 stderr 告警，不隐藏启动行标记。
+- 仍然只允许 `port_map` 热重载；修改 `log_level` 需要重启进程（SIGHUP 会以
+  “only port_map may be changed at runtime” 拒绝）。示例：
+
+```yaml
+log_level: debug   # 排障时打开；生产默认 info
+```

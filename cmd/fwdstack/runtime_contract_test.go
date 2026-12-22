@@ -60,8 +60,8 @@ func TestContractDataplaneTraceMemoryOnly(t *testing.T) {
 
 // TestContractDataplaneTraceDegradedFallback pins startup when trace storage
 // is unusable: the probe degrades to the in-memory ring, the lifecycle still
-// starts and stops with exit 0, stderr stays empty, and the blocker is not
-// replaced or written through.
+// starts and stops with exit 0, stderr carries one warning, the start line
+// marks trace_degraded=true, and the blocker is not replaced or written through.
 func TestContractDataplaneTraceDegradedFallback(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "blocker")
@@ -77,11 +77,13 @@ func TestContractDataplaneTraceDegradedFallback(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "fwdstack: data plane started") ||
 		!strings.Contains(stdout, "forwarding=udp") ||
+		!strings.Contains(stdout, "trace_degraded=true") ||
 		!strings.Contains(stdout, "data plane stopped (run_for_elapsed)") {
-		t.Fatalf("stdout = %q, want started/stopped lifecycle despite degraded trace", stdout)
+		t.Fatalf("stdout = %q, want started/stopped lifecycle with trace_degraded=true", stdout)
 	}
-	if stderr != "" {
-		t.Fatalf("stderr = %q, want empty", stderr)
+	if !strings.Contains(stderr, "fwdstack: warn: trace persistence degraded:") ||
+		strings.Count(stderr, "\n") != 1 {
+		t.Fatalf("stderr = %q, want one degraded warning line", stderr)
 	}
 	info, err := os.Stat(blocker)
 	if err != nil {

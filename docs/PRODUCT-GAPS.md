@@ -256,6 +256,11 @@ P69/P70 验收报告记录 1 项 P1（省略 NAT `iface` 静默绑定接口 0）
 
 §8/P68 记录的“portmap 的 `Status`/`Stats` 尚未进入 `-stats-json`，也没有
 HTTP 指标端点”在 P69 之后只补了通用端点；本节只追加 P72 现状，不改写
+
+## 12. P74 回填：日志级别与 trace 降级可见性缺口状态（2026-12-21）
+
+§6–§11 把“`log_level` 仅校验/回显、没有常驻日志级别管线”以及 P69-06
+“trace 持久化降级对 CLI 操作者静默”列为仍未回填；本节只追加 P74 的现状，不改写
 §1–§11 的历史结论。
 
 已回填：
@@ -340,3 +345,20 @@ HTTP 指标端点”在 P69 之后只补了通用端点；本节只追加 P72 �
 - `port_map` 的 `Status`/`Stats` 进入 `-stats-json`/指标由并行线 P72 负责；
   `internal/queue/tuncake`、`internal/tcpterm/gvisor` 仍为 stub，`log_level`
   落地与磁盘满/背压降级策略仍未实现。
+- `log_level` 已接入 CLI 诊断 logger：新增 stdlib-only `internal/logging`，
+  按配置阈值过滤 stderr 诊断（`fwdstack: <level>: <message>`，换行转义），
+  `debug` 输出控制面阶段记录、默认 `info` 正常生命周期 stderr 仍为空、`warn`/
+  `error` 逐级抑制；stdout 生命周期行与致命错误格式/退出码不变。
+- trace 持久化降级不再静默：启动探针失败与运行期每秒 `CheckStorage()` 失败均
+  经 `OnStorageError` 输出一次 `fwdstack: warn: trace persistence degraded: ...`，
+  启动行仅在降级时追加 `trace_degraded=true`；运行期降级后 `Tracer.Close()` 不
+  再报存储错误，干净关机退出 0。`log_level: error` 可抑制 warn 告警但保留启动行
+  标记与 `trace.degraded` 事件。
+
+仍未回填（延续 §6–§11）：
+
+- nexus `RemoteTransport` 适配器与 CLI `direction: R`；`portmap.Status`/`Stats`
+  进入 `-stats-json` 或指标端点；`internal/queue/tuncake` 与
+  `internal/tcpterm/gvisor` 仍为 stub。
+- `log_level` 仍不可 SIGHUP 热重载；磁盘满/背压的通用降级策略（除 trace 降级
+  外）与 `port_map[].idle_timeout: 0` 继承 `tcp.idle_timeout` 语义仍待后续轮次。

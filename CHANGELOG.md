@@ -48,6 +48,27 @@ versioning; dates are UTC.
   DEPLOYMENT §19、RELEASE §19、TRACE P73、PRODUCT-GAPS §12 与 benchmarks §70，
   文档只追加不重写既有编号；`port_map` 统计投影由 P72 并行线处理，
   `tuncake`/gVisor、`log_level` 与磁盘背压策略仍未回填。
+- P74 `log_level` 诊断日志管线与 trace 降级可见性：新增 stdlib-only
+  `internal/logging`（`Level`/`ParseLevel`/`Logger`，按 `log_level` 阈值过滤，
+  输出单行 `fwdstack: <level>: <message>`，CR/LF 转义、nil/Discard 安全、并发
+  写入串行化）；`runDataplane` 在创建 Tracer 前构造 logger，`debug` 输出启动
+  摘要/路由/队列/接口/portmap/metrics/信号/停止等控制面记录，默认 `info` 正常
+  生命周期 stderr 保持为空，`warn`/`error` 逐级过滤，stdout 启动/停止/重载行与
+  既有致命错误格式/退出码不变。trace 持久化降级接入 `OnStorageError`：启动
+  探针失败或运行期每秒 `CheckStorage()` 写失败时输出一次
+  `fwdstack: warn: trace persistence degraded: ...`，启动行仅在降级时追加
+  `trace_degraded=true`（健康/`trace_path: "-"` 保持字节不变），`log_level:
+  error` 可抑制告警但保留标记与 `trace.degraded` 事件；运行期降级后
+  `Tracer.Close()` 跳过第二次 tracekit Close 并返回 nil，干净关机退出 0。
+  metrics Serve 意外错误与引擎异常返回追加 logger error/warn 诊断。新增
+  `internal/logging/logging_test.go`、`internal/contracts/p74_logging_contract_test.go`、
+  `cmd/fwdstack/p74_logging_test.go`，更新 `cmd/fwdstack/runtime_contract_test.go`
+  降级契约与 `internal/trace/tracekit_test.go` 运行期降级 Close 断言；未新增
+  配置字段/CLI flag/第三方依赖或独立基准（`docs/benchmarks.md` §70）。同步
+  CHANGELOG、README P74、docs/README §19、CONFIG §19、api-contract §22、DESIGN
+  附录 N、CONTRACT-MATRIX §25、FAQ §19、DEPLOYMENT §19、RELEASE §19、TRACE P74、
+  PRODUCT-GAPS §12 与 benchmarks §70；docs 仅追加不重写既有编号。
+
 - P69 常驻运行时观测端点与 `metrics:` 配置：新增 `internal/livestats` 包，
   `NewHandler(Source)` 只读提供 `GET /debug/fwdstats`（`application/json`，与
   `-stats-json` 复用同一 `stats.Report` 投影，每次请求取新快照，单行紧凑 JSON
@@ -483,6 +504,7 @@ versioning; dates are UTC.
   `stats` 与现有 FIFO/配置边界；P50 声明 `BenchmarkMatchTCPLocalPrefix` 基准
   但漏记到 `docs/benchmarks.md`（实际 3×5 基线由 P51 补记入 §39）。仅改测试、
   基准与文档，不改生产代码。
+
 ### Added
 
 - P49 契约/基准/文档刷新：新增 `internal/contracts/queue_contract_test.go`，

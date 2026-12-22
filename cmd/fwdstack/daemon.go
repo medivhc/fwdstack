@@ -32,6 +32,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/hostpath"
 	"github.com/medivhc/fwdstack/internal/icmp"
 	"github.com/medivhc/fwdstack/internal/livestats"
+	"github.com/medivhc/fwdstack/internal/logging"
 	"github.com/medivhc/fwdstack/internal/nat"
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
@@ -83,6 +84,10 @@ type daemonOptions struct {
 	// reload handling (used by embedders and tests that construct Config
 	// directly).
 	ConfigPath string
+	// TraceHealthInterval overrides the periodic trace storage health check
+	// interval. Zero uses one second; a negative value disables the check.
+	// Tests use a short interval to exercise runtime storage degradation.
+	TraceHealthInterval time.Duration
 }
 
 type daemonUDPTx struct {
@@ -129,6 +134,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	logger := logging.New(stderr, logging.ParseLevel(cfg.LogLevel))
 
 	var tr *trace.Tracer
 	if cfg.Trace {
@@ -137,7 +143,13 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			path = trace.DefaultPath
 		}
 		var err error
-		tr, err = trace.New(trace.Config{Path: path, Component: "fwdstack"})
+		tr, err = trace.New(trace.Config{
+			Path:      path,
+			Component: "fwdstack",
+			OnStorageError: func(serr error) {
+				logger.Warnf("trace persistence degraded: %v; events are kept in memory", serr)
+			},
+		})
 		if err != nil {
 			printError(stderr, fmt.Errorf("start trace: %w", err))
 			return 1
@@ -158,6 +170,9 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	if tr != nil {
 		traceStatus = tr.Path()
 	}
+	traceDegraded := tr != nil && tr.Degraded()
+	logger.Debugf("dataplane: starting log_level=%s trace=%t trace_path=%s metrics=%t ifaces=%d routes=%d",
+		cfg.LogLevel, cfg.Trace, cfg.TracePath, cfg.Metrics.Enabled, len(cfg.Ifaces), len(cfg.Routes))
 
 	const forwardingMode = "udp"
 	emit(trace.LevelInfo, "dataplane.start",
@@ -227,6 +242,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		*opts.Stats = collector
 	}
 	stop := func(reason string, level trace.Level) int {
+		logger.Debugf("dataplane: stopping reason=%s", reason)
 		// Stop accepting live scrapes first so teardown never races a scrape
 		// against a half-closed collector. Close is immediate and idempotent;
 		// the serve goroutine treats ErrServerClosed/net.ErrClosed as normal.
@@ -322,6 +338,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			ReadHeaderTimeout: 5 * time.Second,
 			IdleTimeout:       30 * time.Second,
 		}
+		logger.Debugf("metrics: listening addr=%s", metricsAddr)
 		emit(trace.LevelInfo, "metrics.start",
 			trace.Str("addr", metricsAddr),
 			trace.Str("endpoints", livestats.PathMetrics+","+livestats.PathFwdStats),
@@ -331,6 +348,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			defer metricsWG.Done()
 			serr := srv.Serve(ln)
 			if serr != nil && !errors.Is(serr, http.ErrServerClosed) && !errors.Is(serr, net.ErrClosed) {
+				logger.Errorf("metrics serve error: %v", serr)
 				emit(trace.LevelError, "metrics.serve.error", trace.Str("error", serr.Error()))
 			}
 		}(metricsSrv, ln)
@@ -369,6 +387,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			return fail("route", fmt.Errorf("route %d: %w", i, err))
 		}
 	}
+	logger.Debugf("dataplane: routes installed count=%d", len(cfg.Routes))
 
 	// Build the configured egress queues before opening devices so an
 	// unsupported kind or invalid shaper parameters fail startup cleanly
@@ -419,6 +438,7 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			return fail("queue", fmt.Errorf("create queue for interface %s: %w", iface.Name, err))
 		}
 	}
+	logger.Debugf("dataplane: queues ready count=%d", len(queuedIfaces))
 
 	// Connection tracking and NAT44 are real data-plane components now. Build
 	// them before opening devices so malformed rule addresses fail startup
@@ -574,12 +594,14 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 			)
 		}
 	}
+	logger.Debugf("dataplane: interfaces attached count=%d", len(opened))
 	if portMgr != nil {
 		if aerr := portMgr.Apply(ctx, portSpecs); aerr != nil {
 			return fail("portmap", fmt.Errorf("apply port mappings: %w", aerr))
 		}
 		collector.SetPortmap(portMgr)
 		syncHostListeners(hostTable, activeListeners, portMgr.Status())
+		logger.Debugf("portmap: applied mappings=%d", len(portSpecs))
 	}
 	for _, addr := range opts.BindUDP {
 		ep, berr := udpMux.Bind(addr)
@@ -595,14 +617,19 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 	runErr := make(chan error, 1)
 	go func() { runErr <- engine.Run(ctx) }()
 
+	traceExtra := ""
+	if traceDegraded {
+		traceExtra = ", trace_degraded=true"
+	}
 	if metricsAddr != "" {
-		fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s, metrics=%s, forwarding=%s)\n",
-			os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, metricsAddr, forwardingMode)
+		fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s%s, metrics=%s, forwarding=%s)\n",
+			os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, traceExtra, metricsAddr, forwardingMode)
 	} else {
 		// Keep the P66 start line byte-for-byte unchanged when the resident
-		// endpoint is disabled so existing log parsers are unaffected.
-		fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s, forwarding=%s)\n",
-			os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, forwardingMode)
+		// endpoint is disabled and trace persistence is healthy so existing log
+		// parsers are unaffected.
+		fmt.Fprintf(stdout, "fwdstack: data plane started (pid=%d, ifaces=%d, routes=%d, queues=%d, trace=%s%s, forwarding=%s)\n",
+			os.Getpid(), len(cfg.Ifaces), len(cfg.Routes), len(queuedIfaces), traceStatus, traceExtra, forwardingMode)
 	}
 
 	signalCh := opts.Signals
@@ -622,6 +649,18 @@ func runDataplane(ctx context.Context, cfg config.Config, runFor time.Duration, 
 		defer t.Stop()
 		timer = t.C
 	}
+	var traceHealth <-chan time.Time
+	if tr != nil && tr.Dir() != "" {
+		interval := opts.TraceHealthInterval
+		if interval == 0 {
+			interval = time.Second
+		}
+		if interval > 0 {
+			healthTicker := time.NewTicker(interval)
+			defer healthTicker.Stop()
+			traceHealth = healthTicker.C
+		}
+	}
 
 	reason := "context_done"
 	level := trace.LevelInfo
@@ -634,11 +673,17 @@ wait:
 		case <-timer:
 			reason = "run_for_elapsed"
 			break wait
+		case <-traceHealth:
+			if err := tr.CheckStorage(); err != nil {
+				traceHealth = nil
+			}
+			continue wait
 		case sig := <-signalCh:
 			if sig == nil {
 				reason = "signal_channel_closed"
 				break wait
 			}
+			logger.Debugf("dataplane: signal=%s", sig.String())
 			if opts.ConfigPath != "" && isReloadSignal(sig) {
 				updated, rerr := reloadDataplaneConfig(ctx, opts.ConfigPath, cfg, portMgr, hostTable, activeListeners)
 				if rerr != nil {
@@ -665,6 +710,7 @@ wait:
 			// lifecycle is closed. Treat an unexpected return as a stop cause
 			// rather than hanging forever.
 			if err != nil {
+				logger.Warnf("forward engine stopped unexpectedly: %v", err)
 				emit(trace.LevelWarn, "dataplane.engine.error", trace.Str("error", err.Error()))
 				reason = "engine_error"
 			} else {
