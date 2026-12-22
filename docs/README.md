@@ -266,6 +266,9 @@ P72 把 `internal/portmap.Manager` 的 `Stats()`/`Status()` 接入 `stats.Collec
 `/metrics` 追加 portmap 聚合 counter/gauge 与逐映射 `listening/active/info`
 样本。`runDataplane` 在 Apply 成功后注册 manager，仅有禁用映射时也保留非监听
 状态；停止阶段先关闭 manager，退出快照中映射保留且 `listening=false`。见
+[CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
+[DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25、
+[benchmarks.md](benchmarks.md) §70。
 
 ## 19. P73 增补
 
