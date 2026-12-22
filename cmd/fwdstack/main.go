@@ -27,6 +27,9 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "stats" {
+		return runStats(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("fwdstack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -50,6 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		out := fs.Output()
 		fmt.Fprintln(out, "usage: fwdstack -config <file> [-check-config|-print-config]")
 		fmt.Fprintln(out, "       fwdstack -config <file> [-run-for <duration>] [-stats-json]")
+		fmt.Fprintln(out, "       fwdstack stats -url <base-url>|-config <file> [-prometheus] [-timeout <duration>]")
 		fmt.Fprintln(out, "       fwdstack -version")
 		fmt.Fprintln(out, "       fwdstack -platform-info")
 		fmt.Fprintln(out)

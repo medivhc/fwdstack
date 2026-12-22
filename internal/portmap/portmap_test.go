@@ -139,15 +139,17 @@ func (s *fakeStack) listener(addr netip.AddrPort) *fakeListener {
 }
 
 type fakeDialer struct {
-	mu    sync.Mutex
-	calls []string
-	conns chan net.Conn
-	fn    func(ctx context.Context, network, addr string) (net.Conn, error)
+	mu       sync.Mutex
+	calls    []string
+	networks []string
+	conns    chan net.Conn
+	fn       func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func (d *fakeDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	d.mu.Lock()
 	d.calls = append(d.calls, addr)
+	d.networks = append(d.networks, network)
 	d.mu.Unlock()
 	if d.fn != nil {
 		return d.fn(ctx, network, addr)
@@ -167,6 +169,12 @@ func (d *fakeDialer) callsSnapshot() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.calls...)
+}
+
+func (d *fakeDialer) networksSnapshot() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.networks...)
 }
 
 type fakePublisher struct {
@@ -287,7 +295,8 @@ func TestSpecValidationAndDuplicateErrors(t *testing.T) {
 		{ID: "x", Direction: LocalForward, Proto: "udp", Bind: base.Bind, Target: base.Target, Enabled: true},
 		{ID: "x", Direction: LocalForward, Bind: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0), Target: base.Target, Enabled: true},
 		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: "", Enabled: true},
-		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: "unix:/tmp/sock", Enabled: true},
+		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: "unix:relative.sock", Enabled: true},
+		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: "unix:/tmp/bad\x00sock", Enabled: true},
 		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: "10.0.0.2:0", Enabled: true},
 		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: base.Target, IdleTimeout: -time.Second, Enabled: true},
 		{ID: "x", Direction: LocalForward, Bind: base.Bind, Target: base.Target, MaxConns: -1, Enabled: true},
@@ -301,6 +310,11 @@ func TestSpecValidationAndDuplicateErrors(t *testing.T) {
 		t.Fatalf("normalizeSpec valid: %v", err)
 	} else if got.ID != "web" || got.Proto != "tcp" || got.Target != "10.0.0.2:80" || got.Bind.Addr().Is4In6() {
 		t.Fatalf("normalized spec = %+v", got)
+	}
+	if got, err := normalizeSpec(Spec{ID: " sock ", Direction: LocalForward, Bind: base.Bind, Target: "  unix:/tmp/fwdstack.sock ", Enabled: true}); err != nil {
+		t.Fatalf("normalizeSpec unix target: %v", err)
+	} else if got.ID != "sock" || got.Target != "unix:/tmp/fwdstack.sock" || got.Proto != "tcp" {
+		t.Fatalf("normalized unix spec = %+v", got)
 	}
 
 	st := &fakeStack{}
@@ -764,3 +778,43 @@ func (blockingPublisher) Publish(ctx context.Context, spec Spec) error {
 	return ctx.Err()
 }
 func (blockingPublisher) Unpublish(context.Context, Spec) error { return nil }
+
+func TestUnixTargetUsesUnixDialNetwork(t *testing.T) {
+	st := &fakeStack{}
+	inPair, peer := newDuplexPair()
+	dTarget, target := newDuplexPair()
+	d := &fakeDialer{conns: make(chan net.Conn, 1)}
+	d.conns <- &stdConn{duplexConn: dTarget}
+	m := NewManager(config.Default(), st, d, nil)
+	ctx := context.Background()
+	spec := localSpec(t, "sock", "127.0.0.1:8080", "unix:/tmp/fwdstack-local.sock", true)
+	if err := m.Apply(ctx, []Spec{spec}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	l := st.listener(spec.Bind)
+	if l == nil {
+		t.Fatal("stack did not receive Listen")
+	}
+	l.ch <- &tpConn{duplexConn: inPair, local: spec.Bind, remote: mustAddrPort(t, "10.0.0.2:40000")}
+
+	waitFor(t, 2*time.Second, "unix dial", func() bool { return len(d.callsSnapshot()) == 1 })
+	if calls := d.callsSnapshot(); calls[0] != "/tmp/fwdstack-local.sock" {
+		t.Fatalf("dial address = %q, want unix socket path", calls[0])
+	}
+	if nets := d.networksSnapshot(); len(nets) != 1 || nets[0] != "unix" {
+		t.Fatalf("dial networks = %v, want [unix]", nets)
+	}
+	go func() { _, _ = peer.Write([]byte("via-unix")) }()
+	buf := make([]byte, 32)
+	_ = target.SetDeadline(time.Now().Add(2 * time.Second))
+	n, err := target.Read(buf)
+	if err != nil || string(buf[:n]) != "via-unix" {
+		t.Fatalf("unix target read = %q, %v", buf[:n], err)
+	}
+	_ = peer.Close()
+	_ = target.Close()
+	waitFor(t, 2*time.Second, "relay drain", func() bool { return m.Stats().Active == 0 })
+	if err := m.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

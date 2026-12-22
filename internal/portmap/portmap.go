@@ -9,13 +9,13 @@ import (
 	"net"
 	"net/netip"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/medivhc/fwdstack/internal/config"
+	"github.com/medivhc/fwdstack/internal/porttarget"
 	"github.com/medivhc/fwdstack/internal/tcpterm"
 )
 
@@ -298,10 +298,11 @@ func normalizeSpec(s Spec) (Spec, error) {
 		return Spec{}, fmt.Errorf("%w: %s: invalid bind address %q", ErrInvalidSpec, s.ID, s.Bind.String())
 	}
 	s.Bind = netip.AddrPortFrom(s.Bind.Addr().Unmap(), s.Bind.Port())
-	s.Target = strings.TrimSpace(s.Target)
-	if err := validateTarget(s.Target); err != nil {
+	parsedTarget, err := porttarget.Parse(s.Target)
+	if err != nil {
 		return Spec{}, fmt.Errorf("%w: %s: %v", ErrInvalidSpec, s.ID, err)
 	}
+	s.Target = parsedTarget.Raw
 	if s.IdleTimeout < 0 {
 		return Spec{}, fmt.Errorf("%w: %s: idle_timeout must be >= 0", ErrInvalidSpec, s.ID)
 	}
@@ -309,28 +310,6 @@ func normalizeSpec(s Spec) (Spec, error) {
 		return Spec{}, fmt.Errorf("%w: %s: max_conns must be >= 0", ErrInvalidSpec, s.ID)
 	}
 	return s, nil
-}
-
-func validateTarget(target string) error {
-	if target == "" {
-		return errors.New("target must not be empty")
-	}
-	lower := strings.ToLower(target)
-	if strings.HasPrefix(lower, "unix:") {
-		return fmt.Errorf("unsupported target %q (only host:port is supported)", target)
-	}
-	host, portStr, err := net.SplitHostPort(target)
-	if err != nil {
-		return fmt.Errorf("invalid target %q: %v", target, err)
-	}
-	if host == "" {
-		return fmt.Errorf("invalid target %q: host must not be empty", target)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("invalid target %q: port must be 1..65535", target)
-	}
-	return nil
 }
 
 // Apply reconciles active listeners with specs.
@@ -640,8 +619,15 @@ func (mp *mapping) handle(ctx context.Context, in halfConn) {
 	}
 	defer mp.untrack(in)
 
+	target, terr := porttarget.Parse(spec.Target)
+	if terr != nil {
+		mp.mgr.counter.errors.Add(1)
+		mp.setLastErr(terr)
+		_ = in.Close()
+		return
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
-	out, err := mp.mgr.d.DialContext(dialCtx, "tcp", spec.Target)
+	out, err := mp.mgr.d.DialContext(dialCtx, target.Network, target.Address)
 	cancel()
 	if err != nil {
 		mp.mgr.counter.errors.Add(1)

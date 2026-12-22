@@ -533,3 +533,46 @@ P72 将 `internal/portmap.Manager` 的 `Stats()`/`Status()` 接入 `stats.Collec
 详见 [CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
 [DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25
 与 [benchmarks.md](benchmarks.md) §70。
+
+## 19. P73 `fwdstack stats` 查询能力补充
+
+P73 为 CLI 增加 `fwdstack stats` 只读查询子命令：`-url <base-url>` 或
+`-config <file>` 二选一，默认 `GET /debug/fwdstats`，`-prometheus` 改为
+`GET /metrics`，`-timeout` 默认 5s（必须 > 0）。`-url` 接受 `http://`/`https://`
+基地址（空路径、`/` 或精确端点路径，不允许 userinfo/query/fragment）；`-config`
+经既有 `config.Load` 严格校验并要求 `metrics.enabled: true`，从 `metrics.listen`
+推导地址（通配 host 归一为回环）。仅 HTTP 200 时响应体逐字节写到 stdout 并退出
+0；用法/URL 错误退出 2，配置/disabled/传输失败/非 200/读失败退出 1 且 stdout
+为空。命令不写 trace、不改计数器、不新增配置字段/依赖/热路径开销，既有启动/
+停止行、`-stats-json` 与退出码契约不变。新增
+`cmd/fwdstack/p73_stats_command_test.go`（7 个测试函数，含真实 `livestats`
+端点的 JSON/Prometheus 与二次增量抓取、配置推导、disabled/非法配置、503/拒绝
+连接/超时与用法矩阵），无新增独立基准（`docs/benchmarks.md` §70）。详见
+[CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
+[DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25、
+[FAQ.md](FAQ.md) §19、[DEPLOYMENT.md](DEPLOYMENT.md) §19 与
+[benchmarks.md](benchmarks.md) §70。未新增 `portmap` 统计字段（由 P72 并行线
+处理），`tuncake`/gVisor、`log_level` 与磁盘背压策略仍待后续轮次。
+
+## 20. P73 `port_map` 的 `unix:` 目标支持
+
+P73 扩展 `port_map[].target`：除 `host:port` 外接受 `unix:/absolute/path`
+（前缀大小写不敏感、trim 首尾空白、路径非空/绝对/无 NUL 或控制字符且
+≤107 字节；拒绝相对路径与抽象命名空间）。新增 `internal/porttarget` 共享解析
+包，`internal/config` 校验、`internal/portmap` 归一化/拨号与
+`cmd/fwdstack/portMapSpecsFromConfig` 预检统一复用；`config.Load`、
+`-check-config` 与 `SIGHUP` 重载非法 target 以 `port_map[i].target: ...` 失败
+且不打开设备，`unix:` 目标连接使用 `Dialer.DialContext("unix", path)`，保留
+10s dial 超时、relay、空闲超时、`max_conns` 与 `Status`/`Stats` 语义；socket
+可达性只在连接时检查，失败计 `Errors`/`LastError`。新增
+`internal/porttarget/porttarget_test.go`、`internal/config/p73_port_target_test.go`
+与 `cmd/fwdstack/p73_unix_target_daemon_test.go`，并在
+`internal/portmap/portmap_test.go` 固定 `unix` network 拨号与 relay；真实 Unix
+socket listener 经 `runDataplane` 完成 TCP 握手与双向转发。无新增配置字段/
+flag/依赖/trace 事件，逐包热路径不变，无新增独立基准（`docs/benchmarks.md`
+§71）。仍未支持 nexus 服务名 target、UDP 映射、CLI `direction: R` 与
+`portmap.Status`/`Stats` 统计投影。详见 [CONFIG.md](CONFIG.md) §20、
+[api-contract.md](api-contract.md) §23、[DESIGN.md](DESIGN.md) 附录 O、
+[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §26、[FAQ.md](FAQ.md) §20、
+[DEPLOYMENT.md](DEPLOYMENT.md) §20、[TRACE.md](TRACE.md) P73 与
+[benchmarks.md](benchmarks.md) §71。

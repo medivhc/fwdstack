@@ -2815,3 +2815,121 @@ Prometheus 名统一加 `fwdstack_` 前缀，counter 以 `_total` 结尾，gauge
 - 边界：`port_map` 仍只支持 `tcp`，`R` 仍需 nexus `RemoteTransport`（本构建
   无适配器）；`fwdstack stats` 子命令、`log_level` 落地、`tuncake`/gVisor
   adapter、NAT66/端口块持久化/ALG 仍未实现；本轮不新增依赖或独立基准。
+
+## 附录 N：P73 `fwdstack stats` 只读查询子命令（2026-12-21）
+
+> 追加附录：不改正文 §1–§7 与附录 A–M 的历史边界。P69 已让 `runDataplane`
+> 在 `metrics.enabled: true` 时提供只读 `/debug/fwdstats` 与 `/metrics`，但
+> 进程内没有对应的查询入口；P73 补一个薄客户端命令，不触碰转发/队列/conntrack/
+> NAT/tcpterm 数据面，也不新增配置字段或依赖。
+
+### N.1 入口与参数解析
+
+- `cmd/fwdstack/main.go` 在常规 flag 解析前检查首个参数：精确等于 `stats` 时
+  调用 `runStats(args[1:], stdout, stderr)`；其余参数流完全沿用原单命令模式
+  （`-config`、`-check-config`、`-print-config`、`-stats-json`、`-run-for` 等）。
+- `cmd/fwdstack/stats.go` 用独立 `flag.FlagSet("fwdstack stats")` 提供
+  `-url`、`-config`、`-timeout`（默认 `5s`，必须 `> 0`）、`-prometheus`；
+  `-h` 返回 0 并输出子命令用法，其他解析错误/reject 均返回 2。
+- `-url` 与 `-config` 必须二选一。`statsTargetURL` 校验 http/https、host、
+  无 userinfo/query/fragment、路径为空或精确匹配所选端点（允许尾部 `/`），并
+  组合 `/debug/fwdstats` 或 `/metrics`；`metricsBaseURL` 把 `metrics.listen`
+  的 `host:port` 转为 HTTP 基地址，空 host/`0.0.0.0` 用 `127.0.0.1`、`::` 用
+  `::1`，端口必须 1..65535。
+
+### N.2 HTTP 行为与错误边界
+
+- `-config` 走既有 `config.Load`，因此未知字段、多文档、聚合校验错误与
+  默认值归一化行为和启动完全一致；`metrics.enabled` 为 false 时拒绝查询并
+  退出 1，避免操作者误以为端点已启用。启用时只读取 `metrics.listen`，不打开
+  设备、不创建引擎或监听。
+- 请求是单次 `GET`，带 `Accept: application/json` 或
+  `text/plain; version=0.0.4; charset=utf-8`，由 `http.Client{Timeout}` 约束
+  总时长。仅 HTTP 200 才把响应体 `io.Copy` 到 stdout 并退出 0；非 200 读取
+  最多 512 字节错误体（换行折成空格）写到 stderr 后退出 1；传输/读错误同样
+  退出 1 且 stdout 保持为空。响应体按服务端原样输出，不重新编码 JSON 或重排
+  Prometheus 文本，因此与 `-stats-json` / `livestats` 的字节契约保持一致。
+- 只读保证：命令不写 trace 事件、不修改 collector/队列/连接表、不改变运行中
+  daemon；它只能访问配置或 `-url` 指定的端点，不开放额外数据接口，也不绕过
+  HTTP 端点的无认证/无 TLS 边界。`metrics.enabled: false` 的 daemon 没有监听，
+  显式 `-url` 查询会像任何 HTTP 客户端一样连接失败退出 1。
+
+### N.3 测试与基准边界
+
+- `cmd/fwdstack/p73_stats_command_test.go` 固定：三种可接受 base URL 形态下
+  逐字节透传、GET/路径/Accept 断言；真实 `livestats.NewHandler` 上 JSON 与
+  `-prometheus` 输出以及二次抓取反映 collector 增量；`-config` 推导与 disabled/
+  非法配置拒绝；503 错误体折叠、连接拒绝与 `-timeout` 超时退出 1；参数/URL
+  用法错误与 `-h`；`metricsBaseURL`/`statsTargetURL` 的白盒边界。
+- 本命令只做一次控制面 HTTP 调用，不进入 `forward.Engine` 逐包路径，不改变
+  队列/包缓冲/连接跟踪/NAT 性能特征，因此不新增独立基准（
+  `docs/benchmarks.md` §70）。`port_map` 统计进入 JSON/指标由并行线 P72 负责，
+  `tun-cake`/gVisor、`log_level` 与磁盘背压仍不在本轮范围。
+
+## 附录 O：P73 `port_map` 的 `unix:` 目标支持（2026-12-21）
+
+> 追加附录：不改正文 §1–§7 及附录 A–N 的历史边界。§7.1 把 `target` 列为
+> `host:port`、`unix:` 或 nexus 内部服务名，MVP 先支持 `host:port`；P73 落地
+> 其中的 `unix:/absolute/path` 文件系统 socket 目标，nexus 服务名与 UDP 映射
+> 仍未支持，`-R` 仍要求可选 nexus `RemoteTransport`。
+
+### O.1 共享解析与校验
+
+- 新增 `internal/porttarget`：`Parse(raw)` 先去首尾空白，返回
+  `Target{Raw, Network, Address}` 或错误。`unix:` 前缀按大小写不敏感识别；
+  余下路径必须非空、以 `/` 开头、不含 NUL 或 Unicode 控制字符且长度
+  `<= 107` 字节（Linux `sockaddr_un.sun_path` 108 字节含结尾 NUL）；相对路径
+  与 `@`/NUL 抽象命名空间被拒绝。内部空格是合法文件名字符。`Raw` 保留 trim
+  后原文（不把 `UNIX:` 改写成小写），`Network="unix"`、`Address=path`。
+- 非 `unix:` 分支保持 `host:port`：`net.SplitHostPort` 解析，host 非空、不含
+  空白/控制字符、长度 ≤253 字节，端口十进制整数且 1..65535；返回
+  `Network="tcp"`、`Address=target`。错误文本统一由 `porttarget` 产生。
+- 三个调用方共用该解析：`internal/config` 的 `validateTarget` 纳入聚合
+  `ValidationError`（字段前缀 `port_map[i].target`）；`internal/portmap` 的
+  `normalizeSpec` 将 trim 后的 `Raw` 写入 `Spec.Target` 并返回
+  `ErrInvalidSpec` 包装错误；`cmd/fwdstack` 的 `portMapSpecsFromConfig`
+  保留 `port_map[i].target %q: ...` 错误格式供启动前/重载前失败。`SIGHUP`
+  重载经 `config.Load` 与 `portMapSpecsFromConfig` 自动共享同一规则。
+
+### O.2 拨号与运行语义
+
+- `mapping.handle` 在 accept 后从当前 `Spec.Target` 解析出
+  `Network`/`Address`，调用注入的 `Dialer.DialContext(ctx, target.Network,
+  target.Address)`（默认 `net.Dialer`，10s 超时）；`unix:` 目标因此走
+  `unix` 拨号到文件系统路径，`host:port` 仍走 `tcp`。解析失败属于防御路径，
+  计入 `Errors`/`LastError` 并关闭入站连接。
+- 配置/启动校验只做形状检查，不 `stat`/不连接 socket；目标 socket 缺失、
+  权限不足或拒绝连接只在线上连接到达并拨号时失败，表现为该映射的 `Errors`
+  增长与 `Status.LastError` 非空，不影响 daemon 其他映射或转发路径。拨号成功
+  后沿用既有双向 relay、半关闭传播、空闲超时（默认 5 分钟）、`max_conns`
+  拒绝、字节计数与 `Close` 排空逻辑。
+- 方向上 `-L` 在进程内监听 `bind` 后向 target 拨号；库级 `-R` 在注入
+  `RemoteTransport` 时同样复用该拨号路径。CLI 构建仍无 nexus
+  `RemoteTransport`，任何启用的 `R` 条目仍在打开设备前失败；禁用条目只校验
+  target 形状。
+
+### O.3 测试与基准边界
+
+- 新增 `internal/porttarget/porttarget_test.go`：TCP 目标解析、Unix 路径解析
+  （含大写前缀与 trim）、空/缺端口/空 host/空白 host/端口越界/空 Unix 路径/
+  相对路径/NUL/控制字符/超长路径拒绝。
+- 扩展 `internal/config/p73_port_target_test.go`：YAML 加载 unix target 的
+  trim/round-trip 幂等，以及聚合校验同时报告空路径、相对路径、NUL、控制字符、
+  超长路径和 host 空白等错误；`internal/portmap/portmap_test.go` 扩展
+  spec 归一化断言并新增 `TestUnixTargetUsesUnixDialNetwork` 固定 fake dialer
+  收到 network `unix` 与 socket 路径且经内存双工 relay。
+- `cmd/fwdstack/p73_unix_target_daemon_test.go`：`portMapSpecsFromConfig`
+  映射/拒绝、真实 `-check-config` 成功/失败退出码，以及真实 Unix socket
+  listener 经 `runDataplane` 的 native TCP 握手、双向 `hello`/`world`、校验和/
+  端口断言与 SIGTERM 干净退出。
+- 无新增独立基准（`docs/benchmarks.md` §70）：逐包转发、队列、conntrack/NAT、
+  native TCP 栈与 relay 热路径未变，变化只在每映射连接的拨号网络选择与控制面
+  配置解析；既有 §65（portmap 复用 native/forward）与 §68（重载控制面无基准）
+  边界仍适用，不起新基准数字。
+
+### O.4 仍未覆盖
+
+- nexus 内部服务名 target、抽象 Unix socket、UDP 映射、CLI `direction: R`
+  运行路径与运行时 portmap 统计投影（由并行线处理）不在本轮范围。
+- 非 Linux 平台的 Unix socket 路径上限可能更小，解析器采用 Linux 107 字节
+  上限，实际 `dial` 失败仍按普通拨号错误处理。

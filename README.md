@@ -1085,8 +1085,81 @@ last_error），但此前没有进入观测面。P72 把它们接入同一个 `s
   `listening=false`。启动/停止行、trace 事件、现有 JSON/Prometheus 字段与
   热路径均不变。
 
+## P73 更新：`fwdstack stats` 只读查询子命令（2026-12-21）
+
+> P73 为 CLI 增加 `fwdstack stats` 子命令，把 P69 的常驻观测端点变成可直接
+> 调用的命令行查询能力，无需另写 curl/脚本解析地址。它不改变 `-config` 启动
+> 数据面、`-stats-json` 退出快照或任何转发热路径。
+
+用法：
+
+```sh
+# 默认请求 /debug/fwdstats（与 -stats-json 同形的稳定 JSON）
+fwdstack stats -url http://127.0.0.1:9100
+# 从同一份 -config 的 metrics.listen 推导地址（要求 metrics.enabled: true）
+fwdstack stats -config /etc/fwdstack/fwdstack.yaml
+# 抓取 Prometheus 文本（/metrics）
+fwdstack stats -url http://127.0.0.1:9100 -prometheus
+# 自定义超时（默认 5s，必须 > 0）
+fwdstack stats -config /etc/fwdstack/fwdstack.yaml -timeout 2s
+```
+
+- `-url` 与 `-config` 必须二选一；`-url` 接受 `http://`/`https://` 基地址
+  （可带尾部 `/` 或已写目标端点路径），拒绝缺少 host、userinfo、query/fragment
+  以及与所选端点不匹配的路径。
+- `-config` 走既有 `config.Load` 严格解析/校验，并从 `metrics.listen` 推导
+  URL；未启用 `metrics.enabled: true` 时明确失败退出 1。通配监听
+  （空 host、`0.0.0.0`、`::`）自动转成同地址族的回环地址。
+- 成功（HTTP 200）时响应体逐字节写到 stdout，stderr 为空；网络错误、非 200
+  （错误体最多读 512 字节并把换行折成空格）或读体失败退出 1 且 stdout 为空；
+  用法/参数/URL 错误退出 2。查询本身不写 trace、不改变计数器或数据面状态。
+- 边界不变：端点仍无认证/TLS，默认仅绑回环；`portmap` 统计进入 JSON/指标由
+  P72 并行线负责，`tuncake`/gVisor、`log_level` 与磁盘背压策略仍待后续轮次。
+
 详见 [docs/CONFIG.md](docs/CONFIG.md) §19、
 [docs/api-contract.md](docs/api-contract.md) §22、
 [docs/DESIGN.md](docs/DESIGN.md) 附录 N、
 [docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §25 与
 [docs/benchmarks.md](docs/benchmarks.md) §70。
+
+## P73 更新：`port_map[].target` 支持 `unix:` 目标（2026-12-21）
+
+> P73 让端口映射的出站 target 可以是本机 Unix domain socket，复用既有
+> `port_map` 的 listener、native TCP 终结、relay、`max_conns`、空闲超时与
+> 热重载路径，不改变逐包转发热路径或既有 `host:port` 行为。
+
+`target` 现在接受两种形状：`host:port`（保持原行为）和
+`unix:/absolute/path`（前缀大小写不敏感）：
+
+```yaml
+port_map:
+  - id: local-unix-sock
+    direction: L
+    proto: tcp
+    bind: 10.0.0.1:8080
+    target: unix:/run/fwdstack/app.sock
+    idle_timeout: 5m
+    max_conns: 128
+    enabled: true
+```
+
+- 路径校验：trim 首尾空白后，`unix:` 后必须是非空、以 `/` 开头的绝对路径，
+  不得含 NUL 或控制字符，长度不超过 107 字节（Linux `sun_path` 上限）；不支持
+  相对路径和 `@` 抽象命名空间。路径内部空格允许，但首尾空白会被去除。
+- 配置与启动：`config.Load`、`-check-config`、`portMapSpecsFromConfig` 与
+  `SIGHUP` 重载都检查同一规则，非法 target 以退出码 1 返回
+  `port_map[i].target: ...`（聚合校验仍列出全部问题），且在打开 TUN 设备前
+  失败。验证只检查形状，**不会**在启动时探测 socket 是否存在或可连；连接到达
+  后按 `net.Dialer` 的 10s 超时拨号 `unix` socket，失败计入 portmap
+  `Errors`/`LastError` 并关闭入站连接，不影响 daemon 继续运行。
+- 边界不变：`direction: R` 仍需要 nexus `RemoteTransport`，本构建经 CLI 启用
+  仍会在启动前失败；nexus 服务名、UDP 映射、`portmap.Status`/`Stats` 进入
+  `-stats-json`/指标端点仍由后续轮次处理。新增 `internal/porttarget` 共享解析
+  包，无新配置字段、flag、依赖或 trace 事件；未新增独立基准
+  （`docs/benchmarks.md` §71）。
+
+详见 [docs/CONFIG.md](docs/CONFIG.md) §20、
+[docs/api-contract.md](docs/api-contract.md) §23、
+[docs/DESIGN.md](docs/DESIGN.md) 附录 O、
+[docs/CONTRACT-MATRIX.md](docs/CONTRACT-MATRIX.md) §26 与
+[docs/benchmarks.md](docs/benchmarks.md) §71。

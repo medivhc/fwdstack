@@ -5604,6 +5604,7 @@ allocs/op 在 5 个样本内完全一致（216/4），与 §56/§59 同一观测
 - 计时内包含池取/归还与 64 B 拷贝，但不包含真实设备 I/O、CLI 进程启动或跨核
   竞争；跨主机或共享负载下绝对值会变化，回归对比应使用相同 CPU 亲和性、
   `GOMAXPROCS=1`、`-benchtime=1s` 与 `-count=5`。
+
 ## 61. P63 `drop_interval` 确定性采样扩展到 shaper/fair/prio 的包级基准（2026-12-20）
 
 > 追加节：接续 main 现有最大节号 §60（rebase 到 `origin/main@8ad52a0`，已含
@@ -6160,3 +6161,39 @@ CPU 亲和性：
   映射应补独立基准。既有基准门禁（`go test ./...` 中的 gate 测试）不受
   本轮改动影响；若共享主机偶发抖动，应按 `docs/benchmarks.md` §1–§2 记录
   具体数值并串行复跑确认。
+
+## 70. P73 `fwdstack stats` 客户端：无新增独立基准（2026-12-21）
+
+P73 只新增 CLI 只读查询子命令 `fwdstack stats`：`-config` 复用既有
+`config.Load`，然后对常驻 `/debug/fwdstats` 或 `/metrics` 发一次 HTTP GET 并把
+200 响应体原样复制到 stdout。该路径不在 `forward.Engine` 逐包转发、队列、
+conntrack/NAT 或 TUN 读写热路径上，也不改变 P69 端点的序列化逻辑，因此本轮
+**不新增、不提交任何基准数字**，既有 §67（P69 端点序列化/handler 基准）与
+§68（P70 热重载控制面无基准）继续有效。
+
+正确性由 `cmd/fwdstack/p73_stats_command_test.go` 的 7 个测试函数与
+`-race` 运行固定：逐字节透传、真实 `livestats.NewHandler` 的 JSON/Prometheus
+与二次抓取增量、`-config` 推导、disabled/非法配置拒绝、503 错误体折叠/连接
+拒绝/超时退出 1、用法/URL 错误矩阵与 `-h`。性能边界提醒：每次 `fwdstack stats`
+会启动一个短生命周期 Go 进程并做一次 loopback HTTP 请求，成本远高于端点单次
+格式化（§67 的 6–13 µs 级别仅指已运行进程内的序列化/handler，不含进程启动与
+网络往返）；高频采集应在监控进程内直接 HTTP 轮询端点，而不是反复 fork CLI。
+
+## 71. P73 `port_map` 的 `unix:` 目标：无新增独立基准（2026-12-21）
+
+P73 只扩展 `port_map[].target` 的解析与每连接拨号网络选择：配置加载/重载时
+`internal/porttarget.Parse` 做一次性字符串校验；连接建立时 `mapping.handle`
+按目标调用既有 `net.Dialer.DialContext`，`unix:` 传 `network="unix"` 与路径，
+`host:port` 仍传 `"tcp"`。accept 之后的 relay、32 KiB 池化 buffer、native TCP
+终结、hostpath 查找、队列、conntrack/NAT 与 `forward.Engine` 逐包路径均未改动，
+因此本轮**不新增、不提交任何基准数字**；§65（P68 portmap 复用 native/forward
+热路径）与 §68（P70 重载控制面无基准）的边界继续有效。
+
+正确性由 `internal/porttarget/porttarget_test.go`、
+`internal/config/p73_port_target_test.go`、`internal/portmap/portmap_test.go`
+的 `TestUnixTargetUsesUnixDialNetwork` 与
+`cmd/fwdstack/p73_unix_target_daemon_test.go` 固定（后者含真实 Unix socket
+listener 经 `runDataplane` 的握手与双向转发）。性能边界提醒：Unix socket 目标
+的每次新建连接会执行一次 `unix` connect，行为与 TCP `dial` 同属每连接控制
+开销，不在逐包转发路径上；本地 socket 的吞吐/延迟取决于目标服务、文件系统
+socket 缓冲与并发连接数，本轮不提供对比 TCP loopback 的性能承诺。

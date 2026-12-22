@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/medivhc/fwdstack/internal/porttarget"
 )
 
 // ValidationError reports every problem found in a configuration so an
@@ -397,26 +399,7 @@ func knownQueueKind(kind string) bool {
 }
 
 func validateTarget(problem func(string, ...any), field, target string) {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		problem("%s: must not be empty", field)
-		return
-	}
-	host, port, err := net.SplitHostPort(target)
-	if err != nil {
-		problem("%s: invalid host:port %q: %v", field, target, err)
-		return
-	}
-	if host == "" {
-		problem("%s: host must not be empty", field)
-	}
-	if strings.IndexFunc(host, unicode.IsSpace) >= 0 {
-		problem("%s: host %q contains whitespace", field, host)
-	} else if len(host) > 253 {
-		problem("%s: host is longer than 253 bytes", field)
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		problem("%s: invalid port %q (want 1..65535)", field, port)
+	if _, err := porttarget.Parse(target); err != nil {
+		problem("%s: %v", field, err)
 	}
 }

@@ -957,3 +957,80 @@ P70 验收记录，后续单独收口）。
   `fwdstack_portmap_errors_total` 告警，具体文本用 `/debug/fwdstats` 查看。
 - 这些指标只在抓取时从同一快照读取，不写 trace、不改变端口映射状态，也不进入
   `forward.Engine.Ingest`/relay 逐包路径。
+
+## 19. P73 补充：`fwdstack stats` 只读查询子命令
+
+> 追加节：接续 §16–§18。P73 不新增配置字段、不改变 `metrics:` 语义与默认值，
+> 只是给运行中的常驻观测端点提供 CLI 客户端。
+
+```sh
+fwdstack stats -url <base-url> [-prometheus] [-timeout <duration>]
+fwdstack stats -config <file> [-prometheus] [-timeout <duration>]
+```
+
+- 目标选择：`-url` 与 `-config` 必须且只能提供一个，否则退出 2 并在 stderr
+  输出 `fwdstack stats: ...`。`-url` 必须是 `http`/`https` 绝对 URL，含 host，
+  不允许 userinfo、query 或 fragment；路径必须是空、`/` 或与所选端点一致的路径
+  （尾部 `/` 可接受），否则退出 2。`-prometheus` 选择 `/metrics`，省略时选择
+  `/debug/fwdstats`。
+- 配置推导：`-config <file>` 使用 `config.Load`（严格解析、未知字段/多文档/
+  校验错误均退出 1）；`metrics.enabled` 为 false 时以退出码 1 失败并在 stderr
+  提示 `metrics endpoint is disabled (set metrics.enabled: true)`。启用时从
+  `metrics.listen` 构造 `http://host:port`：空 host、`0.0.0.0` 映射为
+  `127.0.0.1`，`::` 映射为 `::1`，IPv6 使用方括号形式。
+- 请求与输出：发送一次 `GET`，`Accept` 为 `application/json`（JSON 模式）或
+  `text/plain; version=0.0.4; charset=utf-8`（Prometheus 模式），`-timeout`
+  默认 `5s` 且必须 `> 0`（否则退出 2）。只有 HTTP 200 才把响应体逐字节复制到
+  stdout 并退出 0；响应体是否带换行由服务端决定（端点本身输出一行并带 `\n`）。
+- 错误模型：连接失败/超时/读取失败、配置加载失败、disabled 配置以及任意非
+  200 响应退出 1，stdout 为空；非 200 的 stderr 为
+  `fwdstack: stats request <target>: HTTP <code>: <body>`（body 最多 512 字节，
+  换行折成空格），连接失败为 `fwdstack: stats request <target>: <err>`。
+- 边界：命令只是客户端，不启动/停止进程、不写 trace、不修改任何计数器或配置
+  文件；不加认证/TLS，不新增依赖，不进入数据面热路径。既有 `-config` 模式、
+  `-check-config`/`-print-config`、`-stats-json` 与普通异常位置参数的退出码
+  行为不变（只有首个参数精确为 `stats` 才进入子命令）。
+
+## 20. P73 补充：`port_map[].target` 的 `unix:` 目标
+
+> 追加节：接续 §15–§19，不改既有配置字段、默认值或 §1–§19 的历史结论。
+> 本轮只扩展既有 `port_map[].target` 的可接受形状。
+
+`target` 现在接受 `host:port` 或 `unix:/absolute/path`：
+
+```yaml
+port_map:
+  - id: local-unix-sock
+    direction: L
+    proto: tcp
+    bind: 10.0.0.1:8080
+    target: unix:/run/fwdstack/app.sock
+    idle_timeout: 5m
+    max_conns: 128
+    enabled: true
+```
+
+解析与校验规则（由 `internal/porttarget` 统一实现，`config.Load`、
+`-check-config`、`portMapSpecsFromConfig` 与 `SIGHUP` 重载一致）：
+
+- 先去除 `target` 首尾空白；空值报 `must not be empty`。
+- `unix:` 前缀大小写不敏感（`unix:`、`UNIX:` 均可），配置归一化只 trim，
+  不改变前缀大小写。前缀后的路径必须非空、以 `/` 开头（相对路径拒绝），
+  不得包含 NUL 或任何 Unicode 控制字符，UTF-8/字节长度最多 107 字节
+  （Linux `sun_path` 含结尾 NUL 共 108 字节）。`@name`/NUL 抽象命名空间
+  不受支持；路径内部空格允许，首尾空格会被 trim。
+  `unix:` 后的路径按字面传给 `unix` dial，若写成额外斜杠（如
+  `unix:///run/...`）则由操作系统按普通绝对路径解析。
+- 错误前缀仍为 `port_map[i].target`，例如
+  `port_map[0].target: unix socket path "relative.sock" must be absolute (start with /)`、
+  `port_map[0].target: unix socket path must not be empty`、
+  `port_map[0].target: unix socket path is 108 bytes (max 107)`；多个条目错误
+  仍按既有 `ValidationError` 聚合列出。
+- `host:port` 仍被接受，host 非空、不含空白/控制字符且 ≤253 字节，端口十进制
+  整数且在 1..65535；统一后的错误文本形如 `port "0" must be 1..65535`、
+  `host must not be empty`、`host "bad host" contains whitespace`。
+- 校验只检查形状，不检查 socket 文件是否存在、权限或是否正在监听；这些在
+  每个映射连接拨号时（10s 超时，network `unix`）才暴露。
+- `direction: R` 的形状校验同样接受 unix target；CLI 启用 `R` 仍因无 nexus
+  `RemoteTransport` 在打开设备前失败，库级注入 `RemoteTransport` 时拨号路径
+  同样使用 `unix` network。`enabled: false` 条目只校验形状、不拨号。

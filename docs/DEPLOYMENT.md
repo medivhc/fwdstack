@@ -696,3 +696,70 @@ P72 把 `port_map` 的运行时状态接入 P69 的观测面，部署脚本无�
   累计计数保留，可据此区分“启动失败未监听”和“正常停止”。
 - 启动/停止日志行、`-stats-json` 既有字段、trace 事件和 `-check-config`
   行为均未改变；`metrics:` 仍无认证/TLS，远程抓取继续放在管理网或反向代理后。
+
+## 19. P73 部署补充：用 `fwdstack stats` 查询常驻统计端点
+
+daemon 启用 `metrics.enabled: true` 后，除用 curl 直接访问 `/debug/fwdstats`
+与 `/metrics` 外，同一台主机上的运维脚本可以直接用随包命令查询：
+
+```sh
+fwdstack stats -config /etc/fwdstack/fwdstack.yaml            # 实时 JSON
+fwdstack stats -config /etc/fwdstack/fwdstack.yaml -prometheus # Prometheus 文本
+fwdstack stats -url http://127.0.0.1:9100 -timeout 2s
+```
+
+- `-config` 必须指向运行中的同一份配置（通过 `config.Load` 校验）；若
+  `metrics.enabled` 为 false 会以退出 1 明确失败，不会静默连接失败。地址从
+  `metrics.listen` 推导：空 host/`0.0.0.0` 访问 `127.0.0.1`，`::` 访问
+  `::1`；若监听在非回环/自定义管理地址，请直接用 `-url` 指定可达地址。
+- `-url` 与 `-config` 二选一；`-url` 可指向 `http://` 或 `https://`（例如经
+  反向代理加 TLS 时），路径必须为空、`/` 或选定的端点路径；`-prometheus`
+  切换 `/metrics`。默认超时 5s，可用 `-timeout` 调整。
+- 成功仅当 HTTP 200：响应体逐字节输出到 stdout，可直接 `| jq` 或送入监控；
+  退出码 0。配置/连接/超时/非 200/读失败退出 1，stdout 为空，错误在 stderr；
+  用法错误退出 2。命令不写 trace、不修改 daemon 状态或计数器。
+- 安全边界不变：常驻端点本身仍未内置认证/TLS，默认只绑回环；跨主机或经代理
+  访问时由部署方限制管理网/反向代理，`fwdstack stats -url` 只是普通 HTTP
+  客户端，不会绕过这些限制。`log_level` 落地与磁盘背压策略仍需后续轮次。
+
+## 20. P73 部署补充：将 `port_map` target 指向 Unix socket
+
+当本机服务只暴露 Unix domain socket（或希望避免经 TCP loopback 暴露端口）时，
+可把映射的 `target` 写成 `unix:/absolute/path`：
+
+```yaml
+port_map:
+  - id: local-app-sock
+    direction: L
+    proto: tcp
+    bind: 10.0.0.1:8080
+    target: unix:/run/fwdstack/app.sock
+    idle_timeout: 5m
+    max_conns: 128
+    enabled: true
+```
+
+部署注意：
+
+- 路径必须绝对、非空、无 NUL/控制字符且不超过 107 字节；相对路径与 `@` 抽象
+  socket 不被接受。`fwdstack -config <file> -check-config` 与启动预检只验证
+  形状，不会检查 socket 文件是否存在或可连接；请在启动顺序上确保目标服务先
+  创建 socket，或用 systemd `After=`/`Requires=` 管理依赖。
+- 在容器/沙箱/独立 mount namespace 中部署时，socket 路径必须在 daemon 的同一
+  文件系统命名空间内可见（同一挂载点或共享 hostPath/volume），且运行 daemon
+  的用户对 socket 文件有连接权限（通常取决于目录 traverse 权限与 socket 的
+  owner/group/mode）。只对映射目标 socket 目录授予必要权限，不要放宽整个
+  `/run` 或 `/var/run`。
+- 目标服务重启后若创建新 socket（inode 变化），新连接会自动按路径重新拨号，
+  无需重启 fwdstack；若目标服务更换监听路径，可先编辑配置并
+  `-check-config`，再对运行中 daemon 发 `SIGHUP`（仅 `port_map` 可热更新），
+  或用 `fwdstack -config <file>` 重启。启动时没有任何启用的 `L` 映射时，重载
+  仍不能新增首个本地映射。
+- 故障表现：每次入站连接拨号超时为 10s；socket 不存在、权限不足或目标拒绝
+  连接时关闭入站连接并计入 portmap `Errors`/`LastError`（Go API），不阻止
+  daemon 其他映射/转发继续运行，也不写 trace。监控时请结合目标服务日志与
+  `max_conns`/`idle_timeout` 检查；portmap 自身状态进入 JSON/指标端点仍由
+  后续统计集成负责。
+- 既有边界不变：`direction: R` 仍需 nexus `RemoteTransport`（本构建 CLI 启用
+  会在打开设备前失败），nexus 服务名与 UDP 映射仍未支持；不要用当前构建承载
+  未鉴权的公网 `-R` 映射。

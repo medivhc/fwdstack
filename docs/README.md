@@ -266,6 +266,15 @@ P72 把 `internal/portmap.Manager` 的 `Stats()`/`Status()` 接入 `stats.Collec
 `/metrics` 追加 portmap 聚合 counter/gauge 与逐映射 `listening/active/info`
 样本。`runDataplane` 在 Apply 成功后注册 manager，仅有禁用映射时也保留非监听
 状态；停止阶段先关闭 manager，退出快照中映射保留且 `listening=false`。见
+
+## 19. P73 增补
+
+P73 增加 `fwdstack stats` 只读查询子命令：`-url <base-url>` 或 `-config <file>`
+二选一，默认 GET `/debug/fwdstats` 并把 200 响应体原样写到 stdout，
+`-prometheus` 改抓 `/metrics`，`-timeout` 默认 5s；`-config` 要求
+`metrics.enabled: true` 并从 `metrics.listen` 推导本地查询 URL。用法/URL/参数
+错误退出 2，配置、网络或非 200 响应退出 1且 stdout 为空。命令不改变启动/停止
+行、`-stats-json`、数据面热路径或 trace 事件。见
 [CONFIG.md](CONFIG.md) §19、[api-contract.md](api-contract.md) §22、
 [DESIGN.md](DESIGN.md) 附录 N、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25、
 [benchmarks.md](benchmarks.md) §70。
@@ -285,3 +294,17 @@ P73 产品验收并行线基于 `origin/main@4ca9306`（含 P68 portmap、P69 �
 索引 0、`-check-config` 仍漏报队列 raw 与 DNAT 0 端口、trace 降级静默、无
 `ifaces` 时队列计数不一致，以及入口文档/示例注释仍称 port_map/conntrack/NAT
 未接入。执行命令、实测数值与分级建议见报告正文。
+
+## 20. P73 增补：`port_map` 的 `unix:` 目标
+
+P73 扩展 `port_map[].target`：除 `host:port` 外还接受
+`unix:/absolute/path`（前缀大小写不敏感、路径非空/绝对/无 NUL 或控制字符且
+≤107 字节），由新共享包 `internal/porttarget` 在配置校验、CLI 形状检查与
+portmap 拨号路径统一解析。`config.Load`/`-check-config` 对非法 target 返回
+`port_map[i].target` 聚合错误并在打开设备前失败；`SIGHUP` 重载复用同一路径。
+每个被接受的映射连接按目标以 `unix` network 拨号，失败计 `Errors` 并写
+`LastError`；Unix socket 不要求在启动时存在。方向 `R`、nexus 服务名、UDP 映射
+与 `unix:` 目标的独立基准仍不在本轮范围；无新增配置字段/flag/依赖/trace
+事件，无新增独立基准（`docs/benchmarks.md` §71）。见
+[CONFIG.md](CONFIG.md) §20、[api-contract.md](api-contract.md) §23、
+[DESIGN.md](DESIGN.md) 附录 O、[CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §26。

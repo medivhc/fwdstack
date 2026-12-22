@@ -21,7 +21,6 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +36,7 @@ import (
 	"github.com/medivhc/fwdstack/internal/pkt"
 	"github.com/medivhc/fwdstack/internal/platform"
 	"github.com/medivhc/fwdstack/internal/portmap"
+	"github.com/medivhc/fwdstack/internal/porttarget"
 	"github.com/medivhc/fwdstack/internal/queue"
 	"github.com/medivhc/fwdstack/internal/queue/fifo"
 	"github.com/medivhc/fwdstack/internal/queue/shaper"
@@ -829,22 +829,11 @@ func portMapSpecsFromConfig(cfg config.Config) ([]portmap.Spec, error) {
 			return nil, fmt.Errorf("port_map[%d].proto: unsupported protocol %q (only tcp is supported)", i, pm.Proto)
 		}
 		target := strings.TrimSpace(pm.Target)
-		targetErr := func(format string, args ...any) error {
-			return fmt.Errorf("port_map[%d].target %q: "+format, append([]any{i, target}, args...)...)
+		parsedTarget, terr := porttarget.Parse(target)
+		if terr != nil {
+			return nil, fmt.Errorf("port_map[%d].target %q: %v", i, target, terr)
 		}
-		if target == "" {
-			return nil, targetErr("must not be empty")
-		}
-		host, portStr, err := net.SplitHostPort(target)
-		if err != nil {
-			return nil, targetErr("invalid host:port: %v", err)
-		}
-		if host == "" {
-			return nil, targetErr("host must not be empty")
-		}
-		if port, err := strconv.Atoi(portStr); err != nil || port < 1 || port > 65535 {
-			return nil, targetErr("port %q must be 1..65535", portStr)
-		}
+		target = parsedTarget.Raw
 		if pm.IdleTimeout < 0 {
 			return nil, fmt.Errorf("port_map[%d].idle_timeout: must be >= 0", i)
 		}

@@ -346,3 +346,26 @@ HTTP 抓取 `GET/HEAD /debug/fwdstats` 或 `/metrics` 只读取 `stats.Collector
 快照内容，不改变上述事件顺序。启用本地端口映射时，native TCP/forward 路径
 的既有 trace 与 `forward.drop` 原因仍按 P67/P68 记录；portmap 的
 `last_error` 文本仅出现在 stats JSON 中，不会作为 trace 字段重复记录。
+
+## P73 补充：`fwdstack stats` 查询不写 trace 的边界
+
+`fwdstack stats` 是独立的一次性 HTTP 客户端，不初始化 tracekit、不写任何
+trace 事件、也不加载/修改 `trace`/`trace_path` 配置：调用成功或失败的输出只走
+stdout/stderr 与退出码（0/1/2）。它不会连接数据面内部对象，也不改变 daemon
+已有 trace 文件、`dataplane.start`/`dataplane.stop` 或 P69 端点的生命周期事件；
+`-config` 只做严格加载/校验以读取 `metrics.listen`，被查询 daemon 的 trace
+不受影响。若需要追踪 daemon 侧的事件，仍使用 `trace: true` 与 `tracekit query`；
+`fwdstack stats` 自身不产生新事件类别。
+
+## P73 补充：`port_map` 的 `unix:` 目标与 trace 边界
+
+P73 不新增、不改名任何 trace 事件或字段。`portmap` 自身仍不写 accept/dial/
+byte 事件：目标为 `unix:/path` 时，连接到达后的拨号失败与 TCP 目标一样只计入
+进程内 `Stats.Errors` 与 `Status.LastError`，不产生 `forward.drop` 或新的
+portmap 事件；成功拨号后的 relay 仍按 P68/P70 既有边界工作，启用 `direction: L`
+且 `trace: true` 时由注入 native TCP 栈的 tracer 产生既有 `tcp.*` 事件。
+`unix:` 形状非法在打开设备前被拒绝，trace 与既有 `port_map` 形状错误一致：
+`dataplane.start.error(stage=portmap, ...)`、`dataplane.stop(reason=startup_error)`
+与 `trace.stop`；`SIGHUP` 重载时非法 target 仍写 `config.reload.error(path,error)`
+并保留运行中映射。启动时 socket 文件不存在/无权限属于运行期拨号错误，不写
+trace、不阻止启动，也不改变 `-stats-json` 或端点输出契约。

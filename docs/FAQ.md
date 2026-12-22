@@ -744,3 +744,74 @@ P71 给 `-check-config` 增加了与运行时一致的预检：
 它只作为字符串出现在 JSON 投影，Prometheus 只提供
 `fwdstack_portmap_errors_total` 计数；需要定位具体错误时抓取
 `/debug/fwdstats` 查看对应映射的 `last_error`。
+
+## 19. P73 补充：用 `fwdstack stats` 抓取运行中端点
+
+**怎么从命令行查询运行中 daemon 的计数器？**
+先确认 daemon 配置 `metrics.enabled: true`（默认关闭）。随后：
+
+```sh
+fwdstack stats -config /etc/fwdstack/fwdstack.yaml           # 稳定 JSON，同 -stats-json
+fwdstack stats -config /etc/fwdstack/fwdstack.yaml -prometheus  # Prometheus 文本
+fwdstack stats -url http://127.0.0.1:9100                    # 不依赖配置文件
+fwdstack stats -url http://127.0.0.1:9100 -timeout 2s        # 调整超时
+```
+
+成功时响应体逐字节写到 stdout（不重新格式化），stderr 为空，退出 0。默认抓
+`/debug/fwdstats`；`-prometheus` 抓 `/metrics`。`-config` 从 `metrics.listen`
+推导地址，若 `metrics.enabled: false` 会直接报错退出 1。`-url` 接受
+`http://`/`https://` 基地址，可带尾斜杠或精确端点路径，不能带 userinfo/query/
+fragment。
+
+**它和 `-stats-json`、curl 有什么区别？**
+`-stats-json` 只在进程停止前输出一次；`fwdstack stats` 查询的是运行中 daemon
+的常驻 HTTP 端点，每次调用取实时快照，可用于脚本/监控冒烟。它本质上是一次
+只读 GET，等价于对同一地址的 curl，但会复用配置校验、地址推导和错误退出码。
+命令不写 trace、不启动或停止进程、不改变任何计数器。
+
+**`fwdstack stats` 的退出码与错误怎么看？**
+用法/参数/URL 错误（缺少或同时给出 `-url`/`-config`、超时非正、未知 flag、
+非法 URL/路径）退出 2，stderr 前缀 `fwdstack stats: ...`；配置加载失败、
+配置禁用 metrics、连接失败/超时、非 200 响应或读体失败退出 1，stdout 为空；
+非 200 时 stderr 类似 `fwdstack: stats request http://...: HTTP 503: ...`
+（错误体最多 512 字节，换行折成空格）。成功只有 200 才输出 body。
+
+## 20. P73 补充：`port_map` target 可以用 Unix socket 吗？
+
+**可以怎么配置？**
+`port_map[].target` 除 `host:port` 外支持 `unix:/absolute/path`（前缀大小写
+不敏感）：
+
+```yaml
+port_map:
+  - id: app-sock
+    direction: L
+    proto: tcp
+    bind: 10.0.0.1:8080
+    target: unix:/run/fwdstack/app.sock
+    enabled: true
+```
+
+配置经 `fwdstack -config <file> -check-config` 检查；每个映射连接被接受后按
+`unix` network 拨号到该路径，随后按既有 relay/空闲超时/`max_conns` 规则转发。
+
+**路径有什么限制？**
+先 trim 首尾空白；`unix:` 后必须非空、以 `/` 开头，不得含 NUL 或控制字符，
+UTF-8/字节长度最多 107 字节（Linux `sun_path` 含结尾 NUL 共 108 字节）。不支持
+相对路径、`@`/NUL 抽象命名空间；路径内部空格允许。违反时配置/`-check-config`
+以 `port_map[i].target: ...` 报错并在打开设备前退出 1。`host:port` 规则不变：
+host 非空、无空白/控制字符且 ≤253 字节，端口 1..65535。
+
+**启动时会检查 socket 是否存在吗？**
+不会。`-check-config`/启动只校验配置形状，不 `stat`/不连接 socket。目标服务
+尚未起来、路径不在容器 mount namespace 内或 daemon 用户无权限时，daemon 仍可
+启动；连接到达后拨号失败（10s 超时）会关闭入站连接并计入 portmap
+`Errors`/`LastError`，不写 trace，不影响其他映射。部署时请保证路径可见与权限
+正确。
+
+**热重载支持吗？**
+支持。`SIGHUP` 重载复用 `config.Load` + `portMapSpecsFromConfig` +
+`portmap.Manager.Apply`，因此 `unix:` target 的新增/禁用/删除及同 direction+bind
+的 target 原地更新与 TCP target 一致；仍只有 `port_map` 可热重载，且启动时没有
+任何启用 `L` 映射时不能重载添加首个本地映射。`direction: R`、nexus 服务名与
+UDP 映射仍未支持。

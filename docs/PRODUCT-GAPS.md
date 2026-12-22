@@ -285,3 +285,58 @@ HTTP 指标端点”在 P69 之后只补了通用端点；本节只追加 P72 �
   IPv6 不做 NAT66，NAT 端口块持久化/重启保留与 ALG 仍未实现。
 - 未新增 portmap 独立吞吐/延迟或大规模映射序列化基准；性能参考仍以既有
   native/forward/§63 与 §67 为准。
+
+## 12. P73 回填：`fwdstack stats` 查询客户端缺口状态（2026-12-21）
+
+§6–§11 反复把“没有 `fwdstack stats` 子命令、运行中观测只能靠 HTTP 端点”列为
+未回填项。本节只追加现状，不改写 §1–§11 的历史结论。
+
+已回填：
+
+- 新增 `fwdstack stats` 子命令（`cmd/fwdstack/stats.go`）：`-url <base-url>`
+  或 `-config <file>` 二选一；默认 GET `/debug/fwdstats`，`-prometheus` 改抓
+  `/metrics`，`-timeout` 默认 5s；`-config` 复用 `config.Load` 并要求
+  `metrics.enabled: true`，从 `metrics.listen` 推导回环可达地址；仅 HTTP 200
+  逐字节输出响应体到 stdout，错误按用法（2）/配置或请求（1）区分且 stdout
+  为空。新增 `cmd/fwdstack/p73_stats_command_test.go` 覆盖实时 JSON/Prometheus、
+  二次增量、disabled/非法配置、503/连接拒绝/超时与参数/URL/帮助矩阵。
+- 既有单命令 flag 模式、启动/停止行、`-stats-json`、数据面热路径、配置字段与
+  依赖均未改变；查询不写 trace。
+
+仍未回填：
+
+- 常驻端点本身仍无认证/TLS/写操作；`fwdstack stats` 只是读取端点的客户端，
+  不提供远程管理或配置下发。
+- `port_map` 的 `Status`/`Stats` 进入 JSON/指标由并行线 P72 负责；本支线
+  `internal/queue/tuncake`、`internal/tcpterm/gvisor` 仍为 stub，`log_level`
+  落地与磁盘满/背压降级策略仍未实现。
+
+## 13. P73 回填：`port_map[].target` Unix socket 目标缺口状态（2026-12-21）
+
+§6/§8/§10 记载“`target` 只支持 `host:port`，不支持 `unix:`”；本节只追加现状，
+不改写既有历史条目。
+
+已回填：
+
+- 新增共享 `internal/porttarget` 解析器（`unix:/absolute/path`，前缀大小写
+  不敏感、绝对路径、无 NUL/控制字符、按字节 `<=107`）并保留/收紧
+  `host:port` 校验；`config.Validate`、CLI `portMapSpecsFromConfig`（含
+  `-check-config`、P70 `SIGHUP` 重载与启动 preflight）及
+  `portmap.Manager` 的 `Spec` 归一化/`handle` 统一使用该解析器。
+- `portmap` 的 `-L` 连接到 Unix 目标时使用 `DialContext(..., "unix", path)`，
+  `bind` 仍为 native TCP 监听；fwdstack 只 dial，不创建/清理 socket 文件。
+  新增 `internal/porttarget` 3 项、`internal/config/p73_port_target_test.go`
+  2 项、`internal/portmap` `TestUnixTargetUsesUnixDialNetwork`（并更新目标
+  校验测试）与 `cmd/fwdstack/p73_unix_target_daemon_test.go` 3 项（含真实
+  TUN 脚本设备 → Unix socket 目标双向中继），受影响包 `-race` 通过。
+- 无新增配置字段、flag、trace 事件、依赖或独立基准（`docs/benchmarks.md`
+  §71）。
+
+仍未回填：
+
+- 抽象命名空间 Unix socket（`@name`）、UDP 映射与 nexus 内部服务名仍不支持；
+  CLI `direction: R`/nexus `RemoteTransport` 与 ACL 仍被拒绝；`bind` 仍只支持
+  `ip:port`。
+- `port_map` 的 `Status`/`Stats` 进入 `-stats-json`/指标由并行线 P72 负责；
+  `internal/queue/tuncake`、`internal/tcpterm/gvisor` 仍为 stub，`log_level`
+  落地与磁盘满/背压降级策略仍未实现。

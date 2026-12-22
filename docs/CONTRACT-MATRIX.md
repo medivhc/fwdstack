@@ -1665,6 +1665,7 @@ git diff --check
 `go vet ./...`、目标 4 包 `-race`、`go test ./... -count=1 -p 1` 与
 `git diff --check` 全绿。`conntrack`/`nat`/`portmap`/`queue/tuncake`/gVisor
 adapter 仍为 stub。
+
 ## 13. P63 续记：FIFO AQM `drop_interval` 跨包/CLI 契约与 forward 包级基准（2026-12-20）
 
 > 追加节：不改既有 §1–§12 与既有 §3.x 编号。分支 `p63-par-contract`，基于
@@ -1770,6 +1771,7 @@ forward AQM 基准 1 轮 × 5 样本 PASS（另 1 轮确认量级一致：fair �
 与 `git diff --check` 全绿。本轮不改 `internal/queue/fifo`、`internal/queue/shaper`、
 `internal/forward`、`internal/config` 生产代码；`conntrack`/`nat`/`portmap`/
 `queue/tuncake`/gVisor adapter 仍为 stub。
+
 ## 15. P63 续记：`drop_interval` 确定性采样扩展到 shaper/prio/fair（2026-12-20）
 
 > 追加节：不改既有 §1–§14 与既有 §3.x 编号；§11/§12 的 P62 与 §13/§14 的
@@ -2232,3 +2234,34 @@ go vet ./...
 go test ./... -count=1
 git diff --check
 ```
+
+## 25. P73 续记：`fwdstack stats` 子命令与常驻端点查询契约（2026-12-21）
+
+> 追加节：不改 §1–§24。分支 `p73-next` 基于 main `4ca9306`（已含 P69 端点
+> 与 P70 SIGHUP 重载）。本轮仅新增 CLI 只读查询子命令，不新增配置字段/flag
+> 之外的依赖，不改数据面、`-stats-json`、启动/停止行或 HTTP 端点本身。
+
+| 契约项 | 位置 | 不变式与断言 |
+|---|---|---|
+| 子命令分发 | `cmd/fwdstack/main.go` | 仅当首个参数精确为 `stats` 时进入 `runStats`；其余参数继续原单命令 flag 解析，`-config`/`-check-config`/`-print-config`/`-stats-json`/`-run-for` 行为与退出码 0/1/2 不变；usage 增加 `fwdstack stats` 两行但不改动既有 usage 行 |
+| 参数与 URL 解析 | `cmd/fwdstack/stats.go` 的 `runStats`、`statsTargetURL`、`metricsBaseURL` | `-url`/`-config` 必须二选一（缺失或同时给出退出 2）；`-timeout` 默认 5s 且 `<=0` 退出 2；额外位置参数、未知 flag、非法 scheme/host/路径/query/fragment/userinfo 退出 2；`-prometheus` 切到 `/metrics`，默认 `/debug/fwdstats`；`metrics.listen` 的空 host/`0.0.0.0`→`127.0.0.1`、`::`→`::1`，端口 1..65535 |
+| 配置模式 | 同上 + `internal/config.Load` | `-config` 复用严格解析/校验/聚合错误；`metrics.enabled: false` 退出 1、stderr 含 `metrics endpoint is disabled`、stdout 空；启用时只读配置不打开设备/不建引擎；不新增配置字段与默认值 |
+| HTTP 查询 | `cmd/fwdstack/stats.go` | 单次 `GET`，`Accept` 为 JSON 或 Prometheus 内容类型，客户端超时由 `-timeout` 控制；仅 200 逐字节 `io.Copy` 到 stdout 退出 0；非 200 截断 512 字节错误体、换行折空格、stderr `fwdstack: stats request <target>: HTTP <code>...` 退出 1；连接/超时/读错误退出 1 且 stdout 空；不写 trace、不改计数器 |
+| 测试 | `cmd/fwdstack/p73_stats_command_test.go` | `TestStatsCommandPrintsResponseBodyVerbatim`、`TestStatsCommandLiveEndpointsMatchCollector`、`TestStatsCommandDerivesEndpointFromConfig`、`TestStatsCommandRefusesDisabledOrInvalidConfig`、`TestStatsCommandReportsHTTPAndTransportFailures`、`TestStatsCommandUsageErrorsAndHelp`、`TestStatsURLHelpers`（含 `-race` 通过） |
+| 边界 | `internal/livestats`、`internal/stats`、`internal/forward`、`internal/queue`、`internal/portmap` | 端点/JSON 字段/队列/转发热路径均未改；P72 并行线的 portmap 统计字段不在本轮断言；无认证/TLS、无 `log_level` 落地、无 `tuncake`/gVisor、无新增第三方依赖 |
+| 文档与基准 | `docs/CONFIG.md` §19、`docs/api-contract.md` §22、`docs/DESIGN.md` 附录 N、`docs/FAQ.md` §19、`docs/DEPLOYMENT.md` §19、`docs/RELEASE.md` §19、`docs/TRACE.md` P73、`docs/PRODUCT-GAPS.md` §12、`docs/benchmarks.md` §70、`docs/README.md` §19、README、CHANGELOG | 全部只追加新编号，不改旧节；§70 明确无新增独立基准，既有 §67/§68 与性能参考不变 |
+
+## 26. P73 续记：`port_map[].target` 的 `unix:` 目标契约（2026-12-21）
+
+> 追加节：不改 §1–§25；§20 中“`target` 仅 `host:port`、`unix:` 明确拒绝”
+> 为 P68 当时状态，P73 起按下表扩展。
+
+| 契约项 | 位置 | 不变式与断言 |
+|---|---|---|
+| 目标解析 | `internal/porttarget/porttarget.go`（`Parse`） | trim 首尾空白；`unix:` 前缀大小写不敏感，余下路径非空、以 `/` 开头、无 NUL/Unicode 控制字符且 `<=107` 字节，返回 `Network="unix"`/`Address=path`/`Raw=trimmed`；`host:port` 经 `net.SplitHostPort`，host 非空、无空白/控制字符、≤253 字节，端口 1..65535，返回 `Network="tcp"`/`Address=trimmed`；拒绝 `unix:` 空路径、相对路径、NUL、控制字符与超长路径 |
+| 配置校验 | `internal/config/validate.go` 的 `validateTarget` + `config.Load` | `port_map[i].target` 复用共享解析，错误以字段前缀聚合进 `ValidationError`；`-check-config` 非法 target 退出 1、不打开设备；归一化只 trim 不重写前缀大小写；不新增配置字段/默认值 |
+| 库级 spec 归一化 | `internal/portmap/portmap.go` 的 `normalizeSpec` | 复用共享解析，trim 后的 `Raw` 写入 `Spec.Target`；非法形状包装 `ErrInvalidSpec` 并以既有 `Apply` 聚合语义返回且不触碰 listener；`host:port` 原有字段/行为不变 |
+| 连接拨号 | `internal/portmap/portmap.go` 的 `mapping.handle` | 按目标解析结果调用 `Dialer.DialContext(ctx, network, address)`：unix 目标传 `("unix", path)`，TCP 目标传 `("tcp", host:port)`；保留 10s dial 超时、失败 `Errors++`/`LastError`/关闭入站、`max_conns` 拒绝先于拨号、relay/空闲超时/半关闭/字节计数不变；解析错误作为防御路径同样计入 `Errors`/`LastError` |
+| CLI 预检与重载 | `cmd/fwdstack/daemon.go` 的 `portMapSpecsFromConfig`、`reloadDataplaneConfig` | 打开设备前用共享解析检查 target 并 trim 保存到 `portmap.Spec.Target`，非法返回 `port_map[i].target %q: ...` 退出 1/`stage=portmap`；`SIGHUP` 重载经 `config.Load` + 同预检 + `Manager.Apply`，unix target 支持新增/禁用/删除/原地更新；`direction: R` 仍需 nexus `RemoteTransport`，CLI 启用仍在打开设备前失败，禁用条目只校验形状 |
+| 测试 | `internal/porttarget/porttarget_test.go`、`internal/config/p73_port_target_test.go`、`internal/portmap/portmap_test.go`、`cmd/fwdstack/p73_unix_target_daemon_test.go` | 3 项解析测试；2 项 config round-trip/聚合校验测试；`TestUnixTargetUsesUnixDialNetwork` 固定 fake dialer network/addr 与内存 relay；3 项 CLI 测试固定 `portMapSpecsFromConfig`、真实 `-check-config` 与真实 Unix socket listener 的 `runDataplane` TCP 握手/双向字节/校验和/干净停止 |
+| 边界与基准 | `docs/CONFIG.md` §20、`docs/api-contract.md` §23、`docs/DESIGN.md` 附录 O、`docs/FAQ.md` §20、`docs/DEPLOYMENT.md` §20、`docs/RELEASE.md` §20、`docs/TRACE.md` P73、`docs/PRODUCT-GAPS.md` §13、`docs/benchmarks.md` §71、`docs/README.md` §20、README、CHANGELOG | 只追加新节/新编号，不改旧节；Unix socket 存在性/权限不在启动检查，只在拨号时暴露；无新增字段/flag/依赖/trace 事件，逐包热路径未变，§71 明确不新增独立基准 |

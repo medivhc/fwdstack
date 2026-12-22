@@ -5,6 +5,49 @@ versioning; dates are UTC.
 
 ## [Unreleased]
 
+- P73 `port_map[].target` 支持 `unix:/absolute/path` 目标：新增共享解析包
+  `internal/porttarget`（`Parse` 返回 dial network/address 并校验），
+  `internal/config`、`internal/portmap` 与 `cmd/fwdstack/portMapSpecsFromConfig`
+  统一复用。`unix:` 前缀大小写不敏感，解析前去除首尾空白；路径必须非空、以 `/`
+  开头、不含 NUL 或控制字符且不超过 107 字节（Linux `sun_path` 含结尾 NUL 共
+  108 字节），拒绝相对路径与抽象命名空间；`host:port` 仍被接受，端口校验保持
+  1..65535、host 非空/无空白/≤253 字节并新增控制字符拒绝。配置加载、
+  `-check-config` 与重载在打开设备前以 `port_map[i].target: ...` 聚合/返回
+  形状错误；端口映射在每次 accept 后按目标选择 `net.Dialer.DialContext` 的
+  `unix` network 与路径（保留既有 10s dial 超时、relay、空闲超时、max_conns
+  与状态语义，Unix socket 可达性只在连接时检查，失败计 `Errors` 并写
+  `LastError`）。fwdstack 不创建、不清理该 socket 文件（由目标服务负责）；
+  方向 `R` 仍需 nexus `RemoteTransport`，nexus 服务名与 UDP
+  映射仍未支持；不新增配置字段、flag、依赖、trace 事件或数据面逐包热路径
+  变化，无新增独立基准（`docs/benchmarks.md` §71）。新增
+  `internal/porttarget/porttarget_test.go`（3 项）、
+  `internal/config/p73_port_target_test.go`（2 项）、
+  `internal/portmap/portmap_test.go` 的 `TestUnixTargetUsesUnixDialNetwork` 与
+  `cmd/fwdstack/p73_unix_target_daemon_test.go`（3 项，覆盖真实 Unix socket
+  listener 经 `runDataplane` 的 TCP 握手/双向字节转发/校验和/干净停止与
+  `-check-config`）；同步 CHANGELOG、README、docs/README §20、CONFIG §20、
+  api-contract §23、DESIGN 附录 O、CONTRACT-MATRIX §26、FAQ §20、DEPLOYMENT
+  §20、RELEASE §20、TRACE P73、PRODUCT-GAPS §13、benchmarks §71，文档只追加
+  不重写既有编号。
+- P73 新增 `fwdstack stats` 只读查询子命令：首个参数精确为 `stats` 时进入，
+  支持 `-url <base-url>` 或 `-config <file>` 二选一（必须恰有一个，否则退出 2）、
+  `-prometheus`（抓 `/metrics`，默认 `/debug/fwdstats`）与 `-timeout`（默认 5s，
+  必须 > 0）。`-url` 接受 `http://`/`https://` 基地址，路径只允许空、`/` 或目标
+  端点（允许尾斜杠），拒绝缺少 host/userinfo/query/fragment/不匹配路径（退出 2）；
+  `-config` 复用既有 `config.Load` 严格解析/校验并要求 `metrics.enabled: true`，
+  从 `metrics.listen` 推导查询地址（空 host/`0.0.0.0`→`127.0.0.1`、`::`→`::1`）。
+  单次 `GET` 带 JSON 或 Prometheus `Accept` 与客户端超时；仅 HTTP 200 将响应体
+  逐字节写到 stdout 并退出 0；配置加载/disabled/连接/超时/非 200/读失败退出 1
+  且 stdout 为空，非 200 错误体最多读 512 字节并把换行折成空格。不写 trace、
+  不改计数器/数据面/配置字段/依赖/既有启动停止行与 `-stats-json` 字段集合；新增
+  `cmd/fwdstack/stats.go`、`cmd/fwdstack/p73_stats_command_test.go`（7 个测试
+  函数，覆盖真实 `livestats` JSON/Prometheus、二次增量、配置推导、disabled/
+  非法配置、503/拒绝连接/超时与用法矩阵），无新增独立基准
+  （`docs/benchmarks.md` §70）；同步 CHANGELOG、README、docs/README §19、
+  CONFIG §19、api-contract §22、DESIGN 附录 N、CONTRACT-MATRIX §25、FAQ §19、
+  DEPLOYMENT §19、RELEASE §19、TRACE P73、PRODUCT-GAPS §12 与 benchmarks §70，
+  文档只追加不重写既有编号；`port_map` 统计投影由 P72 并行线处理，
+  `tuncake`/gVisor、`log_level` 与磁盘背压策略仍未回填。
 - P69 常驻运行时观测端点与 `metrics:` 配置：新增 `internal/livestats` 包，
   `NewHandler(Source)` 只读提供 `GET /debug/fwdstats`（`application/json`，与
   `-stats-json` 复用同一 `stats.Report` 投影，每次请求取新快照，单行紧凑 JSON

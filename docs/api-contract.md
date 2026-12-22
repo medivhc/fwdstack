@@ -511,3 +511,84 @@ CLI：
 `internal/contracts/p72_portmap_stats_contract_test.go` 与
 `cmd/fwdstack/p72_portmap_stats_test.go`；跨包契约见
 [CONTRACT-MATRIX.md](CONTRACT-MATRIX.md) §25。
+
+## 22. P73 数据面补充：`fwdstack stats` 查询子命令
+
+> 追加节：不改 §1–§21。P73 在既有单命令 flag 模式前增加唯一的只读子命令
+> `stats`（仅当 `os.Args[1] == "stats"` 时进入）；不新增配置字段、不改变
+> 数据面启动/停止输出与退出码、`-stats-json` 字段集合或 HTTP 端点契约。
+
+命令形式：
+
+```text
+fwdstack stats -url <base-url> [-prometheus] [-timeout <duration>]
+fwdstack stats -config <file> [-prometheus] [-timeout <duration>]
+```
+
+| 场景 | 退出码 | stdout | stderr |
+|---|---:|---|---|
+| 成功获取 200（JSON 默认 / Prometheus 需 `-prometheus`） | 0 | 响应体逐字节（与 `livestats` 端点输出一致，通常一行 + `\n`） | 空 |
+| 缺少 `-url`/`-config`、二者同时给出、`-timeout <= 0`、额外位置参数、未知 flag、非法 URL/路径/协议/userinfo/query | 2 | 空 | `fwdstack stats: ...`（flag 解析错误沿用 `flag` 包输出） |
+| `-config` 加载/校验失败 | 1 | 空 | `fwdstack: <config error>` |
+| `-config` 合法但 `metrics.enabled: false` | 1 | 空 | `fwdstack: config <path>: metrics endpoint is disabled (set metrics.enabled: true)` |
+| 连接失败/超时/读响应体失败 | 1 | 空 | `fwdstack: stats request <target>: <error>` |
+| 收到非 200（如 404/405/503） | 1 | 空 | `fwdstack: stats request <target>: HTTP <code>[: <body>]`；错误体最多 512 字节、换行折成空格 |
+| `fwdstack stats -h` | 0 | 空 | `usage: fwdstack stats ...` 与 flag 列表 |
+
+URL 与配置推导契约：
+
+- `-url` 允许 `http`/`https`、必须含 host；拒绝 userinfo、query、fragment；
+  路径只允许空、`/`、或所选目标端点（`/debug/fwdstats` 或 `/metrics`）并可带
+  尾部 `/`。`-prometheus` 决定目标端点，路径与端点不匹配时退出 2。
+- `-config` 必须指向可被 `config.Load` 严格加载的配置；`metrics.enabled: true`
+  时用 `metrics.listen` 构造 `http://host:port`。空 host 或未指定 IPv4 地址
+  归一为 `127.0.0.1`，未指定 IPv6（`::`）归一为 `::1`，IPv6 按
+  `net.JoinHostPort` 输出方括号。
+- 请求为单次 `GET`，`Accept` 分别为 `application/json` 或
+  `text/plain; version=0.0.4; charset=utf-8`；默认超时 `5s`。
+- 命令不发起其它请求、不跟随重定向之外的额外路径（使用 Go 默认 client 超时
+  仅限制总时长），不写 trace、不访问数据面内部对象；`-config` 只读文件。
+
+测试固定：`cmd/fwdstack/p73_stats_command_test.go` 的
+`TestStatsCommandPrintsResponseBodyVerbatim`（站点根/尾斜杠/端点路径三种 URL
+形态、GET 方法、路径、Accept 与逐字节 stdout）、
+`TestStatsCommandLiveEndpointsMatchCollector`（真实 `livestats.NewHandler` 上
+JSON 与二次增量抓取、Prometheus 内容）、
+`TestStatsCommandDerivesEndpointFromConfig`（`-config` 推导地址与两种端点）、
+`TestStatsCommandRefusesDisabledOrInvalidConfig`、
+`TestStatsCommandReportsHTTPAndTransportFailures`（503 错误体折叠、连接拒绝、
+超时）、`TestStatsCommandUsageErrorsAndHelp` 与 `TestStatsURLHelpers`。
+
+## 23. P73 数据面补充：`port_map[].target` 的 `unix:` 目标契约
+
+> 追加节：不改 §1–§22 的既有编号与 `host:port` 语义。本轮只扩展配置/校验/
+> 拨号契约，不新增配置字段、CLI flag、依赖或 trace 事件。
+
+| 输入 | 结果 |
+|---|---|
+| `target: 10.0.0.2:80`、`[2001:db8::1]:443` 等 `host:port` | 通过；trim 后作为 TCP 地址，`Dialer` 收到 `network="tcp"`、`addr=target` |
+| `target: unix:/run/fwdstack/app.sock`（含 `unix:`/`UNIX:` 前缀、首尾空白） | 通过；trim 后保存原文，`Dialer` 收到 `network="unix"`、`addr="/run/fwdstack/app.sock"` |
+| `unix:` / 只有 `unix:` 前缀 | 拒绝：`unix socket path must not be empty` |
+| `unix:relative.sock`、`unix:./a.sock` | 拒绝：`unix socket path ... must be absolute (start with /)` |
+| 路径含 NUL | 拒绝：`unix socket path must not contain NUL` |
+| 路径含换行/其他控制字符 | 拒绝：`unix socket path must not contain control characters` |
+| 路径字节数 > 107 | 拒绝：`unix socket path is <N> bytes (max 107)` |
+| TCP host 为空、含空白/控制字符、>253 字节或端口非 1..65535 | 拒绝：`host must not be empty` / `host %q contains whitespace` / `host %q contains control characters` / `host is longer than 253 bytes` / `port %q must be 1..65535` |
+| `port_map[].id`/`bind`/`direction`/`proto`/`idle_timeout`/`max_conns` 或 `enabled` | 规则与 §18/§20 相同，不变 |
+
+- 配置契约：`config.Parse`/`Load` 归一化时只 trim `target`；`Validate` 通过
+  共享 `internal/porttarget.Parse` 校验，形状错误以 `port_map[i].target: ...`
+  纳入 `ValidationError`（退出码 1），`-check-config` 不打开设备。`SIGHUP`
+  重载经同一读取/校验/`Manager.Apply` 路径，unix target 支持新增/禁用/删除及
+  同 direction+bind 的原地 target 更新（10s dial 超时、空闲超时、max_conns、
+  半关闭传播与既有 TCP 目标一致）。
+- 运行契约：Listener 仍只在 `bind` 上接受本地 TCP；每连接按 `Spec.Target`
+  选择 `unix` 或 `tcp` network 拨号。Unix socket 不存在/无权限/拒绝连接不阻止
+  配置加载或 daemon 启动，只在连接到达时失败：计入 portmap `Errors`、写
+  `Status.LastError`、关闭入站连接，不产生 `dialed`/字节计数；`max_conns`
+  超限仍在拨号前拒绝。
+- 边界契约：`port_map[].proto` 仍仅 `tcp`，UDP 映射、nexus 服务名/`-R` CLI
+  适配器与抽象命名空间 socket 仍未支持；不改动启动/停止行、`-stats-json`、
+  trace 事件或转发逐包路径。测试固定于 `internal/porttarget/porttarget_test.go`、
+  `internal/config/p73_port_target_test.go`、`internal/portmap/portmap_test.go`
+  与 `cmd/fwdstack/p73_unix_target_daemon_test.go`。
